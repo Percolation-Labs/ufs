@@ -29,7 +29,9 @@ val handle_request :
 (** Pure in-process HTTP request dispatcher for [GET /], [GET /health],
     [POST /v1/append], [POST /v1/append-batch], [GET /v1/entity],
     [GET /v1/history], [GET /v1/reconstruct], [GET /v1/replay], and
-    [GET /v1/verify]. A supplied index must belong to this store handle. *)
+    [GET /v1/verify]. A supplied index must belong to this store handle.
+    A committed append response echoes the accepted request_id, including a
+    deduplicated retry, so clients can bind the receipt to their request. *)
 
 val serve :
   ?host:string ->

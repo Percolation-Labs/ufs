@@ -1269,6 +1269,7 @@ let handle_append backend store (req : request) =
             (JObject
                [
                  ("outcome", JString "committed");
+                 ("request_id", JString input.request_id);
                  ("lineage", JString r.lineage);
                  ("stream", JString r.stream);
                  ("epoch", JInt r.epoch);
