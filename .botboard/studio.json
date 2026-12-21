@@ -1,0 +1,78 @@
+{
+  "format": 1,
+  "nodes": [
+    {
+      "id": "docs",
+      "module": "docs",
+      "name": "Remit & Monograph",
+      "summary": "Recollect objective, historical lessons monograph, system elements, and OCaml culture.",
+      "files": [
+        "readme.md",
+        "docs/recollect-architecture.html",
+        "docs/system-elements.md",
+        "docs/culture.md"
+      ]
+    },
+    {
+      "id": "storage",
+      "module": "storage",
+      "name": "Bitemporal Frame & Segment",
+      "summary": "Chained CRC32C, immutable bitemporal frame envelope, typed causal refs, fencing, and sealed bounds.",
+      "files": [
+        "dune-project",
+        "lib/dune",
+        "lib/crc.ml",
+        "lib/frame.ml",
+        "lib/segment.ml"
+      ]
+    },
+    {
+      "id": "peer",
+      "module": "peer",
+      "name": "6-RPC Storage Peer",
+      "summary": "Storage node RPCs, Bitcask keydir, O(k) prev_key_lsn history walk, and SWIM appetite scoring.",
+      "files": [
+        "lib/node.ml"
+      ]
+    },
+    {
+      "id": "cluster",
+      "module": "cluster",
+      "name": "3-Node Quorum & Meta Ring",
+      "summary": "Embedded metadata CAS ring, E=3 Qw=3 Qa=2 quorum replication, LAC, zombie fencing, and peer repair.",
+      "files": [
+        "lib/cluster.ml"
+      ]
+    },
+    {
+      "id": "reconstruct",
+      "module": "reconstruct",
+      "name": "Time-t Reconstructor & Graph",
+      "summary": "Prunes sealed segments by bitemporal bounds to reconstruct relational truth at time t and causal DAGs.",
+      "files": [
+        "lib/reconstruct.ml"
+      ]
+    },
+    {
+      "id": "spike",
+      "module": "spike",
+      "name": "v0.00001 3-Node Spike & Tests",
+      "summary": "Runnable 3-node OCaml simulation spike and deterministic fault-injection test suite.",
+      "files": [
+        "bin/dune",
+        "bin/recollect_spike.ml",
+        "test/dune",
+        "test/test_recollect.ml"
+      ]
+    }
+  ],
+  "edges": [
+    { "id": "peer-storage", "from": "peer", "to": "storage", "name": "Stores bitemporal frames & segments" },
+    { "id": "cluster-peer", "from": "cluster", "to": "peer", "name": "Drives 6-RPC quorum & repair" },
+    { "id": "reconstruct-cluster", "from": "reconstruct", "to": "cluster", "name": "Reads committed segments <= LAC" },
+    { "id": "reconstruct-storage", "from": "reconstruct", "to": "storage", "name": "Prunes by valid bounds & walks refs" },
+    { "id": "spike-cluster", "from": "spike", "to": "cluster", "name": "Simulates 3-node faults & recovery" },
+    { "id": "spike-reconstruct", "from": "spike", "to": "reconstruct", "name": "Verifies time-t relational & graph truth" },
+    { "id": "docs-cluster", "from": "docs", "to": "cluster", "name": "Defines architecture & invariants" }
+  ]
+}

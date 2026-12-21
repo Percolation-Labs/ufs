@@ -1,0 +1,55 @@
+{
+  "modules": {
+    "project": [
+      ".botboard/README.md",
+      ".botboard/audit.py",
+      ".botboard/bundle/delivery-policy.md",
+      ".botboard/bundle/interface-workflow.md",
+      ".botboard/bundle/language-policy.md",
+      ".botboard/bundle/manifest.json",
+      ".botboard/bundle/ocaml-policy.md",
+      ".botboard/bundle/python-policy.md",
+      ".botboard/bundle/settings.json",
+      ".botboard/bundle/skills/work.md",
+      ".botboard/bundle/surface-policy.md",
+      ".botboard/bundle/test-policy.md",
+      ".botboard/bundle/typescript-policy.md",
+      ".botboard/project-id",
+      ".botboard/project.json",
+      ".botboard/studio.json",
+      ".gitignore",
+      "AGENTS.md"
+    ],
+    "docs": [
+      "readme.md",
+      "docs/recollect-architecture.html",
+      "docs/system-elements.md",
+      "docs/culture.md"
+    ],
+    "storage": [
+      "dune-project",
+      "lib/dune",
+      "lib/crc.ml",
+      "lib/frame.ml",
+      "lib/segment.ml"
+    ],
+    "peer": [
+      "lib/node.ml"
+    ],
+    "cluster": [
+      "lib/cluster.ml"
+    ],
+    "reconstruct": [
+      "lib/reconstruct.ml"
+    ],
+    "spike": [
+      "bin/dune",
+      "bin/recollect_spike.ml",
+      "test/dune",
+      "test/test_recollect.ml"
+    ]
+  },
+  "finish_policy": "verified",
+  "max_active_cards": 20,
+  "claim_lease_seconds": 900
+}

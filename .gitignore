@@ -1,0 +1,5 @@
+_build/
+*.install
+.DS_Store
+.merlin
+*.swp
