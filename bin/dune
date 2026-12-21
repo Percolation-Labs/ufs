@@ -1,0 +1,3 @@
+(executable
+ (name recollect_spike)
+ (libraries recollect))
