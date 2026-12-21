@@ -1,1 +1,1 @@
-{"format":0,"operation_id":"6fb92cb9ab4b614f6beb6c0f7d552550","expected_board":"1ddd153aeb509529f023d3deaff5a165836bc8e7","observed_at":1797886630,"request":{"args":["finish","ufs","postgres-projector","ben","c4ab4b2c9ceb8a7e937c006e44a8527b","230a407076fd4f504f85fca9e989efcf3ad8ca71"],"attached":["230a407076fd4f504f85fca9e989efcf3ad8ca71"]}}
+{"format":0,"operation_id":"27a773f40cfc7bc4ddbe1ddf953e5285","expected_board":"d4069a906e6b94a774fce116f31cf1ddef0bf9c4","observed_at":1797886630,"request":{"args":["claim","ufs","replication-contract","ada"],"attached":[]}}
