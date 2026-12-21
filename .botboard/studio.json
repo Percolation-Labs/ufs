@@ -10,7 +10,8 @@
         "readme.md",
         "docs/recollect-architecture.html",
         "docs/system-elements.md",
-        "docs/culture.md"
+        "docs/culture.md",
+        "applications/redis/readme.md"
       ]
     },
     {
@@ -28,19 +29,33 @@
         "lib/segment.mli",
         "lib/segment.ml",
         "lib/disk_store.mli",
-        "lib/disk_store.ml"
+        "lib/disk_store.ml",
+        "lib/store_lock.mli",
+        "lib/store_lock.ml",
+        "lib/disk_io.mli",
+        "lib/disk_io.ml",
+        "lib/disk_meta.mli",
+        "lib/disk_meta.ml",
+        "lib/disk_recovery.mli",
+        "lib/disk_recovery.ml",
+        "lib/checkpoint.mli",
+        "lib/checkpoint.ml",
+        "lib/secondary_index.mli",
+        "lib/secondary_index.ml"
       ]
     },
     {
       "id": "peer",
       "module": "peer",
       "name": "Storage Adapter",
-      "summary": "Owns the node and live HTTP query boundary; preserves committed visibility and scoped cursors.",
+      "summary": "Owns the node, live HTTP/NDJSON query boundary, and networked TCP peer protocol.",
       "files": [
         "lib/node.mli",
         "lib/node.ml",
         "lib/http_server.mli",
-        "lib/http_server.ml"
+        "lib/http_server.ml",
+        "lib/net_peer.mli",
+        "lib/net_peer.ml"
       ]
     },
     {
@@ -57,27 +72,33 @@
       "id": "reconstruct",
       "module": "reconstruct",
       "name": "Versioned Projection",
-      "summary": "Interprets committed records at known/valid coordinates; derives views and changed-reference observations.",
+      "summary": "Interprets committed records at known/valid coordinates; derives views, graphs, and PostgreSQL projections.",
       "files": [
         "lib/reconstruct.mli",
-        "lib/reconstruct.ml"
+        "lib/reconstruct.ml",
+        "lib/pg_projector.mli",
+        "lib/pg_projector.ml"
       ]
     },
     {
       "id": "spike",
       "module": "spike",
       "name": "Model, Server & Acceptance",
-      "summary": "Live recollectd server, fast UF event producer, model checks and real kill -9 disk recovery tests.",
+      "summary": "Live recollectd server, TCP peers, PG projector, UF producer, fault simulator, and kill -9 recovery tests.",
       "files": [
         "bin/dune",
         "bin/recollect_spike.ml",
         "bin/recollectd.ml",
+        "bin/recollect_peer.ml",
+        "bin/recollect_project.ml",
         "bin/uf_event_demo.ml",
         "examples/uf-events/uf.json",
         "examples/uf-events/functions.ml",
         "test/dune",
         "test/test_recollect.ml",
-        "test/test_crash_recovery.ml"
+        "test/test_crash_recovery.ml",
+        "test/test_fast_follows.ml",
+        "test/test_replication_sim.ml"
       ]
     }
   ],
