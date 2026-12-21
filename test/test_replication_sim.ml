@@ -1296,7 +1296,7 @@ let test_real_tcp_3peer_quorum () =
         let f =
           make_test_frame ~stream ~epoch:1L ~lsn
             ~request_id:(Printf.sprintf "tcp-req-%d" i)
-            ~rev:lsn ~ts:(Int64.of_int (1000 + i)) ~entity_type:"order"
+            ~rev:1L ~ts:(Int64.of_int (1000 + i)) ~entity_type:"order"
             ~key:(Printf.sprintf "ord-%d" i)
             ~payload:(Printf.sprintf "{\"seq\":%d}" i) ()
         in
@@ -1339,7 +1339,7 @@ let test_real_tcp_3peer_quorum () =
         let f =
           make_test_frame ~stream ~epoch:1L ~lsn
             ~request_id:(Printf.sprintf "tcp-req-%d" i)
-            ~rev:lsn ~ts:(Int64.of_int (1000 + i)) ~entity_type:"order"
+            ~rev:1L ~ts:(Int64.of_int (1000 + i)) ~entity_type:"order"
             ~key:(Printf.sprintf "ord-%d" i)
             ~payload:(Printf.sprintf "{\"seq\":%d,\"after_p2_kill\":true}" i) ()
         in
@@ -1413,7 +1413,7 @@ let test_real_tcp_3peer_quorum () =
           let f_stale =
             make_test_frame ~stream ~epoch:stale_ep ~lsn:6L
               ~request_id:(Printf.sprintf "stale-tcp-%Ld" stale_ep)
-              ~rev:6L ~ts:2000L ~entity_type:"order" ~key:"ord-stale"
+              ~rev:1L ~ts:2000L ~entity_type:"order" ~key:"ord-stale"
               ~payload:"MUST_BE_REJECTED" ()
           in
           match
@@ -1545,7 +1545,7 @@ let test_real_tcp_3peer_quorum () =
           failwith ("Peer 2 Read: " ^ Net_peer.string_of_peer_error e));
       let f6 =
         make_test_frame ~stream ~epoch:3L ~lsn:6L ~request_id:"tcp-req-6-ep3"
-          ~rev:6L ~ts:3000L ~entity_type:"order" ~key:"ord-6"
+          ~rev:1L ~ts:3000L ~entity_type:"order" ~key:"ord-6"
           ~payload:"{\"seq\":6,\"epoch\":3}" ()
       in
       (match

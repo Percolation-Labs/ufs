@@ -169,7 +169,10 @@ module Client : sig
     Frame.t ->
     (quorum_result, peer_error * (string * peer_error) list) result
   (** Send [Append (epoch, lac, frame)] to every peer in [peers] and require at
-      least [qa] acknowledgements. If fewer than [qa] peers acknowledge, returns
+      least [qa] distinct acknowledgements matching the requested positive LSN,
+      epoch and revision. Duplicate peer IDs/endpoints are rejected before I/O.
+      Any observed [Fenced] response overrides even an apparent quorum.
+      If fewer than [qa] peers acknowledge, returns
       [Fenced] if any peer reported a fence, [Rejected] if all failures are
       definitive rejections with zero acks, or [Unresolved] on quorum shortfall
       or transport timeouts (UFS-COMMIT-1). *)

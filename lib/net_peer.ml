@@ -1113,62 +1113,41 @@ module Client = struct
         Ok { up_to_lsn = resp_lsn; digest_hex; frames })
       ()
 
+  let quorum_failure acks failures qa =
+    match List.find_map (fun (_, e) -> match e with Fenced _ -> Some e | _ -> None) failures with
+    | Some error -> Some error
+    | None when List.length acks >= qa -> None
+    | None when acks = [] && failures <> [] &&
+        List.for_all (fun (_, e) -> match e with Rejected _ -> true | _ -> false) failures ->
+        Some (snd (List.hd failures))
+    | None -> Some (Unresolved (Printf.sprintf "quorum shortfall: got %d/%d acks" (List.length acks) qa))
+
   let quorum_append ?timeout_s ~(peers : peer_addr list) ~qa ~epoch ~lac
-      (frame : Frame.t) :
-      (quorum_result, peer_error * (string * peer_error) list) result =
-    let n_peers = List.length peers in
-    if qa <= 0 || qa > n_peers then
-      Error
-        ( Rejected
-            (Printf.sprintf "invalid qa=%d for ensemble size %d" qa n_peers),
-          [] )
+      (frame : Frame.t) =
+    let n = List.length peers in
+    let distinct key = List.length (List.sort_uniq compare (List.map key peers)) = n in
+    if not (distinct (fun p -> p.peer_id)) || not (distinct (fun p -> (p.host, p.port))) then
+      Error (Rejected "duplicate peer identity or endpoint", [])
+    else if frame.lsn <= 0L || epoch <= 0L || qa <= 0 || qa > n then
+      Error (Rejected "invalid quorum, LSN or epoch", [])
     else
-      let acks_rev = ref [] in
-      let failures_rev = ref [] in
-      List.iter
-        (fun p ->
-          match
-            append ?timeout_s ~host:p.host ~port:p.port ~epoch ~lac frame
-          with
-          | Ok ack -> acks_rev := (p.peer_id, ack) :: !acks_rev
-          | Error err -> failures_rev := (p.peer_id, err) :: !failures_rev)
-        peers;
-      let acks = List.rev !acks_rev in
-      let failures = List.rev !failures_rev in
-      if List.length acks >= qa then
-        let lsn =
-          match acks with
-          | (_, first) :: _ -> first.lsn
-          | [] -> frame.Frame.lsn
-        in
-        Ok { lsn; epoch; acks; failures }
-      else
-        let fenced_opt =
-          List.find_map
-            (fun (_, e) -> match e with Fenced _ -> Some e | _ -> None)
-            failures
-        in
-        let top_err =
-          match fenced_opt with
-          | Some fe -> fe
-          | None ->
-              let all_rejected =
-                acks = []
-                && failures <> []
-                && List.for_all
-                     (fun (_, e) ->
-                       match e with Rejected _ -> true | _ -> false)
-                     failures
-              in
-              if all_rejected then
-                match failures with
-                | (_, r) :: _ -> r
-                | [] -> Rejected "all peers rejected"
-              else
-                Unresolved
-                  (Printf.sprintf
-                     "quorum shortfall: got %d/%d acks (ensemble=%d)"
-                     (List.length acks) qa n_peers)
-        in
-        Error (top_err, failures)
+      let send p =
+        let* identity = ping ?timeout_s ~host:p.host ~port:p.port () in
+        if identity.peer_id <> p.peer_id then Error (Rejected "peer identity mismatch")
+        else if identity.fenced_epoch >= epoch || identity.epoch > epoch then
+          Error (Fenced { fenced_epoch = Int64.max identity.fenced_epoch identity.epoch;
+                          got_epoch = epoch; reason = "peer reports a fence" })
+        else
+          let* ack = append ?timeout_s ~host:p.host ~port:p.port ~epoch ~lac frame in
+          if ack.lsn = frame.lsn && ack.epoch = epoch && ack.rev = frame.rev then Ok ack
+          else Error (Unresolved "acknowledgement does not match requested LSN, epoch and revision")
+      in
+      let acks, failures = List.fold_left (fun (acks, failures) p ->
+        match send p with
+        | Ok ack -> ((p.peer_id, ack) :: acks, failures)
+        | Error err -> (acks, (p.peer_id, err) :: failures)) ([], []) peers in
+      let acks = List.rev acks and failures = List.rev failures in
+      match quorum_failure acks failures qa with
+      | Some error -> Error (error, failures)
+      | None -> Ok { lsn = frame.lsn; epoch; acks; failures }
 end
