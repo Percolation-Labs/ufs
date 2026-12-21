@@ -1,1 +1,1 @@
-{"format":0,"operation_id":"271941e52f1c8977bde6e88c2a916269","expected_board":"0be03780648ca99a2cbeaf22ae07508a28000ee4","observed_at":1797886626,"request":{"args":["claim","ufs","applications-redis-placeholder","you"],"attached":[]}}
+{"format":0,"operation_id":"c18e97ea53231f9470d3cf27df98ac80","expected_board":"b8c718ff40d2ff6015f340b79979782436bd611f","observed_at":1797886626,"request":{"args":["acquire","ufs","applications-redis-placeholder","you","271941e52f1c8977bde6e88c2a916269","--staged"],"attached":[["applications/redis/readme.md"]]}}
