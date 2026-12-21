@@ -1,1 +1,1 @@
-{"format":0,"operation_id":"d460dda851d3e697a0fc824672c8a483","expected_board":"49cbbf4fddedaddef05491b0750688f636c7c377","observed_at":1797876565,"request":{"args":["finish","ufs","pr2-storage-primitives","you","4b921c2ac9f5e4facb52236bb55f467a","4608600a73cafa17c8b77461277bb6ad21f24e73"],"attached":["4608600a73cafa17c8b77461277bb6ad21f24e73"]}}
+{"format":0,"operation_id":"9f155585ef653de70b12c2987f5d1a0b","expected_board":"d80253bb9ea6721d615ac5af196a1e1aad454e06","observed_at":1797876565,"request":{"args":["claim","ufs","pr3-peer-node","ada"],"attached":[]}}
