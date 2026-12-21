@@ -39,13 +39,13 @@ Start with a schematic. Agree the design on bb before writing code or tests.
 
 ## Audit a trusted local board
 
-Run this from the source root with Python 3.10+:
+Run this from the source root:
 
 ```sh
-python3 .botboard/audit.py PROJECT
+bb board audit PROJECT
 ```
 
 - Append reviewer IDs to check the roster.
 - Replay checks recorded planning order and attempts.
 - Review delegation and test results separately.
-- The output includes messages, so keep it private.
+- Pass `--json` to inspect the full event log; output includes messages, so keep it private.

@@ -72,9 +72,9 @@ Preserve both refs.
 
 To correct a mistaken planning message, its original sender may publish
 `plan.v1 retract OPERATION_ID REASON` to `all`, then send the corrected phase
-normally. Use the original send's operation ID, not its source commit. The
-project's `audit.py` skips explicitly retracted messages during replay and
-reports their IDs; it retains and prints every original event. A retraction
+normally. Use the original send's operation ID, not its source commit. Running
+`bb board audit` skips explicitly retracted messages during replay and reports
+their IDs; it retains every original event in `--json` output. A retraction
 can itself be retracted, but cannot remove check evidence or a finish. After
 correction, the remaining history must still satisfy every planning rule.
 

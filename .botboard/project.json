@@ -2,7 +2,6 @@
   "modules": {
     "project": [
       ".botboard/README.md",
-      ".botboard/audit.py",
       ".botboard/bundle/delivery-policy.md",
       ".botboard/bundle/interface-workflow.md",
       ".botboard/bundle/language-policy.md",
