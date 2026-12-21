@@ -28,6 +28,9 @@ type append_input = {
   entity_type : string;
   key : string;
   kind : Frame.kind;
+  schema : string;  (** Required versioned schema identity (UFS-PROV-1). *)
+  author : string;  (** Required asserting principal, as declared. *)
+  basis : Frame.cursor list;  (** Declared read basis; [[]] if none. *)
   refs : Frame.ref_edge list;
   payload : string;
 }
@@ -82,7 +85,8 @@ val append : t -> append_input -> append_outcome
 (** Append a single record durably (segment sync followed by atomic metadata
     publication and directory sync). Identical retries return
     [Committed { receipt with deduplicated = true }] with zero disk writes;
-    conflicting payload retries return [Rejected]. *)
+    conflicting payload retries return [Rejected]. Missing schema or author, or
+    an invalid basis cursor, is [Rejected] before any write. *)
 
 val append_batch : t -> append_input list -> append_outcome list
 (** Append a batch sequentially with one descriptor/sync per touched segment,

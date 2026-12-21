@@ -1,7 +1,9 @@
 # Recollect system elements and contracts
 
-UFS-DESIGN-1 defines the destination: a durable record with reproducible,
-versioned interpretations and a separate decision tier. It specifies obligations
+UFS-DESIGN-1 defines the destination: a general bitemporal record engine with
+durable, attributable records, reproducible versioned interpretations, and
+application judgment kept outside storage. Agentic memory, audit, entity
+history and change feeds are applications of one contract. It specifies obligations
 at each boundary; implementation work and evidence belong on the board.
 
 ## Responsibility and dependency direction
@@ -17,14 +19,14 @@ UFS record store ── committed records + cursor ──► versioned projector
     │                                                  └─ changed references
     │                                                       │
     │                                                       ▼
-    ◄──────────── new decision / action record ───────── UFD policy
+    ◄──────────── new record (cites, declares basis) ─── application policy
 ```
 
 | Boundary | Owns | Must not own |
 | --- | --- | --- |
 | Record store | Framing, stream identity, retry identity, durable acknowledgement, committed positions, recovery and retention boundaries | Business interpretation, decision validity or automatic action |
 | Projector | Versioned deterministic folds, temporal resolution, derived indexes, checkpoints and provenance | Advancing storage commitment or mutating source history |
-| UFD / application | Evidence relevance, reconsideration policy, decisions and action authorization | Rewriting cited records or treating every revision change as an invalid decision |
+| Application (UFD, agents, services) | Relevance of a changed reference, reconsideration policy, decisions and action authorization | Rewriting cited records or placing its judgment in storage or projector code |
 | UF adapter | Typed operations, generated codecs, protocol exposure and authorization | A duplicate storage, retry or workflow state machine |
 | Replication adapter | Ordered ownership epochs, quorum recovery, membership and repair | Bypassing the record-store visibility contract |
 
@@ -41,7 +43,7 @@ responsibilities define the boundary; they do not require one file per operation
 
 | Responsibility | Interface obligations |
 | --- | --- |
-| Frame / codec | Unambiguous encoding; stream and type identity; schema version; event/request identity; valid interval; revision references; integrity validation |
+| Frame / codec | Unambiguous versioned encoding; stream and type identity; schema identity; author; request identity; valid interval; revision references; declared read basis; integrity validation |
 | Segment / disk adapter | Append and sync ordering; bounded recovery scan; immutable seal; explicit durable metadata; no publication before the required durability boundary |
 | Commit / retry authority | Allocate positions; distinguish committed, rejected and unresolved outcomes; recover retry identity and committed frontier |
 | Read / replay | Return only committed records through a bound cursor; retain the preceding committed key revision while a later append is unresolved |
@@ -79,6 +81,31 @@ Sealing, copying a segment or rebuilding a key directory cannot promote an
 uncommitted tail. Visibility and retry metadata must survive the failure model,
 not only reside in a coordinator's memory.
 
+## Record provenance (UFS-PROV-1)
+
+Every record carries three provenance terms alongside its payload:
+
+- **Schema identity** names the versioned schema that interprets the payload,
+  for example `uf.topic:orders@3`. Storage treats it as opaque, nonempty text and
+  never parses the payload. Two records under one schema identity must be
+  decodable by one codec; a changed payload shape takes a new identity.
+- **Author** names the principal that asserted the record, for example a UF
+  namespace and subscription or an agent identity. Storage records the author
+  the writer declares. A deployment with authentication binds the declared
+  author to the authenticated principal at its adapter and refuses a mismatch;
+  storage alone does not prove authorship.
+- **Read basis** is the cursor vector the writer had observed when it formed
+  the record: for each stream it read, the lineage, stream, epoch and committed
+  LSN. An empty basis states that the writer declared none, not that it read
+  nothing. Reconstructing a stream at its basis cursor reproduces what that
+  writer could have seen there, including records it saw but did not cite.
+
+Schema identity and author are required for every new append. They are part
+of retry identity: the same request identity with a different schema, author
+or basis conflicts. Frames written before these terms existed remain readable
+and verifiable; they report an empty schema, an empty author and an undeclared
+basis, and must not be presented as attributed.
+
 ## Temporal interpretation (UFS-TIME-1)
 
 Knowledge position records when an assertion entered the committed record.
@@ -98,16 +125,30 @@ on segment enumeration order.
 The same committed input, requested coordinates, schema interpretation and
 projector version must reproduce the same result. Cross-stream reconstruction
 requires a declared cursor vector and consistency policy; a scalar LSN cannot
-identify a global snapshot. References identify their stream, entity and revision.
+identify a global snapshot. A reconstruction therefore covers exactly one
+lineage and stream, and `known_at` is a committed LSN of that stream; input
+from any other stream is refused, not merged. References identify their stream,
+entity and revision. A reference to a record in another stream is reported as
+outside the reconstruction's coverage, never as unavailable or unchanged.
 Missing retained history or unavailable reference targets must be explicit.
 
-## Evidence and decisions (UFS-EVIDENCE-1)
+A projector version identifies the projection code, not a caller's label. It
+combines a declared projector name with a digest of the projector sources fixed
+at build time, so two builds that interpret records differently cannot claim
+the same version. Checkpoints and materializations from another version are
+rebuilt, not reused.
 
-A projector may report a cited revision as changed, retracted, unavailable or
-outside retention. These are observations for UFD. UFD decides relevance and
-whether to reconsider, supersede or leave a decision unchanged. A historical
-view preserves what the agent could see at the cited position; later evidence
-does not rewrite that view.
+## References and application judgment (UFS-EVIDENCE-1)
+
+Any record may cite others: a decision its evidence, a correction its subject,
+a summary its sources, an agent's plan the observations it used. A projector
+reports each cited target as changed, retracted, unavailable, outside retention
+or outside its coverage. These are neutral observations about a source record
+and its reference. The application that consumes them decides relevance and
+whether to reconsider, supersede or leave the citing record unchanged; that
+policy lives in the application, not in the storage library or projector.
+A historical view preserves what a writer could see at its read basis; later
+records do not rewrite that view.
 
 A state derived from assertions is not proof of the external world. Keep the
 schema, projection rules, cursor, policy version and evidence references with
@@ -129,6 +170,14 @@ fixed skip percentage belongs in the contract.
 Retention declares which historical queries remain answerable. Omission happens
 before persistence and is represented explicitly; omitted content is not losslessly
 recoverable. Deleting data must include replicas, indexes, snapshots and archives.
+
+Erasure of a committed payload keeps the record's position and integrity. The
+frame chain binds each payload through its checksum, not its bytes, so an
+erasure replaces payload bytes in a new segment generation while the header,
+payload checksum and chain remain verifiable; the erased record then reports
+its payload as unavailable, with the erasure's own authored record as its
+reason. No operation may rewrite headers, positions or other records, and no
+reconstruction may present an erased payload as present.
 A historical result that needs removed data returns a coverage limitation rather
 than fabricated completeness.
 
@@ -218,6 +267,16 @@ output digest. A completed manifest is the export watermark; an output file
 alone is not evidence of a completed backup. Opening the source store obeys its
 exclusive ownership and normal recovery rules, so an offline export must not
 compete with a running writer.
+
+### Replication model and deployable cluster mode
+
+Two artifacts serve replication and must not be confused. The quorum model
+(`recollect.model`: in-process nodes, metadata ring, ensemble fencing and
+repair) is a deterministic test model of the replicated target described
+below; it is not a deployable mode and nothing in the serving path links it.
+The fixed-coordinator mode is the only deployable multi-node mode. Behaviour
+proved in the model counts toward the replicated target only after the same
+invariant is checked against the real adapter.
 
 ### Fixed-coordinator cluster mode
 

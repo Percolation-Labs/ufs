@@ -19,7 +19,10 @@ before runtime integration, including failures, cursor scope and replay rules.
 
 Keep independently owned responsibilities separate, with at most 300 lines per
 source file and 40 per function unless a scoped exception names its owner,
-reason and compensating check. Shared-file contention is a design signal: agree
+reason and compensating check. The file limit is enforced by a test; each
+exception is a line in `test/source_limits.txt` naming the file, its ceiling,
+owner and reason, and a file may not grow past its recorded ceiling. Shared-file
+contention is a design signal: agree
 a small interface and split independent responsibilities rather than bypassing
 claims or coordinating repeated edits to a large dispatcher.
 

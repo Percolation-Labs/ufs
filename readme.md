@@ -1,8 +1,16 @@
 # Recollect (UFS)
 
-**Universal Function Storage** is designed as the durable memory layer for UF and UFD:
-record observations and decisions, retain corrections, and reconstruct what an
-agent knew when it acted.
+**Universal Function Storage** is a general-purpose bitemporal record engine. It
+keeps an append-only, durable record of typed assertions and answers two
+questions about any of them: what was recorded as of a given log position, and
+what was asserted to hold at a given valid time. Each record names the schema
+that interprets it and the author that asserted it.
+
+The same contract serves event and topic retention, audit trails, entity
+history with retroactive correction, change feeds into relational and columnar
+stores, and agentic memory: observations, plans, tool results and decisions
+recorded with what their writer had read. Decision tracking is one
+application of the engine, not its purpose.
 
 **Work in progress. These documents describe the target design; implementation and verification progress live on the board.**
 
@@ -11,25 +19,27 @@ agent knew when it acted.
 | Responsibility | Owner | Contract |
 | --- | --- | --- |
 | Preserve records | UFS storage | Durable append, retry identity, committed cursors, ordered replay, recovery and retention limits. |
-| Interpret records | Versioned projectors | Deterministic relational/graph views at `(known_at, valid_at)` under a named schema and projector version. |
-| Judge and act | UFD / applications | Decide whether changed evidence matters, whether to reconsider a decision, and what action to take. |
+| Interpret records | Versioned projectors | Deterministic relational/graph views at `(known_at, valid_at)` under named schemas and a projector version bound to its code. |
+| Judge and act | Applications (UFD, agents, services) | Decide whether a change matters and what to do about it. |
 | Expose operations | UF adapters | Typed functions and protocol/auth surfaces over those contracts; no second storage state machine. |
 
-References preserve which evidence a decision cited. A projector may report that
-an evidence revision changed; it cannot conclude that the decision is wrong.
-A view is a reproducible interpretation of recorded assertions, not proof of
-external-world truth. BotBoard remains a Git-backed protocol with no new backend
-requirement; UFS may consume exported records or support separate applications.
+A record is an assertion, not proof of external-world truth. References preserve
+which records a writer cited, and a declared read basis preserves how much of
+the log it had seen. A projector may report that a referenced record changed;
+it never concludes what that change means for the record that cited it.
+BotBoard remains a Git-backed protocol with no new backend requirement; UFS may
+consume exported records or support separate applications.
 
 ## The core journey
 
-One node, one durable append/replay contract, one evidence-to-decision example:
+One node, one durable append/replay contract, one worked example:
 
-1. Append evidence and an agent decision that cites its revision.
+1. Append records under a schema and author, some citing earlier records.
 2. Append a retroactive correction without changing the earlier record.
 3. Kill and restart the process, recover acknowledged writes and retry safely.
-4. Reconstruct both the agent's original view and a later corrected view.
-5. Report changed evidence; let an application policy choose whether to act.
+4. Reconstruct the view a writer had at its declared read basis and a later
+   corrected view.
+5. Report changed references; let an application choose whether to act.
 
 [PostgreSQL](applications/postgres/readme.md) is an optional application example
 that consumes committed records; it is outside the UFS storage core.

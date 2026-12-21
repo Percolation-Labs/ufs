@@ -957,7 +957,7 @@
     <nav>
       <ul class="toc" id="toc">
         <li><a href="#thesis"><span class="num">01</span><span>Choosing Our Battles</span></a></li>
-        <li><a href="#memory"><span class="num">02</span><span>Memory, Evidence &amp; Decisions</span></a></li>
+        <li><a href="#memory"><span class="num">02</span><span>Records, References &amp; Applications</span></a></li>
         <li><a href="#bitemporal"><span class="num">03</span><span>Reconstructing Time t</span></a></li>
         <li><a href="#history"><span class="num">04</span><span>Reuse &amp; Restraint</span></a></li>
         <li><a href="#architecture"><span class="num">05</span><span>Storage &amp; Interpretation</span></a></li>
@@ -972,19 +972,19 @@
 
   <!-- Monograph Body -->
   <main><header class="masthead"><div class="kicker"><span>Architecture and design contracts</span><span>Universal Function Storage</span></div>
-<h1>Recollect</h1><div class="subtitle">DURABLE MEMORY · VERSIONED INTERPRETATION · EVIDENCE-BASED DECISIONS</div>
-<p class="standfirst">Preserve what was recorded. Reconstruct what an agent knew. Let applications decide what changed evidence means.</p>
-<p>This architecture defines the intended boundaries and acceptance for Recollect. Storage preserves the record; projectors interpret it; UFD makes decisions.</p></header><section id="thesis"><div class="sec-head"><span class="sec-num">01</span><h2>Choose a small, useful core</h2></div>
-<p>Recollect is designed to preserve observations, corrections and decisions as an append-only record. A durable single-node core is the foundation; replication and placement extend its contract. PostgreSQL is an optional downstream materialization, outside the authoritative append and recovery path.</p>
-<p>The core journey is concrete: record evidence, cite it in a decision, append a retroactive correction, kill and restart the process, then reproduce both what the agent knew and the later interpretation. An identical retry must resolve to the same record.</p>
+<h1>Recollect</h1><div class="subtitle">DURABLE RECORD · VERSIONED INTERPRETATION · ATTRIBUTABLE HISTORY</div>
+<p class="standfirst">A general bitemporal record engine. Preserve what was asserted, by whom and under which schema. Reconstruct what was known at any log position and what held at any valid time. Leave judgment to applications.</p>
+<p>This architecture defines the intended boundaries and acceptance for Recollect. Storage preserves the record; projectors interpret it; applications decide what it means.</p></header><section id="thesis"><div class="sec-head"><span class="sec-num">01</span><h2>Choose a small, useful core</h2></div>
+<p>Recollect preserves typed assertions as an append-only record, each naming its schema, its author and, when declared, the log positions its writer had read. Event retention, audit trails, entity history with retroactive correction, change feeds into relational and columnar stores, and agentic memory all use this one contract; tracking decisions against their evidence is one such application. A durable single-node core is the foundation; replication and placement extend its contract. PostgreSQL is an optional downstream materialization, outside the authoritative append and recovery path.</p>
+<p>The core journey is concrete: append records under a schema and author, cite one from another, append a retroactive correction, kill and restart the process, then reproduce both what a writer could see at its declared read basis and the later interpretation. An identical retry must resolve to the same record.</p>
 <div class="callout"><strong>Scope discipline.</strong> Cross-shard transactions, arbitrary distributed joins, appetite-based placement, automatic repair and cold-tier scheduling do not belong in the first durability boundary. They earn their place through explicit interfaces and acceptance.</div></section>
 <section id="memory"><div class="sec-head"><span class="sec-num">02</span><h2>Preserve evidence; keep judgment separate</h2></div>
 <div class="thesis-strip">
 <div class="thesis-cell"><div class="thesis-label">UFS · Record</div><p class="thesis-text">Preserve durable records, retry identity and committed replay positions.</p></div>
 <div class="thesis-cell"><div class="thesis-label">Projector · Interpret</div><p class="thesis-text">Derive relational and graph views under explicit temporal and version rules.</p></div>
-<div class="thesis-cell"><div class="thesis-label">UFD · Decide</div><p class="thesis-text">Evaluate changed evidence and choose whether to reconsider, supersede or act.</p></div>
+<div class="thesis-cell"><div class="thesis-label">Applications · Decide</div><p class="thesis-text">UFD, agents and services evaluate changed references and choose whether to reconsider, supersede or act.</p></div>
 </div>
-<p>A newer evidence revision is an observation, not proof that a decision is invalid. UFD owns relevance and action policy. Historical reconstruction describes a reproducible interpretation of recorded assertions, not certainty about the external world.</p>
+<p>A newer revision of a cited record is an observation, not proof that the citing record is wrong. The consuming application owns relevance and action policy. Historical reconstruction describes a reproducible interpretation of recorded assertions, not certainty about the external world.</p>
 <p>BotBoard remains a Git-backed coordination protocol. UFS can consume exported records without introducing a new required BotBoard backend.</p></section>
 <section id="bitemporal"><div class="sec-head"><span class="sec-num">03</span><h2>Reconstruct an interpretation at two coordinates</h2></div>
 <p><strong>Knowledge position</strong> identifies the committed record available to the reader. <strong>Valid time</strong> identifies the domain interval being considered. A view is identified by <code>(known_at, valid_at, schema_version, projector_version)</code>, with source lineage and stream scope.</p>
@@ -992,7 +992,7 @@
 <p>Cross-stream views require a cursor vector and a declared consistency policy. A scalar LSN is meaningful only in its own scope. Wall-clock timestamps annotate records; they do not alone establish monotonic ordering.</p>
       <div class="explorer" id="bitemp-explorer">
         <div class="explorer-head">
-          <div class="explorer-title">Illustrative Trace &middot; Evidence, Interpretation and Decision</div>
+          <div class="explorer-title">Worked Example (Agentic Memory) &middot; Evidence, Interpretation and Decision</div>
           <div class="step-tabs" role="tablist" aria-label="Bitemporal Timeline Steps">
             <button class="step-btn active" data-step="0" role="tab" aria-selected="true">LSN 101 &middot; Observation</button>
             <button class="step-btn" data-step="1" role="tab" aria-selected="false">LSN 102 &middot; Agent Decision</button>
@@ -1025,7 +1025,7 @@
 <div class="table-wrap"><table><thead><tr><th>Boundary</th><th>Owns</th><th>Consumer contract</th></tr></thead><tbody>
 <tr><td>UFS record store</td><td>Framing, durable append, retry state, committed frontier, recovery and retention limits</td><td>Ordered committed records and scoped cursors</td></tr>
 <tr><td>Versioned projector</td><td>Temporal resolution, relational/graph folds, derived indexes and checkpoints</td><td>View plus provenance, coverage and changed-reference observations</td></tr>
-<tr><td>UFD / application</td><td>Relevance, reconsideration and action authorization</td><td>New decision/action records referencing their evidence</td></tr>
+<tr><td>Applications (UFD, agents, services)</td><td>Relevance, reconsideration and action authorization</td><td>New authored records citing what they used and declaring their read basis</td></tr>
 <tr><td>UF adapter</td><td>Typed operations, codecs, protocol exposure and access policy</td><td>The same underlying append/replay semantics on each surface</td></tr>
 <tr><td>Replication adapter</td><td>Quorum ownership, persisted fencing, membership transitions and recovery</td><td>The same storage visibility guarantees under a stated failure model</td></tr>
 </tbody></table></div>
@@ -1034,7 +1034,7 @@
 <section id="uf-codegen"><div class="sec-head"><span class="sec-num">06</span><h2>Expose the core through UF</h2></div>
 <p>UF should expose typed append, replay and view operations over the storage and projection interfaces. Reuse UF access profiles, authentication, tracing and job semantics. An adapter must not introduce another retry or workflow state machine.</p>
 <p>Generation follows a settled handwritten contract. Stable type and field identities may share a source with RPC schemas, but wire compatibility and historical interpretation need separate checks. A wire-compatible change may still alter a projector's meaning.</p>
-<p>The first integration should expose the evidence → decision → correction journey. Broader query generation, secondary indexes and storage annotations follow demonstrated use rather than precede the durable core.</p>
+<p>The first integration should expose the record → cite → correct → reconstruct journey. Broader query generation, secondary indexes and storage annotations follow demonstrated use rather than precede the durable core.</p>
 <p>Omission policies apply before persistence. They record that content was omitted; they do not make the missing content reconstructible. Access controls must apply to records, historical views and referenced evidence.</p></section>
 <section id="wire-disk"><div class="sec-head"><span class="sec-num">07</span><h2>Commitment is the central interface</h2></div>
 <p>A local append is not a commitment. Point lookup, history, replay, reconstruction, checkpoints and repair must share a durable visibility boundary. An unresolved append must not hide the preceding committed key revision.</p>
@@ -1064,13 +1064,13 @@
 <section id="milestones"><div class="sec-head"><span class="sec-num">10</span><h2>Build outward from a durable core</h2></div>
 <ol>
 <li><strong>Commit and temporal contracts.</strong> Define retries, unresolved outcomes, scoped cursors, interval semantics and private interfaces. Use counterexamples that can disprove each obligation.</li>
-<li><strong>Single-node durability.</strong> Implement append/sync/recovery and demonstrate the evidence-to-decision journey across process death with reproducible historical views.</li>
+<li><strong>Single-node durability.</strong> Implement append/sync/recovery and demonstrate the record, cite and correct journey across process death with reproducible historical views.</li>
 <li><strong>Versioned interpretation and UF exposure.</strong> Build one projector and typed adapter; verify replay, changed evidence and application-owned reconsideration.</li>
 <li><strong>Replication agreement.</strong> Select the metadata/ownership mechanism; model message loss, reordering, partitions, persistent state and membership changes before placement optimization.</li>
 <li><strong>Operational extensions.</strong> Add checkpoints, retention, archival and placement where measured workloads justify them, preserving the same commitment and interpretation contracts.</li>
 </ol>
 <p>Performance evidence names hardware, record sizes, batches, concurrency, acknowledgement policy and fault conditions. Do not turn simulated latency constants into measured guarantees.</p>
-<p>The <a href="system-elements.md">system-element contracts</a> define the boundaries. Board cards carry implementation gaps and acceptance; commits carry decisions and observed verification. The <a href="../readme.md">README</a> is the project entry point.</p></section><footer><span>RECOLLECT · UNIVERSAL FUNCTION STORAGE</span><span>RECORD · INTERPRET · DECIDE</span></footer></main></div>
+<p>The <a href="system-elements.md">system-element contracts</a> define the boundaries. Board cards carry implementation gaps and acceptance; commits carry decisions and observed verification. The <a href="../readme.md">README</a> is the project entry point.</p></section><footer><span>RECOLLECT · UNIVERSAL FUNCTION STORAGE</span><span>RECORD · INTERPRET · APPLY</span></footer></main></div>
 <script>
   // 1. Interactive Bitemporal & Causal Graph Explorer
   const steps = [
@@ -1123,7 +1123,7 @@
         ["Changed Evidence", "decision#9 depends on superseded r1"],
         ["prev_key_lsn Chain", "103 → 101 (O(1) hop)"]
       ],
-      note: "At 09:10 (LSN 103), a calibrated sensor retroactively corrects 09:00's reading to 96°C (valid_from: 09:00). Reconstructing 09:00 as known today yields 96°C — while reconstructing as known at 09:02 reproduces the recorded evidence available at that position. Whether the agent actually read it requires a separate access/decision record.",
+      note: "At 09:10 (LSN 103), a calibrated sensor retroactively corrects 09:00's reading to 96°C (valid_from: 09:00). Reconstructing 09:00 as known today yields 96°C — while reconstructing as known at 09:02 reproduces the recorded evidence available at that position. Whether the agent had read it is answered by the decision's declared read basis, not by the decision's own commit position.",
       svg: `
         <svg viewBox="0 0 360 124" width="100%">
           <defs>
