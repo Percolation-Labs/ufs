@@ -30,7 +30,9 @@
       "docs/system-elements.md",
       "docs/culture.md",
       "applications/redis/readme.md",
-      "applications/postgres/readme.md"
+      "applications/postgres/readme.md",
+      "proposals/readme.md",
+      "proposals/write-once-keys.md"
     ],
     "storage": [
       "dune-project",

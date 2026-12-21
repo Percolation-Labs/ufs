@@ -69,6 +69,7 @@ measured workload on real storage and transport.
 - [System elements and contracts](docs/system-elements.md): responsibility boundaries,
   interface contracts and failure semantics.
 - [Engineering culture](docs/culture.md): small interfaces, reuse and evidence.
+- [Exploratory proposals](proposals/readme.md): ideas to consider before committing to work.
 
 ```sh
 bb board status
