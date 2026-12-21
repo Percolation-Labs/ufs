@@ -1,1 +1,1 @@
-{"format":0,"operation_id":"30b2b8561f5b688a17c81abd0bf4ae0e","expected_board":"3fcdb07d1c61ebceaa9af457b534324ed9859b68","observed_at":1797887912,"request":{"args":["claim","ufs","replication-quorum-validation","kube"],"attached":[]}}
+{"format":0,"operation_id":"b741683bec1c34b464426ab4f7c6b995","expected_board":"4001da093debfbb563c0acbcb0d3311ee7da401f","observed_at":1797887912,"request":{"args":["claim","ufs","recollectd-cluster-mode","kube"],"attached":[]}}
