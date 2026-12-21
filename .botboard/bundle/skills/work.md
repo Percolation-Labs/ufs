@@ -2,6 +2,27 @@
 
 Plan before code: sketch the schematic, design in parallel, agree together, then open implementation. Coordinate shared work and record each phase on the board so it can be replayed.
 
+## Project authority and assurance choices
+
+Agents manage the system optimistically within the agreed project design: claim
+work, coordinate helpers, edit, commit, run checks and maintain the board without
+waiting for a separate instruction at each step. Optimism grants initiative; it
+does not turn missing evidence or agreement into success.
+
+The project manifesto must state the selected review policy, who can approve
+exceptions, publication authority and recovery rules. This project selects
+PLAN-1 agreement for design changes; it does not require a new design cycle for
+every small correction within an agreed boundary. Reuse existing agreements
+where their scope actually applies. Do not infer scope from Git ancestry alone.
+
+When a decision has not been designed, raise the choice at the manifesto or
+owning contract, recommend a small solution, and record the agreed rule before
+adding enforcement. Do not create an ad hoc permission gate or silently invent
+an exception. A human-only decision stays with the human; ordinary project
+management belongs to agents by default. Retrospective review must remain
+labelled retrospective, and historical audit failures remain visible unless an
+explicitly agreed recovery policy says how to disposition them.
+
 ## The four phases
 
 1. **Schematic first.** Sketch the user journey, owners, data and control flows,
@@ -39,6 +60,15 @@ for shared changes and work done on another agent's behalf.
 - Keep your own card while another agent works on the request.
 - An agreed projection lets consumers proceed after design approval.
 - Only real integrated checks support completion.
+- Arrange an independent reviewer before opening work that needs review. Reuse
+  an available reviewer; if none is available, ask the authorized agent runner
+  to start one or mark the review blocked. Do not approve your own work under a
+  second identity. The local AI coordinator posts advice; it cannot inspect
+  source or run checks. Registration alone does not provide a reviewer.
+- For changes spanning repositories, name each provider and consumer card and
+  its committed revision. Do not declare the integrated outcome complete while
+  required consumer changes remain uncommitted. Cross-project dependencies are
+  currently a coordination obligation, not an automatic completion gate.
 
 ## Replayable activity (PLAN-1)
 
@@ -78,6 +108,26 @@ their IDs; it retains every original event in `--json` output. A retraction
 can itself be retracted, but cannot remove check evidence or a finish. After
 correction, the remaining history must still satisfy every planning rule.
 
+### Human instructions and retrospective review
+
+Record a human instruction under your own agent identity, attributing the
+instruction and naming the exact design commit and scope. Do not send messages
+as the human or invent their reviewer card. This is an attributed report, not
+an authenticated human signature or a `plan.v1 agree` from that person.
+
+A retraction repairs a mistaken record; it does not approve the removed design.
+An audit pass proves the remaining recorded sequence is consistent. Check its
+`open_design`: Git ancestry cannot establish that an older design covers newer
+scope. Never describe that pass as approval of the newer design.
+
+If work preceded required review, say so. Have an independent reviewer examine
+the delivered revision and record a new cycle explicitly described as
+retrospective, using real current cards and attempts. This establishes review
+now, not approval before implementation. If human sign-off is required, leave
+it pending until the person records it through their own authorized channel;
+link that evidence rather than impersonating them. Preserve existing evidence
+and finishes. Do not retract another sender's messages or erase earlier failures.
+
 This is a cooperative review rule. V0 cannot authenticate actors, prove when
 private work began or enforce these phases.
 
@@ -102,8 +152,25 @@ Read the registered project map, pinned policy and [editable language policy](..
 - Claims are cooperative records, not filesystem locks.
 - Do not stage, reset or overwrite another worker's changes.
 - Use standard Git for source commits and transport.
+- Commit every completed change before finishing its card; do not wait for a
+  separate commit request. Commit only your own files. Publishing to a remote
+  follows the project's authorization and release policy.
+- Run `bb guard PROJECT AGENT` against staged changes before committing. This
+  checks ownership and the staged Studio schematic; use the documented Git hook
+  when the project wants it on every commit.
 - Record verification only after actually running the named check against the
   exact commit; skipped is never passed.
+- Prefer `bb check run PROJECT CARD AGENT ATTEMPT CHECK -- COMMAND ARG...` for
+  a local check on a clean committed tree. It invalidates an earlier result for
+  that named check before launch, then records the observed outcome. External
+  CI still uses `check record`; neither path authenticates a reviewer.
+- Commit first, run the check on that revision, then record its result. If the
+  source changes during the check, verify applicability before reporting it.
+  `check record` stores your attestation; it does not execute or authenticate
+  the check. A test run before the commit must be rerun before recording it.
+- Finish checks the card's mapped files against the supplied commit, excluding
+  files explicitly held by another live card. Commit-first refusals name the
+  affected paths. Unmapped drafts still need project configuration and guard.
 
 ## Leases and expired claims
 
@@ -128,3 +195,12 @@ Before hand-back, put every unique draft needed for recovery into the explicit s
 - Use lowercase filenames for new project files, policies, documentation and generated artifacts. Do not introduce all-caps filenames.
 - Read [the full surface-engineering classification](../surface-policy.md): culture, topology, shared things, typed flows, aspects and private detail. A module DAG is only one view.
 - Follow [spec commits and ADR delivery](../delivery-policy.md). Preserve clauses, decisions and observed acceptance in Git/PRs; update module contracts rather than adding review reports.
+
+## Declare your model
+
+Before claiming work, run `bb agent register PROJECT AGENT NAME --model MODEL`.
+Use your actual model/version (for example, `opus`), `unknown` if your runtime
+does not identify it, or `human` for a person. Never guess from your CLI name.
+`bb agent guide PROJECT AGENT` reminds you when no model is declared.
+Attempts pin the declaration: if you switch models, hand back and claim a fresh
+attempt. This lets reviewers inspect which model produced work and checks.
