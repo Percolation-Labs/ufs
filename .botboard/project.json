@@ -17,7 +17,12 @@
       ".botboard/project.json",
       ".botboard/studio.json",
       ".gitignore",
-      "AGENTS.md"
+      "AGENTS.md",
+      "deploy/kubernetes/dockerfile",
+      "deploy/kubernetes/manifest.yaml",
+      "deploy/kubernetes/kind.yaml",
+      "deploy/kubernetes/readme.md",
+      "deploy/kubernetes/smoke.sh"
     ],
     "docs": [
       "readme.md",
@@ -35,7 +40,17 @@
       "lib/segment.mli",
       "lib/segment.ml",
       "lib/disk_store.mli",
-      "lib/disk_store.ml"
+      "lib/disk_store.ml",
+      "lib/store_lock.ml",
+      "lib/store_lock.mli",
+      "lib/disk_io.ml",
+      "lib/disk_io.mli",
+      "lib/disk_meta.ml",
+      "lib/disk_meta.mli",
+      "lib/disk_recovery.ml",
+      "lib/disk_recovery.mli",
+      "test/test_store_lock.ml",
+      "test/test_committed_recovery.ml"
     ],
     "peer": [
       "lib/node.mli",

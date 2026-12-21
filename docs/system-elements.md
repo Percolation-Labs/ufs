@@ -158,6 +158,49 @@ A reproducible acceptance journey records evidence and a decision, appends a
 retroactive correction, kills the process, then recovers both historical views
 and retries without duplication. Model checking supplements real adapter tests.
 
+### Writable store ownership (UFS-OWNER-1)
+
+A writable store holds exclusive ownership of its canonical data directory from
+before metadata access until close. A second handle or process, including one
+using a path alias, must be refused before it can modify data. Process death
+releases ownership; a persistent lock file is never removed to bypass a holder.
+The lock adapter exposes an abstract acquire/release handle. Disk-store open
+releases it on every failure; close releases it exactly once.
+
+### Committed recovery boundary (UFS-RECOVER-1)
+
+Durable metadata names both the committed LSN and committed segment byte extent.
+Append ordering is segment write and sync, atomic metadata publication and
+parent-directory sync, then in-memory publication and acknowledgement. An
+ambiguous persistence failure fences the handle until reopen; close must not
+replace durable metadata with an older in-memory frontier.
+
+Recovery validates the entire recorded committed extent before modifying any
+file. Corrupt or missing committed bytes cause an explicit error and preserve
+the original files. Only bytes beyond the durable boundary may be discarded as
+an uncertain tail; they must not be silently promoted into committed state.
+The I/O, metadata codec and recovery scan have separate narrow interfaces.
+
+A legacy log without a recorded byte boundary can be imported only after full
+validation. An invalid legacy tail requires explicit recovery from preserved
+bytes; automatic truncation cannot establish which records were acknowledged.
+The metadata format must identify this compatibility boundary. Additional sync
+costs belong in measurements, not in an assumed throughput guarantee.
+
+### Kubernetes process deployment (UFS-K8S-1)
+
+A single-replica StatefulSet mounts one retained persistent volume for its store.
+The process must listen on an explicitly selected pod interface; local use keeps
+loopback as its default. A ClusterIP service, resource limits and health probes
+support installation. Network exposure and authentication remain deployment
+responsibilities; the local recipe uses port-forwarding.
+
+Pod replacement on the same volume preserves acknowledged records and retries.
+A kind cluster demonstrates this process lifecycle, not replicated durability,
+node-loss survival or backup. Scaling the store above one replica is forbidden
+until a separate replication contract exists. Recipes use explicit contexts and
+an isolated kubeconfig and explain the destructive scope of cluster cleanup.
+
 Replication preserves that contract. Define ensemble membership, quorum
 intersection, ownership epochs, persisted fencing, recovery of partial writes and
 membership transitions before placement optimization. A partition's number of
