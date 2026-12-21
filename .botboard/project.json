@@ -43,6 +43,8 @@
       "lib/segment.ml",
       "lib/disk_store.mli",
       "lib/disk_store.ml",
+      "lib/disk_segment_index.mli",
+      "lib/disk_segment_index.ml",
       "lib/store_lock.ml",
       "lib/store_lock.mli",
       "lib/disk_io.ml",
@@ -53,10 +55,15 @@
       "lib/disk_recovery.mli",
       "lib/checkpoint.mli",
       "lib/checkpoint.ml",
+      "lib/cold_exporter.mli",
+      "lib/cold_exporter.ml",
       "lib/secondary_index.mli",
       "lib/secondary_index.ml",
       "test/test_store_lock.ml",
-      "test/test_committed_recovery.ml"
+      "test/test_committed_recovery.ml",
+      "test/test_segment_rolling.ml",
+      "test/test_secondary_index.ml",
+      "test/test_cold_exporter.ml"
     ],
     "peer": [
       "lib/node.mli",
@@ -68,7 +75,9 @@
     ],
     "cluster": [
       "lib/cluster.mli",
-      "lib/cluster.ml"
+      "lib/cluster.ml",
+      "lib/cluster_client.mli",
+      "lib/cluster_client.ml"
     ],
     "reconstruct": [
       "lib/reconstruct.mli",
@@ -82,6 +91,7 @@
       "bin/recollectd.ml",
       "bin/recollect_peer.ml",
       "bin/recollect_project.ml",
+      "bin/recollect_export.ml",
       "bin/uf_event_demo.ml",
       "examples/uf-events/uf.json",
       "examples/uf-events/functions.ml",
@@ -89,7 +99,8 @@
       "test/test_recollect.ml",
       "test/test_crash_recovery.ml",
       "test/test_fast_follows.ml",
-      "test/test_replication_sim.ml"
+      "test/test_replication_sim.ml",
+      "test/test_recollectd_cluster.ml"
     ]
   },
   "finish_policy": "verified",
