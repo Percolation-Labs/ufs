@@ -1,5 +1,13 @@
 Start with a schematic. Agree the design on bb before writing code or tests.
 
+## Documentation contract
+
+Read [engineering culture](docs/culture.md). The README and design documents
+describe the destination, using normative design language. Keep one brief WIP
+notice in the README. Never use README/docs as implementation inventories,
+change logs or accounts of differences between previous and present states.
+Board cards hold gaps and acceptance; commits hold decisions and verification.
+
 ## First steps
 
 1. Read .botboard/bundle/skills/work.md first.

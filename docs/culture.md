@@ -1,18 +1,67 @@
-# Recollect Engineering Culture
+# Recollect engineering culture
 
-## Language & Toolchain
+## Scope and language
 
-- **OCaml 5 first.** All core protocol logic, bitemporal framing, quorum state machines, and simulation harnesses are written in idiomatic OCaml 5 with Dune.
-- **Zero external dependencies for the core kernel.** The v0.00001 spike and deterministic simulator depend only on the OCaml standard library so builds and fault-injection runs finish in milliseconds.
-- **Explicit algebraic errors.** Use `('a, error) result` with exhaustive variants (`Fenced`, `Node_down`, `Quorum_lost`, `Corrupt_crc`, `Conflict`, `Not_found`) — never swallow failures with untyped exceptions on protocol paths.
+Use OCaml for the protocol model, deterministic projectors and adapters. Keep
+side effects behind narrow interfaces. Explicit result types describe expected
+failures; distinguish rejected operations from outcomes that are not yet known.
 
-## Naming & Repository Hygiene
+Reuse an established library or tool by default. Record a concrete reason before owning
+a replacement, especially for consensus, storage formats or operational tooling.
+No dependency count justifies a weaker durability contract.
 
-- Use lowercase filenames for code, documentation, policies, and artifacts (`readme.md`, `docs/system-elements.md`).
-- Keep modules focused and cohesive: one system element per module with clear `.mli`-ready boundaries.
-- Every commit maps cleanly to a system element and BotBoard card.
+## Boundaries before mechanisms
 
-## Verification Philosophy (Simulation First)
+Follow [system elements](system-elements.md). Storage owns committed records;
+projectors own interpretation; UFD owns judgment and action. A caller cannot
+mutate a provider's private records to bypass its checks. Publish `.mli` contracts
+before runtime integration, including failures, cursor scope and replay rules.
 
-- **No happy-path-only milestones.** Every distributed invariant (quorum tail latency, zombie fencing, bitemporal retroactive correction, digest-verified repair) must be proven under deterministic fault injection in `dune runtest`.
-- **Record only observed results.** `bb check record` is logged strictly after executing the real command against the exact commit.
+Keep independently owned responsibilities separate, with at most 300 lines per
+source file and 40 per function unless a scoped exception names its owner,
+reason and compensating check. Shared-file contention is a design signal: agree
+a small interface and split independent responsibilities rather than bypassing
+claims or coordinating repeated edits to a large dispatcher.
+
+## Evidence at the right boundary
+
+Verification reports distinguish simulated behavior from measured behavior. Algebraic
+types help express invariants; they do not prove the distributed protocol.
+Numeric latency inputs cannot substantiate a performance claim. A shared hash
+table cannot substantiate replicated consensus.
+
+Start with a deterministic pure model, then check its adapter against real file
+I/O, process death and restart. Later network simulation must explicitly schedule
+messages, loss, duplication, partitions and crash/restart state; boolean fault
+flags alone do not cover those failures. Each invariant needs a counterexample
+that its check would reject. Failed or ambiguous appends and their retries are
+first-class cases, not only successful writes followed by node failure.
+
+Record the exact revision, command, observed outcome and coverage limits on the
+board. Prefer the smallest useful checks; do not add tests that restate constants
+or derived expectations. Performance reports name hardware, workload, batch size,
+acknowledgement policy and failure conditions. Recovery claims state assumptions
+about surviving durable replicas and completed backups.
+
+## Coordination and delivery
+
+Use lowercase filenames and the existing shared tree. Claim cards and files,
+preserve other workers' changes, and use normal Git. Commit durable contracts
+beside their interfaces; put decisions and observed evidence in commits and board
+records. Completing a simulation card does not complete a production invariant.
+
+Do not silently replace BotBoard's Git backend or UF's existing job/topic semantics.
+Any integration must preserve their public contracts and identify its migration
+boundary separately. Runtime consumers must not require Python.
+
+## Documentation is the destination
+
+The README, architecture and interface documents describe the intended system
+and its contracts. Put one brief work-in-progress notice in the README. Do not
+turn documentation into a status ledger, change log, before/after account or
+list of implemented and missing features. Use normative design language rather
+than presenting targets as measured results.
+
+Board cards carry gaps, defects, dependencies and acceptance. Commits carry
+decisions, changes and exact-revision verification. Revise the design in place
+when the destination changes; Git preserves the previous design.

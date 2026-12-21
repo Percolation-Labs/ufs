@@ -951,202 +951,48 @@
     <div class="rail-title">Recollect</div>
     <div class="rail-meta">
       <span>PROJECT: RECOLLECT (UFS)</span>
-      <span>STATUS: MONOGRAPH v3.1</span>
-      <span>ENGINE: SINGLE-BINARY P2P NVMe</span>
+      <span>STATUS: ARCHITECTURE CONTRACT</span>
+      <span>DESIGN: DURABLE MEMORY</span>
     </div>
     <nav>
       <ul class="toc" id="toc">
         <li><a href="#thesis"><span class="num">01</span><span>Choosing Our Battles</span></a></li>
-        <li><a href="#memory"><span class="num">02</span><span>Memory, Agents &amp; Truth</span></a></li>
+        <li><a href="#memory"><span class="num">02</span><span>Memory, Evidence &amp; Decisions</span></a></li>
         <li><a href="#bitemporal"><span class="num">03</span><span>Reconstructing Time t</span></a></li>
-        <li><a href="#history"><span class="num">04</span><span>Lessons from History</span></a></li>
-        <li><a href="#architecture"><span class="num">05</span><span>Peer-on-Node Design</span></a></li>
-        <li><a href="#uf-codegen"><span class="num">06</span><span>UF Generators First</span></a></li>
-        <li><a href="#wire-disk"><span class="num">07</span><span>Segment &amp; 6-RPC Spec</span></a></li>
-        <li><a href="#failures"><span class="num">08</span><span>Failures &amp; Catastrophes</span></a></li>
+        <li><a href="#history"><span class="num">04</span><span>Reuse &amp; Restraint</span></a></li>
+        <li><a href="#architecture"><span class="num">05</span><span>Storage &amp; Interpretation</span></a></li>
+        <li><a href="#uf-codegen"><span class="num">06</span><span>UF Integration</span></a></li>
+        <li><a href="#wire-disk"><span class="num">07</span><span>Interfaces &amp; Durability</span></a></li>
+        <li><a href="#failures"><span class="num">08</span><span>Failure Contracts</span></a></li>
         <li><a href="#exit-path"><span class="num">09</span><span>Wriggle Room &amp; Exit</span></a></li>
-        <li><a href="#milestones"><span class="num">10</span><span>Delivery &amp; Simulation</span></a></li>
+        <li><a href="#milestones"><span class="num">10</span><span>Acceptance Gates</span></a></li>
       </ul>
     </nav>
   </aside>
 
   <!-- Monograph Body -->
-  <main>
-    <header class="masthead">
-      <div class="kicker">
-        <span>Architecture Proposal</span>
-        <span class="dot"></span>
-        <span>Universal Function Storage (UFS)</span>
-        <span class="dot"></span>
-        <span>Draft 3.1</span>
-      </div>
-      <h1>Recollect</h1>
-      <div class="subtitle">UNIVERSAL FUNCTION STORAGE &mdash; FAST BITEMPORAL MEMORY &amp; RELATIONAL RECONSTRUCTION AT TIME <em>t</em></div>
-      <p class="standfirst">
-        A lightning-fast, append-only bitemporal log from which a relational model — and its causal graph — that is true at time <em>t</em> can be reconstructed very quickly and robustly, giving enterprise teams and distributed agents room to capture everything now and decide later what data to keep.
-      </p>
-
-      <div class="thesis-strip">
-        <div class="thesis-cell">
-          <div class="thesis-label">The Promise</div>
-          <p class="thesis-text"><strong>Append at NVMe speed. Reconstruct any time <em>t</em>.</strong> Turn immutable bitemporal logs into verified relational tables or graphs on demand.</p>
-        </div>
-        <div class="thesis-cell">
-          <div class="thesis-label">Epistemic Model</div>
-          <p class="thesis-text"><strong>Present truth is derived</strong> from all things that have ever happened — preserving both what was true and when we knew it.</p>
-        </div>
-        <div class="thesis-cell">
-          <div class="thesis-label">Operational Scale</div>
-          <p class="thesis-text"><strong>1 binary (<code>recollect</code>), 1 to 30 NVMe peers.</strong> Zero PostgreSQL, ZooKeeper, JVM, or etcd in the write path.</p>
-        </div>
-      </div>
-    </header>
-
-    <!-- 01. Choosing Our Battles -->
-    <section id="thesis">
-      <div class="sec-head">
-        <span class="sec-num">01</span>
-        <h2>Choosing Our Battles: Planet Scale Is an Illusion</h2>
-      </div>
-
-      <p>
-        Most distributed storage systems collapse under their own weight because they try to win every battle simultaneously: multi-continent active-active consensus, arbitrary distributed SQL joins, serializable cross-shard updates, and exabyte elasticity. Almost nobody operates there.
-      </p>
-      <p>
-        Real teams operate in <strong>enterprise-scale present-time reality</strong>: starting on a single machine on day one, growing to 3–30 fast NVMe nodes across three racks or availability zones in one region, holding gigabytes to tens of terabytes of active operational memory, and needing <strong>wriggle room</strong> to discover over time which streams deserve a PostgreSQL relational model, which belong in cold Parquet archives, which power a decision graph, and which should be omitted or aged out.
-      </p>
-
-      <div class="epigraph">
-        <p>By choosing our battles — and refusing to be a planet-scale mutable OLTP database — Recollect can be radically faster, simpler, and more trustworthy at what actually matters: lightning-fast append-only bitemporal memory and rapid, deterministic reconstruction of truth at time t.</p>
-        <div class="attrib">Strategic Subtraction &mdash; The Recollect Design Contract</div>
-      </div>
-
-      <div class="battle-grid">
-        <div class="battle-card">
-          <div class="battle-head">
-            <span class="battle-no">No Distributed ACID OLTP</span>
-            <span class="tag tag-refuse">Refused</span>
-          </div>
-          <div class="battle-row">Recollect does not attempt cross-shard multi-key atomic updates or mutable B-tree tables. Fresh relational state belongs in PostgreSQL once reconstructed or projected.</div>
-          <div class="battle-row"><strong>What this unlocks:</strong> Pure append-only 64 MiB NVMe segments, zero distributed lock managers, zero vacuum pauses, and 1–2 ms group-committed writes.</div>
-        </div>
-
-        <div class="battle-card">
-          <div class="battle-head">
-            <span class="battle-no">No PostgreSQL in the Critical Path</span>
-            <span class="tag tag-refuse">Refused</span>
-          </div>
-          <div class="battle-row">Universal Functions may run PostgreSQL for workflows or materialized relational models, but Recollect never depends on Postgres to ingest, coordinate, or recover.</div>
-          <div class="battle-row"><strong>What this unlocks:</strong> Postgres maintenance, schema migrations, or outages cause 0 ms of disruption to Recollect ingestion; Postgres reconstructs or catches up from its cursor.</div>
-        </div>
-
-        <div class="battle-card">
-          <div class="battle-head">
-            <span class="battle-no">No Planet-Scale Active-Active</span>
-            <span class="tag tag-refuse">Refused</span>
-          </div>
-          <div class="battle-row">We optimize for single-region, multi-rack/AZ enterprise reality (1 node up to ~30 NVMe peers), not cross-ocean synchronous consensus.</div>
-          <div class="battle-row"><strong>What this unlocks:</strong> 1-RTT NVMe quorum writes (<code>E=3, Qa=2</code>) with sub-5 ms p99 latency and clean rack-aware fault isolation without WAN consensus taxes.</div>
-        </div>
-
-        <div class="battle-card">
-          <div class="battle-head">
-            <span class="battle-no">No Raft on Hot Data Payloads</span>
-            <span class="tag tag-refuse">Refused</span>
-          </div>
-          <div class="battle-row">Event bytes never traverse a consensus log or a JVM broker cluster (no Kafka, NATS, ZooKeeper, or external coordination fleet).</div>
-          <div class="battle-row"><strong>What this unlocks:</strong> Linear write scaling across peer NVMe disks, while a tiny 3-peer embedded metadata ring handles only kilobytes of topology and fencing epochs.</div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 02. Memory, Distributed Agents & Present Truth -->
-    <section id="memory">
-      <div class="sec-head">
-        <span class="sec-num">02</span>
-        <h2>A Memory System for Distributed Agents &amp; Decisions</h2>
-      </div>
-
-      <p>
-        Recollect is not just a fast event buffer — it is an <strong>epistemic memory system</strong> grounded in our distributed agent development theory (BotBoard) and our decision framework (UFD):
-      </p>
-
-      <div class="tri-grid">
-        <div class="card">
-          <div class="card-num">Pillar I &middot; Epistemic Truth</div>
-          <h4>Truth at Time <em>t</em> Is Derived</h4>
-          <p>Mutating a row in place destroys what you believed five minutes ago. In Recollect, the relational model true at time <em>t</em> is the deterministic fold of every observation, assertion, retraction, and decision recorded up to <em>t</em>.</p>
-        </div>
-        <div class="card">
-          <div class="card-num">Pillar II &middot; Distributed Agents</div>
-          <h4>Replayable Coordination</h4>
-          <p>Just as BotBoard establishes card ownership, design openness, and audit validity by replaying an immutable log of proposals and reviews, Recollect preserves every agent turn, claim, and handoff so any state can be re-collected verbatim.</p>
-        </div>
-        <div class="card">
-          <div class="card-num">Pillar III &middot; Decision Framework</div>
-          <h4>Evidence Before Judgment</h4>
-          <p>Agents act on partial evidence and revise conclusions when new facts arrive. Separating <em>what was known when a decision was taken</em> from <em>retroactive corrections</em> makes automated judgment auditable and safe.</p>
-        </div>
-      </div>
-
-      <p>
-        Functions describe computation. Events describe what happened. Decisions describe judgment. Workflows describe coordination. <strong>Recollect preserves the record</strong> — so an agent's working memory, a live relational database, a causal decision graph, or a point-in-time forensic audit all reconstruct cleanly from one durable log.
-      </p>
-    </section>
-
-    <!-- 03. Bitemporality, Graphs & Fast Reconstruction at Time t -->
-    <section id="bitemporal">
-      <div class="sec-head">
-        <span class="sec-num">03</span>
-        <h2>Bitemporality, Graphs &amp; Fast Reconstruction at Time <em>t</em></h2>
-      </div>
-
-      <p>
-        The defining technical promise of Recollect is not merely <em>storing</em> an append-only bitemporal log — it is <strong>reconstructing a relational model (and causal graph) that is true at any time <em>t</em> very quickly and robustly</strong>, without scanning terabytes from LSN 0.
-      </p>
-
-      <h3>Two Clocks Built Into Every Frame</h3>
-      <p>
-        Every Recollect frame carries two orthogonal temporal axes in its fixed binary header (just 16 extra bytes):
-      </p>
-      <p>
-        <strong>1. System / Knowledge Time (<code>(epoch, lsn)</code> &amp; <code>commit_ts_ms</code>):</strong> Strictly monotonic and unforgeable. Answers <em>"What did the system know as of LSN K?"</em><br />
-        <strong>2. Valid / Business Time (<code>valid_from_ms</code>, <code>valid_to_ms</code>):</strong> Domain time, freely backdatable. Answers <em>"What was true in the real world at time T?"</em> — letting late-arriving data or retroactive corrections append cleanly without mutating history.
-      </p>
-
-      <h3>How Recollect Reconstructs a Relational Model at Time <em>t</em> Quickly</h3>
-      <div class="recon-grid">
-        <div class="recon-step">
-          <div class="recon-k">Step 1 &middot; Prune</div>
-          <h4>Bitemporal Bounds</h4>
-          <p>Every sealed 64 MiB segment records <code>(first_lsn, last_lsn, min_valid_ms, max_valid_ms)</code> in its trailer. Queries for time <em>t</em> skip 99% of segments in nanoseconds.</p>
-        </div>
-        <div class="recon-step">
-          <div class="recon-k">Step 2 &middot; Anchor</div>
-          <h4>Immutable Checkpoints</h4>
-          <p>Periodic content-addressed relational checkpoints (stored as Parquet/snapshot segments) let reconstruction start from the nearest checkpoint before <em>t</em> rather than LSN 0.</p>
-        </div>
-        <div class="recon-step">
-          <div class="recon-k">Step 3 &middot; Fold</div>
-          <h4>Deterministic Delta</h4>
-          <p>UF's generated pure state projector folds only the bounded delta frames matching <code>(lsn &le; known_at &amp;&amp; valid_from &le; t &lt; valid_to)</code> using <code>prev_key_lsn</code> chains.</p>
-        </div>
-        <div class="recon-step">
-          <div class="recon-k">Step 4 &middot; Materialize</div>
-          <h4>Verified Target</h4>
-          <p>Streams directly into PostgreSQL staging tables, DuckDB, or in-memory relational/graph views — verified by key count, cursor watermark, and canonical row hashes.</p>
-        </div>
-      </div>
-
-      <h3>Graphs Constructed Directly from the Same Log</h3>
-      <p>
-        Instead of maintaining a separate, mutable graph database that drifts out of sync with reality, every Recollect frame carries optional typed references (<code>refs: [(edge_kind, target_type, target_key, target_rev?)]</code>). Folding active edges at coordinate <code>(known_at, valid_at)</code> reconstructs the exact evidence-to-decision graph, module dependency schematic, or entity relationship graph true at time <em>t</em>.
-      </p>
-
-      <!-- Interactive Bitemporal & Graph Explorer -->
+  <main><header class="masthead"><div class="kicker"><span>Architecture and design contracts</span><span>Universal Function Storage</span></div>
+<h1>Recollect</h1><div class="subtitle">DURABLE MEMORY · VERSIONED INTERPRETATION · EVIDENCE-BASED DECISIONS</div>
+<p class="standfirst">Preserve what was recorded. Reconstruct what an agent knew. Let applications decide what changed evidence means.</p>
+<p>This architecture defines the intended boundaries and acceptance for Recollect. Storage preserves the record; projectors interpret it; UFD makes decisions.</p></header><section id="thesis"><div class="sec-head"><span class="sec-num">01</span><h2>Choose a small, useful core</h2></div>
+<p>Recollect is designed to preserve observations, corrections and decisions as an append-only record. A durable single-node core is the foundation; replication and placement extend its contract. PostgreSQL is an optional downstream materialization, outside the authoritative append and recovery path.</p>
+<p>The core journey is concrete: record evidence, cite it in a decision, append a retroactive correction, kill and restart the process, then reproduce both what the agent knew and the later interpretation. An identical retry must resolve to the same record.</p>
+<div class="callout"><strong>Scope discipline.</strong> Cross-shard transactions, arbitrary distributed joins, appetite-based placement, automatic repair and cold-tier scheduling do not belong in the first durability boundary. They earn their place through explicit interfaces and acceptance.</div></section>
+<section id="memory"><div class="sec-head"><span class="sec-num">02</span><h2>Preserve evidence; keep judgment separate</h2></div>
+<div class="thesis-strip">
+<div class="thesis-cell"><div class="thesis-label">UFS · Record</div><p class="thesis-text">Preserve durable records, retry identity and committed replay positions.</p></div>
+<div class="thesis-cell"><div class="thesis-label">Projector · Interpret</div><p class="thesis-text">Derive relational and graph views under explicit temporal and version rules.</p></div>
+<div class="thesis-cell"><div class="thesis-label">UFD · Decide</div><p class="thesis-text">Evaluate changed evidence and choose whether to reconsider, supersede or act.</p></div>
+</div>
+<p>A newer evidence revision is an observation, not proof that a decision is invalid. UFD owns relevance and action policy. Historical reconstruction describes a reproducible interpretation of recorded assertions, not certainty about the external world.</p>
+<p>BotBoard remains a Git-backed coordination protocol. UFS can consume exported records without introducing a new required BotBoard backend.</p></section>
+<section id="bitemporal"><div class="sec-head"><span class="sec-num">03</span><h2>Reconstruct an interpretation at two coordinates</h2></div>
+<p><strong>Knowledge position</strong> identifies the committed record available to the reader. <strong>Valid time</strong> identifies the domain interval being considered. A view is identified by <code>(known_at, valid_at, schema_version, projector_version)</code>, with source lineage and stream scope.</p>
+<p>Valid intervals are half-open. Overlaps, partial corrections, tombstones and retractions need explicit deterministic semantics. A correction to one interval must not erase applicable information outside it. Segment enumeration order must not choose the answer.</p>
+<p>Cross-stream views require a cursor vector and a declared consistency policy. A scalar LSN is meaningful only in its own scope. Wall-clock timestamps annotate records; they do not alone establish monotonic ordering.</p>
       <div class="explorer" id="bitemp-explorer">
         <div class="explorer-head">
-          <div class="explorer-title">Interactive Trace &middot; Reconstructing Relational State &amp; Causal Graph at Time t</div>
+          <div class="explorer-title">Illustrative Trace &middot; Evidence, Interpretation and Decision</div>
           <div class="step-tabs" role="tablist" aria-label="Bitemporal Timeline Steps">
             <button class="step-btn active" data-step="0" role="tab" aria-selected="true">LSN 101 &middot; Observation</button>
             <button class="step-btn" data-step="1" role="tab" aria-selected="false">LSN 102 &middot; Agent Decision</button>
@@ -1160,7 +1006,7 @@
             <div class="log-list" id="exp-log"></div>
           </div>
           <div class="exp-pane">
-            <div class="exp-label">Reconstructed Relational Truth &amp; Causal Graph</div>
+            <div class="exp-label">Derived View &amp; Evidence References</div>
             <div class="truth-box" id="exp-truth"></div>
             <div id="exp-graph"></div>
             <div class="query-note" id="exp-note"></div>
@@ -1168,670 +1014,63 @@
         </div>
       </div>
 
-      <!-- Plate 1: Memory to Projections Flow -->
-      <div class="plate">
-        <div class="plate-bar">
-          <strong>Figure 1 &middot; From Immutable Bitemporal Log to Relational Models &amp; Graphs at Time <em>t</em></strong>
-          <span>Append-Once &middot; Reconstruct-Many</span>
-        </div>
-        <div class="plate-body">
-          <svg viewBox="0 0 840 250" width="100%" role="img" aria-label="Flow from Recollect append-only bitemporal log with prev_lsn and typed refs into O(1) present truth keydir, causal graph, fast relational reconstruction at time t, and optional Postgres or Parquet projections">
-            <defs>
-              <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="#787168"/>
-              </marker>
-              <marker id="arr-acc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="#A93F2A"/>
-              </marker>
-            </defs>
-            <!-- Left: Append-only segment -->
-            <rect x="12" y="18" width="292" height="214" rx="6" fill="#FCFBF8" stroke="#C9BFAF" stroke-width="1.2"/>
-            <text x="26" y="39" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#A93F2A" font-weight="500">RECOLLECT NVMe BITEMPORAL LOG</text>
-            <!-- Frames -->
-            <rect x="26" y="52" width="264" height="46" rx="4" fill="#FFFFFF" stroke="#E2DBD0"/>
-            <text x="36" y="70" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#181614" font-weight="500">LSN 101 · sensor.temp#4 · rev 1</text>
-            <text x="36" y="87" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#245160">valid: 09:00..∞  |  prev_lsn: ∅</text>
 
-            <rect x="26" y="108" width="264" height="48" rx="4" fill="#FFFFFF" stroke="#E2DBD0"/>
-            <text x="36" y="126" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#181614" font-weight="500">LSN 102 · decision#9 · rev 1</text>
-            <text x="36" y="143" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#A93F2A">ref: justified_by → temp#4@r1</text>
-
-            <rect x="26" y="166" width="264" height="52" rx="4" fill="#FDF7F5" stroke="#A93F2A"/>
-            <text x="36" y="184" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#181614" font-weight="500">LSN 103 · sensor.temp#4 · rev 2</text>
-            <text x="36" y="200" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#245160">valid: 09:00..∞ (retroactive fix)</text>
-            <text x="36" y="212" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#787168">prev_lsn: 101 (O(k) history chain)</text>
-
-            <!-- Curved prev_lsn pointer inside segment -->
-            <path d="M 290 192 C 304 192, 304 75, 292 75" fill="none" stroke="#A93F2A" stroke-width="1.2" stroke-dasharray="3,2" marker-end="url(#arr-acc)"/>
-
-            <!-- Middle Arrows -->
-            <line x1="312" y1="68"  x2="372" y2="46"  stroke="#787168" stroke-width="1.2" marker-end="url(#arr)"/>
-            <line x1="312" y1="112" x2="372" y2="104" stroke="#787168" stroke-width="1.2" marker-end="url(#arr)"/>
-            <line x1="312" y1="148" x2="372" y2="162" stroke="#787168" stroke-width="1.2" marker-end="url(#arr)"/>
-            <line x1="312" y1="186" x2="372" y2="214" stroke="#787168" stroke-width="1.2" marker-end="url(#arr)"/>
-
-            <!-- Right: Four Derived Views -->
-            <rect x="378" y="18" width="448" height="46" rx="5" fill="#FFFFFF" stroke="#245160" stroke-width="1.2"/>
-            <text x="394" y="37" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#181614">1. Relational Model True at Time t (Checkpoint + Delta)</text>
-            <text x="394" y="54" font-family="JetBrains Mono, monospace" font-size="10" fill="#4A453E">Reconstruct normalized tables as of (known_at, valid_at) in PostgreSQL or DuckDB</text>
-
-            <rect x="378" y="76" width="448" height="46" rx="5" fill="#FFFFFF" stroke="#A93F2A" stroke-width="1.2"/>
-            <text x="394" y="95" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#181614">2. Causal &amp; Decision Graph Projection</text>
-            <text x="394" y="112" font-family="JetBrains Mono, monospace" font-size="10" fill="#4A453E">Reconstructs evidence → decision → action subgraphs from typed frame refs[]</text>
-
-            <rect x="378" y="134" width="448" height="46" rx="5" fill="#FFFFFF" stroke="#C9BFAF" stroke-width="1.2"/>
-            <text x="394" y="153" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#181614">3. O(1) Present-Truth Keydir &amp; Fast History</text>
-            <text x="394" y="170" font-family="JetBrains Mono, monospace" font-size="10" fill="#4A453E">key → (latest_rev, seg_id, offset) · 0.05 ms point reads + secondary indexes</text>
-
-            <rect x="378" y="192" width="448" height="40" rx="5" fill="#F6F3EC" stroke="#C9BFAF" stroke-dasharray="4,3"/>
-            <text x="394" y="210" font-family="Inter, sans-serif" font-size="12" font-weight="600" fill="#4A453E">4. Live Continuous Projections (Optional &amp; Decoupled)</text>
-            <text x="394" y="224" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#787168">PostgreSQL OLTP · Cold Parquet Archives · Agent Working Memory</text>
-          </svg>
-        </div>
-        <div class="plate-caption">
-          Because every Recollect frame embeds bitemporal clocks, <code>prev_key_lsn</code> chains, and typed <code>refs[]</code> edges, reconstructing a relational model true at time <em>t</em> — or a causal decision graph — is fast, deterministic, and completely lossless.
-        </div>
-      </div>
-    </section>
-
-    <!-- 04. Historical Lessons Learned -->
-    <section id="history">
-      <div class="sec-head">
-        <span class="sec-num">04</span>
-        <h2>Lessons Learned Historically</h2>
-      </div>
-
-      <p>
-        Fifty years of distributed storage production incidents have already paid the tuition. Recollect deliberately stands on the strongest proven primitives from real systems while leaving behind their operational baggage.
-      </p>
-
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th style="width: 17%">Landmark System</th>
-              <th style="width: 39%">What Recollect Borrowed (Proven Physics)</th>
-              <th style="width: 28%">What We Deliberately Left Behind</th>
-              <th style="width: 16%">Historical Lesson</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td class="sys-name">Apache BookKeeper</td>
-              <td class="kept">Segment ensembles (<code>E=3, Qw=3, Qa=2</code>) for tail-latency immunity; piggybacked <code>LAC</code> eliminating torn reads; quorum <code>Fence</code> against zombies; mid-segment ensemble swap on slow disks.</td>
-              <td class="left-behind">JVM GC stop-the-world pauses; mandatory ZooKeeper cluster; lack of typed schemas, bitemporality, or entity lookup.</td>
-              <td><span class="tag tag-gain">Quorum Tail Speed</span></td>
-            </tr>
-            <tr>
-              <td class="sys-name">Cassandra / Riak / ScyllaDB</td>
-              <td class="kept">SWIM gossip for peer liveness and NVMe appetite scores; symmetric peer data streaming; virtual shard (vnode) placement.</td>
-              <td class="left-behind">Gossip-only cluster topology &amp; sloppy quorums — which both <strong>Cassandra 5 (TCM)</strong> and <strong>Scylla Raft</strong> ultimately had to rip out after a decade of split-brain pain.</td>
-              <td><span class="tag tag-refuse">No Gossip Topology</span></td>
-            </tr>
-            <tr>
-              <td class="sys-name">Kafka / Redpanda</td>
-              <td class="kept">Sequential preallocated disk segments; zero-JVM native NVMe focus; embedded 3-peer metadata Raft (KRaft) replacing external coordinators.</td>
-              <td class="left-behind">Untyped raw byte blobs with no revision chains, no bitemporal bounds, no relational reconstruction, and cumbersome topic administration.</td>
-              <td><span class="tag tag-gain">Embedded Meta Ring</span></td>
-            </tr>
-            <tr>
-              <td class="sys-name">Meta LogDevice</td>
-              <td class="kept"><code>(epoch, lsn)</code> addressing; decoupling sequencing from storage nodes; load-aware disk placement where busy disks shed writes.</td>
-              <td class="left-behind">Monolithic C++ fleet operational complexity and heavyweight external sequencer configuration.</td>
-              <td><span class="tag tag-gain">Load-Aware Disks</span></td>
-            </tr>
-            <tr>
-              <td class="sys-name">Datomic / XTDB</td>
-              <td class="kept">Immutable append-only memory; first-class bitemporality; reconstructing a relational truth true at any point in time <em>t</em>.</td>
-              <td class="left-behind">Single-transactor write bottleneck; JVM runtime; forcing every team into Datalog instead of generated PostgreSQL/OCaml relational models.</td>
-              <td><span class="tag tag-gain">Bitemporal Truth</span></td>
-            </tr>
-            <tr>
-              <td class="sys-name">Bitcask / Git</td>
-              <td class="kept">In-RAM hash keydir + single <code>pread()</code> for O(1) current state; content-addressed immutable sealed segments (<code>sha256</code>); backward <code>prev_key_lsn</code> parent pointers.</td>
-              <td class="left-behind">Single-node durability boundary; no distributed quorum fencing or automated cold tiering.</td>
-              <td><span class="tag tag-gain">O(1) + Fast History</span></td>
-            </tr>
-            <tr>
-              <td class="sys-name">TigerBeetle</td>
-              <td class="kept">Ruthless scope discipline; preallocated 4 KiB-aligned I/O; chained CRC32C checksums; deterministic in-memory network &amp; crash simulation before trusting real disks.</td>
-              <td class="left-behind">Fixed financial-ledger-only schema (Recollect stays general via UF's compiler and type generator).</td>
-              <td><span class="tag tag-ok">Sim-First Correctness</span></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <div class="callout">
-        <strong>The overarching lesson of the last decade:</strong> Modern storage converged on one rule of physics — <em>hot data placement, I/O load balancing, and immutable repair belong in symmetric P2P gossip, while the tiny cluster map &amp; fencing anchor belongs in a 3- or 5-peer embedded consensus ring.</em>
-      </div>
-    </section>
-
-    <!-- 05. Decentralized Peer-on-Node Architecture -->
-    <section id="architecture">
-      <div class="sec-head">
-        <span class="sec-num">05</span>
-        <h2>Peer-on-Node Architecture: One Binary, Zero External Coordinators</h2>
-      </div>
-
-      <p>
-        Every machine runs the <strong>exact same single binary (<code>recollect</code>)</strong>. Start one node locally (<code>recollect start</code>) and you have a complete single-node NVMe bitemporal engine with zero external services. Add peers (<code>recollect join &lt;any-peer&gt;</code>) and the cluster self-organizes across clean, decoupled layers:
-      </p>
-
-      <div class="plate">
-        <div class="plate-bar">
-          <strong>Figure 2 &middot; Single-Binary P2P Topology (N Identical <code>recollect</code> Peers)</strong>
-          <span>Hot Path: 100% P2P NVMe &middot; Control Map: Embedded 3-Peer Ring</span>
-        </div>
-        <div class="plate-body">
-          <svg viewBox="0 0 840 330" width="100%" role="img" aria-label="Recollect decentralized peer-on-node architecture showing producers writing directly to NVMe peers with E=3 Qa=2, SWIM gossip mesh for disk appetite and immutable catalog, autonomous Rendezvous repair, an auto-elected 3-peer embedded metadata ring, and optional cold storage and PostgreSQL relational reconstruction outside the critical path">
-            <defs>
-              <marker id="a-acc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="#A93F2A"/>
-              </marker>
-              <marker id="a-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="#787168"/>
-              </marker>
-            </defs>
-
-            <!-- Top: UF Producers / Agents -->
-            <rect x="220" y="10" width="400" height="44" rx="5" fill="#181614"/>
-            <text x="420" y="29" text-anchor="middle" font-family="Inter, sans-serif" font-size="12.5" font-weight="600" fill="#FAF8F4">UF Handlers, Agents &amp; Pub/Sub Producers</text>
-            <text x="420" y="45" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#C9BFAF">Pub/Sub → any peer (local shard)  |  Keyed Entity → vnode ensemble</text>
-
-            <!-- Arrows from producers to peers -->
-            <line x1="330" y1="54" x2="170" y2="96" stroke="#A93F2A" stroke-width="1.6" marker-end="url(#a-acc)"/>
-            <line x1="420" y1="54" x2="420" y2="96" stroke="#A93F2A" stroke-width="1.6" marker-end="url(#a-acc)"/>
-            <line x1="510" y1="54" x2="670" y2="96" stroke="#A93F2A" stroke-width="1.6" marker-end="url(#a-acc)"/>
-            <rect x="335" y="64" width="170" height="19" rx="3" fill="#F6E6E1"/>
-            <text x="420" y="77" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#A93F2A">Direct NVMe Quorum (1-2 ms)</text>
-
-            <!-- Cluster Box -->
-            <rect x="18" y="92" width="804" height="156" rx="8" fill="#FCFBF8" stroke="#C9BFAF" stroke-width="1.2"/>
-            <text x="32" y="110" font-family="JetBrains Mono, monospace" font-size="10" fill="#787168">recollect PEER MESH · SWIM GOSSIP (APPETITE + IMMUTABLE CATALOG) · AUTONOMOUS RENDEZVOUS REPAIR</text>
-
-            <!-- Peer 1 (Voter) -->
-            <rect x="34" y="122" width="178" height="110" rx="5" fill="#FFFFFF" stroke="#245160" stroke-width="1.5"/>
-            <rect x="34" y="122" width="178" height="22" rx="4" fill="#E5EFF2"/>
-            <text x="44" y="137" font-family="JetBrains Mono, monospace" font-size="10" font-weight="500" fill="#245160">Peer 1 · NVMe + Voter</text>
-            <text x="44" y="158" font-family="Inter, sans-serif" font-size="11" fill="#181614">64 MiB Segments + .idx</text>
-            <text x="44" y="174" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#4A453E">appetite: 0.91 (1.2 ms)</text>
-            <rect x="44" y="186" width="158" height="34" rx="3" fill="#F6F3EC" stroke="#C9BFAF"/>
-            <text x="123" y="200" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9" fill="#245160">Meta Raft (1/3)</text>
-            <text x="123" y="213" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="8.5" fill="#787168">KB map · never data</text>
-
-            <!-- Peer 2 (Voter) -->
-            <rect x="232" y="122" width="178" height="110" rx="5" fill="#FFFFFF" stroke="#245160" stroke-width="1.5"/>
-            <rect x="232" y="122" width="178" height="22" rx="4" fill="#E5EFF2"/>
-            <text x="242" y="137" font-family="JetBrains Mono, monospace" font-size="10" font-weight="500" fill="#245160">Peer 2 · NVMe + Voter</text>
-            <text x="242" y="158" font-family="Inter, sans-serif" font-size="11" fill="#181614">64 MiB Segments + .idx</text>
-            <text x="242" y="174" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#4A453E">appetite: 0.87 (1.4 ms)</text>
-            <rect x="242" y="186" width="158" height="34" rx="3" fill="#F6F3EC" stroke="#C9BFAF"/>
-            <text x="321" y="200" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9" fill="#245160">Meta Raft (2/3)</text>
-            <text x="321" y="213" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="8.5" fill="#787168">epochs + ensembles</text>
-
-            <!-- Peer 3 (Voter) -->
-            <rect x="430" y="122" width="178" height="110" rx="5" fill="#FFFFFF" stroke="#245160" stroke-width="1.5"/>
-            <rect x="430" y="122" width="178" height="22" rx="4" fill="#E5EFF2"/>
-            <text x="440" y="137" font-family="JetBrains Mono, monospace" font-size="10" font-weight="500" fill="#245160">Peer 3 · NVMe + Voter</text>
-            <text x="440" y="158" font-family="Inter, sans-serif" font-size="11" fill="#181614">64 MiB Segments + .idx</text>
-            <text x="440" y="174" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#A93F2A">appetite: 0.12 (busy)</text>
-            <rect x="440" y="186" width="158" height="34" rx="3" fill="#F6F3EC" stroke="#C9BFAF"/>
-            <text x="519" y="200" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9" fill="#245160">Meta Raft (3/3)</text>
-            <text x="519" y="213" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="8.5" fill="#787168">fencing anchor</text>
-
-            <!-- Peer 4..N (Storage Peer) -->
-            <rect x="628" y="122" width="178" height="110" rx="5" fill="#FFFFFF" stroke="#C9BFAF" stroke-width="1.3"/>
-            <rect x="628" y="122" width="178" height="22" rx="4" fill="#F2EDE4"/>
-            <text x="638" y="137" font-family="JetBrains Mono, monospace" font-size="10" font-weight="500" fill="#4A453E">Peer 4..N · NVMe Peer</text>
-            <text x="638" y="158" font-family="Inter, sans-serif" font-size="11" fill="#181614">64 MiB Segments + .idx</text>
-            <text x="638" y="174" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#3F5D46">appetite: 0.96 (hungry!)</text>
-            <rect x="638" y="186" width="158" height="34" rx="3" fill="#E8EFE9" stroke="#B9CCB9"/>
-            <text x="717" y="200" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9" fill="#3F5D46">Auto-claims new segs</text>
-            <text x="717" y="213" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="8.5" fill="#3F5D46">&amp; standby voter</text>
-
-            <!-- Gossip / Meta links -->
-            <line x1="212" y1="203" x2="232" y2="203" stroke="#245160" stroke-width="1.5"/>
-            <line x1="410" y1="203" x2="430" y2="203" stroke="#245160" stroke-width="1.5"/>
-            <line x1="608" y1="166" x2="628" y2="166" stroke="#3F5D46" stroke-width="1.3" stroke-dasharray="3,2"/>
-
-            <!-- Bottom: Decoupled Downstream -->
-            <line x1="210" y1="248" x2="210" y2="278" stroke="#787168" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#a-muted)"/>
-            <line x1="620" y1="248" x2="620" y2="278" stroke="#787168" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#a-muted)"/>
-
-            <rect x="34" y="282" width="370" height="40" rx="5" fill="#F6F3EC" stroke="#C9BFAF"/>
-            <text x="219" y="299" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" font-weight="600" fill="#181614">Optional Cold Tier (S3 / R2 / GCS + Checkpoints)</text>
-            <text x="219" y="314" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#787168">Idle peers archive sealed segments &amp; Parquet checkpoints asynchronously</text>
-
-            <rect x="436" y="282" width="370" height="40" rx="5" fill="#F6F3EC" stroke="#C9BFAF"/>
-            <text x="621" y="299" text-anchor="middle" font-family="Inter, sans-serif" font-size="12" font-weight="600" fill="#181614">Reconstructed Relational Models (PostgreSQL / DuckDB)</text>
-            <text x="621" y="314" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#787168">Materialized true at time t or live-followed · never a write failure point</text>
-          </svg>
-        </div>
-        <div class="plate-caption">
-          Peer 3 is temporarily busy (appetite 0.12), so Peer 4 automatically absorbs new segment placements and repairs via SWIM appetite scores. The embedded 3-peer metadata ring is touched only once per 64 MiB segment roll or failover.
-        </div>
-      </div>
-
-      <h3>How Coordination Splits Cleanly Across Peers</h3>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Responsibility</th>
-              <th>Needs Consensus?</th>
-              <th>How Peers Execute It</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td class="sys-name">Liveness &amp; Disk Appetite</td>
-              <td><span class="tag tag-ok">No &middot; SWIM Gossip</span></td>
-              <td>Every peer gossips free NVMe %, write queue depth, and live p99 <code>fsync</code> latency. Saturated or compacting disks advertise low appetite and reply <code>Busy</code> to new <code>OfferSegment</code> requests.</td>
-            </tr>
-            <tr>
-              <td class="sys-name">Sealed Segment Catalog</td>
-              <td><span class="tag tag-ok">No &middot; CRDT Gossip</span></td>
-              <td>Once sealed, a segment's <code>(id, first_lsn, last_lsn, min_valid, max_valid, sha256)</code> is immutable. Replica membership is a self-verifying set union that merges across peers without conflict.</td>
-            </tr>
-            <tr>
-              <td class="sys-name">Disks Claiming I/O (Repair / Archive)</td>
-              <td><span class="tag tag-ok">No &middot; Rendezvous Pull</span></td>
-              <td>Idle peers scan for sealed segments with <code>&lt; E</code> live holders, compute <code>hash(seg_id, node_id) * appetite</code>, pull the immutable segment via <code>FetchSegment</code>, verify <code>sha256</code>, and announce ownership. Occasional races are 100% idempotent.</td>
-            </tr>
-            <tr>
-              <td class="sys-name">Pub/Sub Event Buffering</td>
-              <td><span class="tag tag-gain">Peer-Local Shards</span></td>
-              <td>Any peer accepts writes to its own local topic shard and replicates 1-RTT to 2 hungry peers (<code>E=3, Qa=2</code>). Consumers track vector cursors <code>{peer_id → lsn}</code>. Zero single-leader bottleneck.</td>
-            </tr>
-            <tr>
-              <td class="sys-name">Keyed Entities &amp; Fencing</td>
-              <td><span class="tag tag-warn">3-Peer Embedded Ring</span></td>
-              <td>Keyed <code>[@@uf.store]</code> entities route to virtual shards (vnodes). The auto-elected 3-peer (or 5-peer) embedded metadata Raft anchors membership epochs, vnode heads, and quorum <code>Fence</code> transitions — never payload bytes.</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
-
-    <!-- 06. UF Generators Do the Heavy Lifting -->
-    <section id="uf-codegen">
-      <div class="sec-head">
-        <span class="sec-num">06</span>
-        <h2>Virtual Storage: UF Generators Do the Work</h2>
-      </div>
-
-      <p>
-        Developers declare persistent memory once in OCaml alongside their Universal Functions. UF's compiler and PPX generate the typed virtual store, unified lockfile, bitemporal queries, causal graph indexes, and relational target reconstructors automatically.
-      </p>
-
-<pre><code><span class="tok-kw">type</span> <span class="tok-ty">decision_verdict</span> = <span class="tok-ty">Approve</span> | <span class="tok-ty">Reject</span> | <span class="tok-ty">Defer</span>
-
-<span class="tok-kw">type</span> <span class="tok-ty">decision</span> = {
-  id         : <span class="tok-ty">string</span>;
-  card_id    : <span class="tok-ty">string</span>;
-  verdict    : <span class="tok-ty">decision_verdict</span>;
-  rationale  : <span class="tok-ty">string</span>;
-  evidence   : <span class="tok-ty">Recollect.Ref.t list</span>;   <span class="tok-cm">(* typed causal graph edges *)</span>
-  raw_trace  : <span class="tok-ty">bytes</span> [<span class="tok-at">@uf.omit_if_over</span> <span class="tok-str">"64KB"</span>];
-}
-[<span class="tok-at">@@uf.store</span> <span class="tok-str">"agent.decision"</span>]
-[<span class="tok-at">@@uf.key</span> id]
-[<span class="tok-at">@@uf.index</span> <span class="tok-str">"by_card"</span> (card_id, id)]
-[<span class="tok-at">@@uf.bitemporal</span>]                    <span class="tok-cm">(* enables valid_from / valid_to + time-t reconstruction *)</span>
-[<span class="tok-at">@@uf.edge</span> <span class="tok-str">"justified_by"</span> evidence]  <span class="tok-cm">(* indexes causal graph projection *)</span>
-[<span class="tok-at">@@uf.history</span> <span class="tok-ty">Full</span>]</code></pre>
-
-      <div class="tri-grid">
-        <div class="card">
-          <div class="card-num">Generated &middot; 01</div>
-          <h4>One Unified Lockfile</h4>
-          <p>Extends <code>uf-proto.lock</code> with stable type, field, and constructor IDs shared across gRPC RPCs and Recollect segments. One <code>uf diff</code> guards both wire compatibility and historical reconstruction.</p>
-        </div>
-        <div class="card">
-          <div class="card-num">Generated &middot; 02</div>
-          <h4>Typed Virtual Queries</h4>
-          <p>Solves the "Hour 2 query gap" without PostgreSQL: generated <code>get</code>, <code>history</code>, <code>at ~valid ~known</code>, <code>by_card</code>, <code>neighbors ~edge</code>, and <code>changes ~after</code> with automatic idempotency codecs.</p>
-        </div>
-        <div class="card">
-          <div class="card-num">Generated &middot; 03</div>
-          <h4>Time-<em>t</em> Reconstructors</h4>
-          <p><code>uf recollect materialize postgres --at 2026-12-20T09:00Z</code> emits reviewable SQL DDL and reconstructs the exact relational model true at time <em>t</em> — or follows live changes continuously.</p>
-        </div>
-      </div>
-
-      <p>
-        <strong>Intentional omissions happen before framing:</strong> fields marked <code>[@uf.omit_if_over]</code> or redacted by policy are stripped <em>before</em> entering any segment buffer and replaced with a cryptographic receipt <code>{size, sha256, reason}</code>. Omitted bytes never touch NVMe segments, indexes, checkpoints, or cold archives.
-      </p>
-    </section>
-
-    <!-- 07. On-Disk Segment Format & 6-RPC Protocol -->
-    <section id="wire-disk">
-      <div class="sec-head">
-        <span class="sec-num">07</span>
-        <h2>Concrete Blueprints: 64 MiB Segment &amp; 6 Minimal RPCs</h2>
-      </div>
-
-      <p>
-        Preallocating 64 MiB segments avoids filesystem metadata <code>fsync</code> storms. Writes group-commit every 1–2 ms in 4 KiB-aligned chunks, chaining CRC32C hashes frame-to-frame. When sealed, each segment writes bitemporal min/max bounds, a sorted key index, an edge index, a Bloom filter, and a full <code>sha256</code> digest so time-<em>t</em> reconstruction skips irrelevant segments in nanoseconds.
-      </p>
-
-      <div class="plate">
-        <div class="plate-bar">
-          <strong>Figure 3 &middot; Recollect On-Disk 64 MiB Preallocated Segment Layout</strong>
-          <span>4 KiB Aligned &middot; Chained CRC32C &middot; Bitemporal Bounds + Graph Index</span>
-        </div>
-        <div class="plate-body">
-          <div class="seg-band">
-            <div class="seg-block">
-              <div class="seg-block-head">
-                <span>1. Segment File Header (64 bytes, 4 KiB aligned)</span>
-                <span>Written Once on Open</span>
-              </div>
-              <div class="seg-fields">
-                <span class="field-chip">magic="RCL1"[4]</span>
-                <span class="field-chip">ver[2]</span>
-                <span class="field-chip">lineage_uuid[16]</span>
-                <span class="field-chip">segment_id[8]</span>
-                <span class="field-chip">stream_id[8]</span>
-                <span class="field-chip">epoch[8]</span>
-                <span class="field-chip">first_lsn[8]</span>
-                <span class="field-chip hi-crc">header_crc32c[4]</span>
-              </div>
-            </div>
-
-            <div class="seg-block">
-              <div class="seg-block-head">
-                <span>2. Append-Only Record Frames (repeated sequentially until 64 MiB or max_open_age)</span>
-                <span>Group-Committed fdatasync</span>
-              </div>
-              <div class="seg-fields">
-                <span class="field-chip">frame_len[4]</span>
-                <span class="field-chip hi-crc">header_crc32c[4]</span>
-                <span class="field-chip hi-crc">prev_frame_crc[4]</span>
-                <span class="field-chip">lsn[8]</span>
-                <span class="field-chip hi-graph">prev_key_lsn[8]</span>
-                <span class="field-chip">rev[8]</span>
-                <span class="field-chip hi-bitemp">commit_ts_ms[8]</span>
-                <span class="field-chip hi-bitemp">valid_from_ms[8]</span>
-                <span class="field-chip hi-bitemp">valid_to_ms[8]</span>
-                <span class="field-chip">type_id[4]</span>
-                <span class="field-chip">schema_ver[4]</span>
-                <span class="field-chip">flags (LIVE|TOMBSTONE|OMITTED)</span>
-                <span class="field-chip">key_bytes</span>
-                <span class="field-chip hi-graph">typed_refs[] (graph edges)</span>
-                <span class="field-chip">audit_meta + payload</span>
-                <span class="field-chip hi-crc">payload_crc32c[4]</span>
-              </div>
-            </div>
-
-            <div class="seg-block">
-              <div class="seg-block-head">
-                <span>3. Sealed Trailer (~100 KiB, written once on Seal &rarr; Segment Becomes Immutable)</span>
-                <span>Fast Restart &amp; Time-t Pruning</span>
-              </div>
-              <div class="seg-fields">
-                <span class="field-chip hi-bitemp">min_valid_ms[8] | max_valid_ms[8]</span>
-                <span class="field-chip">sorted_key_index[] (key_hash, latest_rev, offset)</span>
-                <span class="field-chip hi-graph">edge_index[] (target_hash → src_offset)</span>
-                <span class="field-chip">bloom_filter_bytes</span>
-                <span class="field-chip">last_lsn[8]</span>
-                <span class="field-chip">record_count[8]</span>
-                <span class="field-chip hi-crc">segment_sha256[32]</span>
-                <span class="field-chip">footer_magic="RCL1SEAL"</span>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div class="plate-caption">
-          Color legend: <span style="color:var(--slate);font-weight:600">Slate</span> = bitemporal clocks &amp; time-<em>t</em> pruning bounds, <span style="color:var(--accent);font-weight:600">Terracotta</span> = revision &amp; causal graph pointers, <span style="color:var(--olive);font-weight:600">Olive</span> = cryptographic integrity &amp; bit-rot protection.
-        </div>
-      </div>
-
-      <h3>6-RPC Storage Node Boundary (Language-Swappable Engine)</h3>
-      <p>
-        Keeping the storage node contract to six minimal RPCs lets us build the initial node in <strong>OCaml 5</strong> (+ a ~150-line C stub for <code>pread</code>/<code>pwrite</code>/<code>fdatasync</code>/<code>O_DIRECT</code>/CRC32C, keeping one toolchain inside UF) while allowing a drop-in <strong>Rust or Zig</strong> storage engine later with zero format or protocol changes.
-      </p>
-
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>RPC</th>
-              <th>Caller</th>
-              <th>Semantics</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td class="sys-name"><code>Append(seg, epoch, lac, frames[])</code></td>
-              <td>Sequencer</td>
-              <td>Rejects if fenced or stale epoch; group-commits via <code>fdatasync</code>, updates local Bitcask keydir + edge index, returns durable <code>high_lsn</code>.</td>
-            </tr>
-            <tr>
-              <td class="sys-name"><code>Read(seg, from_lsn, max_bytes)</code></td>
-              <td>Reconstructors / Consumers</td>
-              <td>Streams committed frames strictly <code>&lt;= lac</code> via sequential <code>pread()</code> — zero torn or uncommitted reads.</td>
-            </tr>
-            <tr>
-              <td class="sys-name"><code>GetKey(seg, key_hash, key)</code></td>
-              <td>Virtual Storage</td>
-              <td>O(1) point lookup via Bloom filter + keydir/trailer + single <code>pread()</code>; follow <code>prev_key_lsn</code> for O(k) entity history.</td>
-            </tr>
-            <tr>
-              <td class="sys-name"><code>Fence(seg, epoch)</code></td>
-              <td>New Sequencer</td>
-              <td>Durably marks segment read-only for <code>&lt;= epoch</code> and returns highest durable <code>lsn</code>. Permanently blocks partitioned zombies.</td>
-            </tr>
-            <tr>
-              <td class="sys-name"><code>Seal(seg, epoch, last_lsn)</code></td>
-              <td>Sequencer</td>
-              <td>Writes bitemporal bounds, sorted <code>.idx</code>, edge index, and Bloom trailer; computes <code>segment_sha256</code>; marks segment immutable.</td>
-            </tr>
-            <tr>
-              <td class="sys-name"><code>FetchSegment(seg, byte_offset)</code></td>
-              <td>Hungry Peer / Archiver</td>
-              <td>Zero-copy streaming of a sealed immutable segment for autonomous Rendezvous repair or cold archival.</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
-
-    <!-- 08. Failures & Catastrophes -->
-    <section id="failures">
-      <div class="sec-head">
-        <span class="sec-num">08</span>
-        <h2>Failure Modes, Recovery Times &amp; Catastrophes</h2>
-      </div>
-
-      <p>
-        Honest systems engineering names exact recovery times and respects distributed-systems physics. Filter the matrix below to inspect how Recollect handles everyday gray failures through total datacenter loss.
-      </p>
-
-      <div class="filter-bar" role="group" aria-label="Filter failure scenarios">
-        <button class="filter-pill active" data-filter="all">All Scenarios (10)</button>
-        <button class="filter-pill" data-filter="node">Single Node &amp; Gray Failures</button>
-        <button class="filter-pill" data-filter="cluster">Partitions, Racks &amp; Dependencies</button>
-        <button class="filter-pill" data-filter="catastrophe">Catastrophes &amp; Bit-Rot</button>
-      </div>
-
-      <div class="table-wrap">
-        <table id="failure-table">
-          <thead>
-            <tr>
-              <th style="width: 22%">Failure Scenario</th>
-              <th style="width: 13%">Data Loss (RPO)</th>
-              <th style="width: 16%">Write Recovery (RTO)</th>
-              <th style="width: 49%">Exact Mechanics &amp; Self-Healing Behavior</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr data-cat="node">
-              <td class="sys-name">1. Storage node crashes / NVMe dies</td>
-              <td><span class="metric metric-zero">0 bytes</span></td>
-              <td><span class="metric metric-zero">0 ms</span> (replica)<br/><span class="metric metric-fast">1–3 s</span> (sequencer)</td>
-              <td><code>Qa=2</code> keeps writes moving immediately on the 2 surviving NVMe peers. Ensemble swaps to a hungry peer in 2–5 s. Pub/sub producers fail over to any peer in 100–500 ms. Dead 1 TB disk re-replicates <em>many-to-many</em> across 10 peers in ~3–4 min.</td>
-            </tr>
-            <tr data-cat="node">
-              <td class="sys-name">2. "Gray failure" (slow NVMe, 200 ms fsync spikes)</td>
-              <td><span class="metric metric-zero">0 bytes</span></td>
-              <td><span class="metric metric-zero">0 ms</span></td>
-              <td><code>E=3, Qw=3, Qa=2</code> acknowledges on the <strong>fastest 2 of 3</strong> disks. Slow disk's SWIM appetite drops to 0, halting new segment placements and triggering a proactive ensemble swap in 5–10 s.</td>
-            </tr>
-            <tr data-cat="node">
-              <td class="sys-name">3. Metadata voter dies (1 of 3)</td>
-              <td><span class="metric metric-zero">0 bytes</span></td>
-              <td><span class="metric metric-zero">0 ms</span> (open writes)<br/><span class="metric metric-fast">150–500 ms</span> (rolls)</td>
-              <td>Hot appends never touch the metadata ring. Remaining 2 voters elect a leader in &lt;500 ms and auto-promote a standby peer after a grace window (e.g., 60 s) using a KB-sized snapshot.</td>
-            </tr>
-            <tr data-cat="cluster">
-              <td class="sys-name">4. Network partition (5 nodes split 3 vs 2)</td>
-              <td><span class="metric metric-zero">0 bytes</span></td>
-              <td><span class="metric metric-zero">0 ms</span> (majority)<br/><span class="metric metric-warn">Paused</span> (minority)</td>
-              <td>Majority side keeps writing normally. Minority cannot reach <code>Qa=2</code> or bump epochs, so it rejects writes cleanly (zero split-brain). On heal, minority rejoins SWIM in 1–3 s, trims past <code>LAC</code>, and catches up.</td>
-            </tr>
-            <tr data-cat="cluster">
-              <td class="sys-name">5. Entire rack / AZ outage</td>
-              <td><span class="metric metric-zero">0 bytes</span></td>
-              <td><span class="metric metric-fast">0 ms – 3 s</span></td>
-              <td>With rack-aware ensemble placement (at most 1 replica per rack/AZ), losing an entire rack loses only 1 of 3 replicas everywhere — identical to a single-node failure.</td>
-            </tr>
-            <tr data-cat="cluster">
-              <td class="sys-name">6. Downstream PostgreSQL or S3 outage</td>
-              <td><span class="metric metric-zero">0 bytes</span></td>
-              <td><span class="metric metric-zero">0 ms</span></td>
-              <td>Recollect is completely unaffected and absorbs traffic onto NVMe. Projections pause at their last checkpoint and resume cleanly when Postgres returns. Only if NVMe hits &gt;90% full does Recollect apply explicit <code>StorageFull</code> backpressure.</td>
-            </tr>
-            <tr data-cat="catastrophe">
-              <td class="sys-name">7. Full datacenter power loss (all nodes off)</td>
-              <td><span class="metric metric-zero">0 bytes</span> (acked)</td>
-              <td><span class="metric metric-fast">10–20 s</span> after power</td>
-              <td>Nodes load local keydir checkpoints + scan only open segment tails (&le; 64 MiB/stream) instead of terabytes of payloads, discard torn tail frames via chained CRC32C, elect metadata leader (&lt;500 ms), fence open tails, and resume.</td>
-            </tr>
-            <tr data-cat="catastrophe">
-              <td class="sys-name">8. Silent NVMe bit-rot / corrupt sector</td>
-              <td><span class="metric metric-zero">0 bytes</span></td>
-              <td><span class="metric metric-zero">&lt; 5 ms</span> (read failover)</td>
-              <td>Chained CRC32C and <code>segment_sha256</code> detect corruption on read or idle background scrub. Node transparently serves from a healthy peer, quarantines the bad file, and repairs the 64 MiB segment in &lt;1 s.</td>
-            </tr>
-            <tr data-cat="catastrophe">
-              <td class="sys-name">9. 2 nodes permanently melted at once (<code>E=3, Qa=2</code>)</td>
-              <td><span class="metric metric-warn">Possible ms tail</span> (0 sealed/cold)</td>
-              <td><span class="metric metric-warn">Manual recover</span> if 2/3 voters lost</td>
-              <td>Sealed/archived segments remain intact on Disk 3, but the last ms of <code>Qa=2</code> writes not yet flushed to Disk 3 can be lost; explicit <code>recover-quorum</code> mints a new <code>lineage_uuid</code>. <strong>Fix for critical streams:</strong> set per-stream policy to <code>E=5, Qa=3</code> on a 5-voter ring for <strong>0-loss double-failure immunity</strong>.</td>
-            </tr>
-            <tr data-cat="catastrophe">
-              <td class="sys-name">10. Total cluster destruction (all NVMe gone)</td>
-              <td><span class="metric metric-warn">&le; 60 s</span> (cold tier on)</td>
-              <td><span class="metric metric-fast">&lt; 1 min</span></td>
-              <td>Time-bounded sealing (64 MiB <em>or</em> 60 s max open age) caps unarchived tail risk. Fresh cluster mounts the cold bucket, loads the immutable catalog, mints a new <code>lineage_uuid</code> to signal the tail gap loudly, serves cold reads immediately, and accepts writes in &lt;1 min.</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
-
-    <!-- 09. Wriggle Room & The Graduated Exit Path -->
-    <section id="exit-path">
-      <div class="sec-head">
-        <span class="sec-num">09</span>
-        <h2>Wriggle Room: Growing Into What Data You Keep</h2>
-      </div>
-
-      <p>
-        Teams rarely know on Day 1 which streams will harden into permanent relational tables, which will become analytical history, and which were transient agent scratchpads. Recollect provides a <strong>graduated lifecycle</strong> with zero rewrite cliffs:
-      </p>
-
-      <div class="tri-grid">
-        <div class="card">
-          <div class="card-num">Stage 1 &middot; Day 1</div>
-          <h4>Capture Everything Fast</h4>
-          <p>Run 1 local <code>recollect</code> node (or 3 peers). Annotate OCaml types with <code>[@@uf.store]</code>. Get fast revisions, bitemporal history, graph edges, and generated queries with zero SQL migrations.</p>
-        </div>
-        <div class="card">
-          <div class="card-num">Stage 2 &middot; Clarity Emerges</div>
-          <h4>Reconstruct &amp; Verify</h4>
-          <p>Run <code>uf recollect materialize postgres</code> to reconstruct the relational model true at time <em>t</em> (or follow present truth live), and <code>verify</code> to prove exact hash convergence at the same cursor.</p>
-        </div>
-        <div class="card">
-          <div class="card-num">Stage 3 &middot; Maturity &amp; Retention</div>
-          <h4>Tier, Compact or Hand Off</h4>
-          <p>Idle peers archive sealed segments and checkpoints to cold object storage or Parquet (DuckDB-ready). Optionally fence the stream and transfer authoritative write ownership to PostgreSQL, or enforce retention policies cleanly.</p>
-        </div>
-      </div>
-
-      <p>
-        <strong>Lineage protects every consumer:</strong> restoring a backup or recovering from total cluster loss always mints a new <code>lineage_uuid</code>, ensuring existing replay cursors fail loudly instead of silently skipping or duplicating history.
-      </p>
-    </section>
-
-    <!-- 10. Delivery Milestones & Deterministic Simulation -->
-    <section id="milestones">
-      <div class="sec-head">
-        <span class="sec-num">10</span>
-        <h2>Fault-Injection Delivery Milestones</h2>
-      </div>
-
-      <p>
-        Every milestone ends in an adversarial demonstration. Following TigerBeetle and FoundationDB, Recollect's peer protocol and embedded metadata ring are tested in a <strong>deterministic in-memory network &amp; crash simulator</strong> capable of running 10,000 reproducible partitions and <code>kill -9</code>s in seconds.
-      </p>
-
-      <div class="milestones">
-        <div class="ms-card">
-          <div class="ms-badge">M1<span>1-Node Engine</span></div>
-          <div class="ms-body">
-            <h4>Single-Node NVMe Bitemporal Engine + UF Codegen</h4>
-            <p>OCaml 5 engine + thin C I/O stub, preallocated 64 MiB segments, group-commit <code>fdatasync</code>, chained CRC32C, Bitcask keydir + <code>prev_key_lsn</code> + bitemporal bounds + typed <code>refs[]</code>, unified lockfile, and <code>[@@uf.store]</code> generator.</p>
-            <div class="ms-proof">Proof: Sustain 100k batched events/sec on 1 node, kill -9 mid-append, restart in &lt;2 s, discard torn tail via CRC, reconstruct an entity table true at historical time t in milliseconds, walk a causal subgraph, and deduplicate a retried request_id.</div>
-          </div>
-        </div>
-
-        <div class="ms-card">
-          <div class="ms-badge">M2<span>Evolution</span></div>
-          <div class="ms-body">
-            <h4>Unified Schema Evolution, Omissions &amp; Blobs</h4>
-            <p>Shared RPC + storage type identities in <code>uf-proto.lock</code>, <code>uf diff</code> storage checks, generated upcasters, pre-framing omission receipts, and content-addressed blob staging with crash-safe orphan GC.</p>
-            <div class="ms-proof">Proof: Reconstruct historical time-t models across a field rename and default addition; block an unsafe downgrade in uf diff; prove omitted agent tool bodies never appear in segments, trailers, or backups.</div>
-          </div>
-        </div>
-
-        <div class="ms-card">
-          <div class="ms-badge">M3<span>P2P Cluster</span></div>
-          <div class="ms-body">
-            <h4>Peer-on-Node Quorum, SWIM Appetite &amp; Embedded 3-Peer Metadata Ring</h4>
-            <p>SWIM gossip mesh, peer-local pub/sub shards with vector cursors, <code>E=3, Qw=3, Qa=2</code> parallel writes, <code>LAC</code> piggybacking, quorum <code>Fence</code>, mid-segment ensemble swap, autonomous Rendezvous repair, and deterministic simulator.</p>
-            <div class="ms-proof">Proof: Run 4 NVMe peers with zero PostgreSQL. Kill Peer 2 mid-stream: p99 write latency stays &lt;5 ms, ensemble swaps to Peer 4 without dropping an event, quorum Fence rejects a paused zombie sequencer, and Peer 4 finishes SHA-256 segment repair automatically.</div>
-          </div>
-        </div>
-
-        <div class="ms-card">
-          <div class="ms-badge">M4<span>Reconstruct</span></div>
-          <div class="ms-body">
-            <h4>Fast Time-<em>t</em> Relational Materialization, Checkpoints &amp; Cold Tiering</h4>
-            <p>Periodic immutable checkpoints, bitemporal segment pruning, <code>uf recollect materialize postgres|parquet --at &lt;t&gt;</code>, resumable live follow, <code>verify</code> hash convergence checks, time-bounded sealing (64 MiB or 60 s), and cross-tier replay.</p>
-            <div class="ms-proof">Proof: Take downstream PostgreSQL offline mid-load: Recollect ingests uninterrupted; bring Postgres back, reconstruct exact relational state both for a historical time t and present truth with matching canonical hashes, and replay seamlessly across cold → hot segments.</div>
-          </div>
-        </div>
-
-        <div class="ms-card">
-          <div class="ms-badge">M5<span>Platform</span></div>
-          <div class="ms-body">
-            <h4>UF Pub/Sub, UFD Decision Memory &amp; Drop-In Engine Conformance</h4>
-            <p>Back UF event streams, BotBoard-style replayable coordination logs, and UFD agent decision/evidence graphs directly on Recollect; publish the 6-RPC conformance &amp; crash suite so a Rust/Zig storage node can drop in seamlessly.</p>
-            <div class="ms-proof">Proof: Run high-volume UF pub/sub + UFD evidence-to-decision graph reconstruction with zero Postgres on the write path; pass the identical 6-RPC crash &amp; partition suite on a second storage-node implementation.</div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <footer>
-      <span>RECOLLECT (UNIVERSAL FUNCTION STORAGE) &middot; MONOGRAPH DRAFT 3.1</span>
-      <span>APPEND AT NVMe SPEED &middot; RECONSTRUCT TRUTH AT TIME t &middot; MODEL LATER</span>
-    </footer>
-  </main>
-</div>
-
+<p>This trace illustrates the division of responsibility. The projector reports a changed reference; the final HALT is an application decision. References form a graph; acyclicity is an application constraint where needed.</p>
+<p>Checkpoints must describe temporal coverage and interpretation versions. A snapshot of present state alone cannot answer every historical valid-time query. Pruning bounds must conservatively include open-ended intervals and retraction effects.</p></section>
+<section id="history"><div class="sec-head"><span class="sec-num">04</span><h2>Reuse before taking ownership</h2></div>
+<p>Established storage systems offer useful design patterns: append-only segments, explicit commit positions, fencing, immutable replay and versioned views. Borrow a pattern with its failure assumptions, not only its attractive latency story.</p>
+<p>Choose maintained libraries and tools where they fit. Record why a custom implementation is necessary before owning consensus, serialization or operational tooling. A single deployment binary may contain established components; eliminating separate services does not eliminate their correctness obligations.</p>
+<div class="callout"><strong>Evidence is specific.</strong> Algebraic types help express invariants. A deterministic model tests its modeled transitions. Real process, disk and network tests exercise adapters. None substitutes for all the others.</div></section>
+<section id="architecture"><div class="sec-head"><span class="sec-num">05</span><h2>Separate record storage from interpretation</h2></div>
+<div class="table-wrap"><table><thead><tr><th>Boundary</th><th>Owns</th><th>Consumer contract</th></tr></thead><tbody>
+<tr><td>UFS record store</td><td>Framing, durable append, retry state, committed frontier, recovery and retention limits</td><td>Ordered committed records and scoped cursors</td></tr>
+<tr><td>Versioned projector</td><td>Temporal resolution, relational/graph folds, derived indexes and checkpoints</td><td>View plus provenance, coverage and changed-reference observations</td></tr>
+<tr><td>UFD / application</td><td>Relevance, reconsideration and action authorization</td><td>New decision/action records referencing their evidence</td></tr>
+<tr><td>UF adapter</td><td>Typed operations, codecs, protocol exposure and access policy</td><td>The same underlying append/replay semantics on each surface</td></tr>
+<tr><td>Replication adapter</td><td>Quorum ownership, persisted fencing, membership transitions and recovery</td><td>The same storage visibility guarantees under a stated failure model</td></tr>
+</tbody></table></div>
+<p>Physical indexes locate stored records; projection indexes encode an interpretation. Their rebuild rules and formats must remain separate. Keep provider state private behind small OCaml interfaces.</p>
+<p>Gossip can inform liveness and placement. Authoritative ownership and committed extent require their own agreement protocol. Replication must preserve the single-node contract rather than introduce a second definition of commitment.</p></section>
+<section id="uf-codegen"><div class="sec-head"><span class="sec-num">06</span><h2>Expose the core through UF</h2></div>
+<p>UF should expose typed append, replay and view operations over the storage and projection interfaces. Reuse UF access profiles, authentication, tracing and job semantics. An adapter must not introduce another retry or workflow state machine.</p>
+<p>Generation follows a settled handwritten contract. Stable type and field identities may share a source with RPC schemas, but wire compatibility and historical interpretation need separate checks. A wire-compatible change may still alter a projector's meaning.</p>
+<p>The first integration should expose the evidence → decision → correction journey. Broader query generation, secondary indexes and storage annotations follow demonstrated use rather than precede the durable core.</p>
+<p>Omission policies apply before persistence. They record that content was omitted; they do not make the missing content reconstructible. Access controls must apply to records, historical views and referenced evidence.</p></section>
+<section id="wire-disk"><div class="sec-head"><span class="sec-num">07</span><h2>Commitment is the central interface</h2></div>
+<p>A local append is not a commitment. Point lookup, history, replay, reconstruction, checkpoints and repair must share a durable visibility boundary. An unresolved append must not hide the preceding committed key revision.</p>
+<div class="table-wrap"><table><thead><tr><th>Outcome</th><th>Required meaning</th></tr></thead><tbody>
+<tr><td>Committed</td><td>A receipt identifies the durable record and position under the declared acknowledgement policy.</td></tr>
+<tr><td>Rejected</td><td>The definitive refusal establishes that this operation cannot later be published as committed.</td></tr>
+<tr><td>Unresolved</td><td>A timeout or quorum shortfall may leave durable copies. Resolve through retry identity and recovery.</td></tr>
+</tbody></table></div>
+<p>A request identity binds to one payload and resolved outcome. Identical retries resolve consistently; different content under that identity conflicts. Recovery must not reuse an unresolved position for unrelated contents or treat the longest replica as the authoritative committed prefix.</p>
+<p>The disk contract covers canonical framing, bounded records, sync ordering, commit/retry metadata, sealing and tail recovery. Segment sizing and batching are tuning choices justified by measurements.</p>
+<p><code>Append</code>, <code>Read</code>, <code>GetKey</code>, <code>Fence</code>, <code>Seal</code> and <code>FetchSegment</code> describe a compact node boundary. Membership and recovery messages still need explicit contracts. Sealing or repair cannot promote an uncommitted tail.</p></section>
+<section id="failures"><div class="sec-head"><span class="sec-num">08</span><h2>State the failure contract before timing it</h2></div>
+<p>Recovery obligations name surviving data and authority. RPO and RTO budgets require measured evidence under those assumptions; they cannot be inferred from segment size or quorum counts alone.</p>
+<div class="filter-bar"><button class="filter-pill active" data-filter="all">All scenarios</button><button class="filter-pill" data-filter="node">Local storage</button><button class="filter-pill" data-filter="cluster">Replication</button><button class="filter-pill" data-filter="catastrophe">Archives</button></div>
+<div class="table-wrap"><table id="failure-table"><thead><tr><th>Failure</th><th>Required behavior</th><th>Acceptance boundary</th></tr></thead><tbody>
+<tr data-cat="node"><td>Process death during append</td><td>Recover acknowledged records; resolve ambiguous retries; discard or quarantine incomplete tails.</td><td>Real disk adapter, process kill and restart at each persistence boundary.</td></tr>
+<tr data-cat="node"><td>Disk full or projection outage</td><td>Bound admission and report backpressure without acknowledging undurable work.</td><td>Capacity exhaustion and projection catch-up tests.</td></tr>
+<tr data-cat="cluster"><td>Partial write / lost response</td><td>No uncommitted visibility or conflicting contents at one committed position.</td><td>Replay, lookup, history and repair agree after retry and recovery.</td></tr>
+<tr data-cat="cluster"><td>Partition / ownership change</td><td>Establish who may acknowledge and durably fence obsolete ownership.</td><td>Enumerate reachable ensembles and quorum intersections; do not infer authority from total partition size.</td></tr>
+<tr data-cat="cluster"><td>Repair or corruption</td><td>Verify identity and integrity against an authoritative committed seal; report unavailable recovery sources.</td><td>Recovery preserves the committed prefix and does not invent missing records.</td></tr>
+<tr data-cat="catastrophe"><td>Loss of all local storage</td><td>Restore only verified completed archives; expose any coverage gap and use explicit lineage rules.</td><td>RPO follows the durable archive watermark, not the sealing interval.</td></tr>
+</tbody></table></div></section>
+<section id="exit-path"><div class="sec-head"><span class="sec-num">09</span><h2>Keep reconstruction and retention honest</h2></div>
+<p>PostgreSQL, Parquet and application memory are projections of committed records. Each consumer maintains a durable cursor and interpretation version, supports bounded catch-up and publishes its coverage with the result.</p>
+<p>Retention declares which historical questions remain answerable. Coordinate deletion across replicas, indexes, checkpoints and archives. A query requiring removed history must report that limitation. “Model later” still requires stable record identity, schema interpretation and retention choices at ingestion.</p>
+<p>Restoration must preserve cursor identity when restoring the same authoritative history, or explicitly change lineage when continuity cannot be established. Never silently reuse cursors across a history gap.</p></section>
+<section id="milestones"><div class="sec-head"><span class="sec-num">10</span><h2>Build outward from a durable core</h2></div>
+<ol>
+<li><strong>Commit and temporal contracts.</strong> Define retries, unresolved outcomes, scoped cursors, interval semantics and private interfaces. Use counterexamples that can disprove each obligation.</li>
+<li><strong>Single-node durability.</strong> Implement append/sync/recovery and demonstrate the evidence-to-decision journey across process death with reproducible historical views.</li>
+<li><strong>Versioned interpretation and UF exposure.</strong> Build one projector and typed adapter; verify replay, changed evidence and application-owned reconsideration.</li>
+<li><strong>Replication agreement.</strong> Select the metadata/ownership mechanism; model message loss, reordering, partitions, persistent state and membership changes before placement optimization.</li>
+<li><strong>Operational extensions.</strong> Add checkpoints, retention, archival and placement where measured workloads justify them, preserving the same commitment and interpretation contracts.</li>
+</ol>
+<p>Performance evidence names hardware, record sizes, batches, concurrency, acknowledgement policy and fault conditions. Do not turn simulated latency constants into measured guarantees.</p>
+<p>The <a href="system-elements.md">system-element contracts</a> define the boundaries. Board cards carry implementation gaps and acceptance; commits carry decisions and observed verification. The <a href="../readme.md">README</a> is the project entry point.</p></section><footer><span>RECOLLECT · UNIVERSAL FUNCTION STORAGE</span><span>RECORD · INTERPRET · DECIDE</span></footer></main></div>
 <script>
   // 1. Interactive Bitemporal & Causal Graph Explorer
   const steps = [
@@ -1857,7 +1096,7 @@
       truth: [
         ["Relational Row @ now", "decisions(id=9, verdict=APPROVE)"],
         ["Evidence Link", "sensor.temp#4 @ rev 1 (42°C)"],
-        ["Reconstruct(valid=09:00, known=102)", "temp=42°C → APPROVE"],
+        ["Reconstruct(valid=09:05, known=102)", "temp=42°C → APPROVE"],
         ["Active Graph Edges", "1 (justified_by)"]
       ],
       note: "At 09:02 (LSN 102), an agent appends decision#9 = APPROVE with a typed ref justified_by → temp#4@rev1. Both the relational table and the causal edge derive directly from the same log frame.",
@@ -1879,12 +1118,12 @@
     {
       lsnShown: 3,
       truth: [
-        ["Reconstruct(valid=09:00, known=now)", "temp#4 = 96°C (OVERHEAT!)"],
-        ["Reconstruct(valid=09:00, known=102)", "temp#4 = 42°C (agent's view)"],
-        ["Stale Decision Flag", "decision#9 depends on superseded r1"],
+        ["Reconstruct(valid=09:05, known=103)", "temp#4 = 96°C (OVERHEAT!)"],
+        ["Reconstruct(valid=09:05, known=102)", "temp#4 = 42°C (agent's view)"],
+        ["Changed Evidence", "decision#9 depends on superseded r1"],
         ["prev_key_lsn Chain", "103 → 101 (O(1) hop)"]
       ],
-      note: "At 09:10 (LSN 103), a calibrated sensor retroactively corrects 09:00's reading to 96°C (valid_from: 09:00). Reconstructing 09:00 as known today yields 96°C — while reconstructing as known at 09:02 still proves the agent legitimately saw 42°C.",
+      note: "At 09:10 (LSN 103), a calibrated sensor retroactively corrects 09:00's reading to 96°C (valid_from: 09:00). Reconstructing 09:00 as known today yields 96°C — while reconstructing as known at 09:02 reproduces the recorded evidence available at that position. Whether the agent actually read it requires a separate access/decision record.",
       svg: `
         <svg viewBox="0 0 360 124" width="100%">
           <defs>
@@ -1904,7 +1143,7 @@
 
           <rect x="210" y="10" width="140" height="46" rx="5" fill="#F7EFE0" stroke="#8A5A17" stroke-width="1.3"/>
           <text x="220" y="28" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#8A5A17" font-weight="500">decision#9 @ r1</text>
-          <text x="220" y="44" font-family="Inter, sans-serif" font-size="11" fill="#181614">APPROVE (stale ref!)</text>
+          <text x="220" y="44" font-family="Inter, sans-serif" font-size="11" fill="#181614">APPROVE (review evidence)</text>
 
           <line x1="210" y1="32" x2="146" y2="32" stroke="#A93F2A" stroke-width="1.2" marker-end="url(#ga2)"/>
           <text x="178" y="24" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="8.5" fill="#A93F2A">justified_by</text>
@@ -1916,9 +1155,9 @@
         ["Relational Row @ now", "decisions(id=9, verdict=HALT, rev=2)"],
         ["Causal Provenance", "HALT → temp#4@r2 + supersedes r1"],
         ["Full History Preserved", "Both APPROVE (09:02) & HALT (09:11)"],
-        ["Graph Projection", "Complete auditable DAG from log"]
+        ["Graph Projection", "Versioned reference graph from committed records"]
       ],
-      note: "At 09:11 (LSN 104), the graph projection flags decision#9's stale dependency; the agent appends rev 2 = HALT pointing to temp#4@r2 and superseding r1. Present relational state updates immediately while every prior time t remains reconstructible forever.",
+      note: "At 09:11 (LSN 104), the projector reports changed evidence; a UFD policy chooses to reconsider and the agent appends rev 2 = HALT pointing to temp#4@r2 and superseding r1. The new decision becomes visible after commitment. Historical views remain reproducible within the declared retention and projection coverage.",
       svg: `
         <svg viewBox="0 0 360 124" width="100%">
           <defs>
@@ -1939,7 +1178,7 @@
 
           <rect x="210" y="70" width="140" height="46" rx="5" fill="#E5EFF2" stroke="#245160" stroke-width="1.6"/>
           <text x="220" y="89" font-family="JetBrains Mono, monospace" font-size="10" fill="#245160" font-weight="500">decision#9 @ r2</text>
-          <text x="220" y="105" font-family="Inter, sans-serif" font-size="11" fill="#181614">HALT · present truth</text>
+          <text x="220" y="105" font-family="Inter, sans-serif" font-size="11" fill="#181614">HALT · derived view</text>
 
           <line x1="76"  y1="70" x2="76"  y2="57" stroke="#787168" stroke-width="1.1" marker-end="url(#gs3)"/>
           <line x1="280" y1="70" x2="280" y2="57" stroke="#787168" stroke-width="1.1" marker-end="url(#gs3)"/>

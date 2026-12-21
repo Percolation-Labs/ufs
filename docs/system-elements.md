@@ -1,55 +1,169 @@
-# Recollect System Elements & Module Contracts
+# Recollect system elements and contracts
 
-This document defines the architectural schematic, module boundaries, invariants, and delivery increments for **Recollect (UFS)** before implementation begins (`plan.v1`).
+UFS-DESIGN-1 defines the destination: a durable record with reproducible,
+versioned interpretations and a separate decision tier. It specifies obligations
+at each boundary; implementation work and evidence belong on the board.
 
-## 1. Schematic Overview
+## Responsibility and dependency direction
 
 ```text
-  UF Handlers / Agents / Producers
-               │
-               ▼ (direct append, E=3 Qw=3 Qa=2, LAC piggybacked)
-  ┌─────────────────────────────────────────────────────────────────┐
-  │                     recollect peer mesh                         │
-  │                                                                 │
-  │   Peer 1 (Voter) ◄──► Peer 2 (Voter) ◄──► Peer 3 (Voter)        │
-  │   [Segment + Keydir]  [Segment + Keydir]  [Segment + Keydir]    │
-  │   [SWIM Appetite]     [SWIM Appetite]     [SWIM Appetite]       │
-  │   [Meta Ring 1/3]     [Meta Ring 2/3]     [Meta Ring 3/3]       │
-  │                                  ▲                              │
-  │                                  │ autonomous FetchSegment      │
-  │                           Peer 4 (Standby)                      │
-  └──────────────────────────────────┼──────────────────────────────┘
-                                     ▼ (prune by min/max valid + fold)
-  ┌─────────────────────────────────────────────────────────────────┐
-  │        lib/reconstruct.ml — Time-t Relational & Graph Views     │
-  │   Reconstruct(known_at, valid_at) → Tables + Causal DAG         │
-  └─────────────────────────────────────────────────────────────────┘
+UF typed operations and access policy
+    │ append / committed replay
+    ▼
+UFS record store ── committed records + cursor ──► versioned projector
+    │                                                  │
+    │ segments, durable metadata, recovery               ├─ relational view
+    │                                                  ├─ evidence graph
+    │                                                  └─ changed references
+    │                                                       │
+    │                                                       ▼
+    ◄──────────── new decision / action record ───────── UFD policy
 ```
 
-## 2. System Elements & Ownership
+| Boundary | Owns | Must not own |
+| --- | --- | --- |
+| Record store | Framing, stream identity, retry identity, durable acknowledgement, committed positions, recovery and retention boundaries | Business interpretation, decision validity or automatic action |
+| Projector | Versioned deterministic folds, temporal resolution, derived indexes, checkpoints and provenance | Advancing storage commitment or mutating source history |
+| UFD / application | Evidence relevance, reconsideration policy, decisions and action authorization | Rewriting cited records or treating every revision change as an invalid decision |
+| UF adapter | Typed operations, generated codecs, protocol exposure and authorization | A duplicate storage, retry or workflow state machine |
+| Replication adapter | Ordered ownership epochs, quorum recovery, membership and repair | Bypassing the record-store visibility contract |
 
-| Element | Files | Owner | Invariants & Contracts |
-| --- | --- | --- | --- |
-| **Docs & Monograph** | `readme.md`, `docs/*` | `you` | Explains remit, strategic subtraction, historical lessons, bitemporality, and failure physics. |
-| **Integrity & Frames** | `lib/crc.ml`, `lib/frame.ml` | `you` | Every frame is immutable, carries `epoch`, `lsn`, `prev_key_lsn`, `rev`, `commit_ts_ms`, `valid_from_ms`, `valid_to_ms`, typed `refs[]`, `LIVE | TOMBSTONE | OMITTED`, and chained CRC32C (`prev_frame_crc`). |
-| **Segment Engine** | `lib/segment.ml` | `you` | Enforces monotonic `lsn`, rejects writes when `fenced` or `epoch < seg.epoch`, and produces an immutable sealed trailer containing `(min_valid_ms, max_valid_ms, first_lsn, last_lsn, digest)` on `Seal`. |
-| **6-RPC Storage Peer** | `lib/node.ml` | `ada` (review) | Implements `Append`, `Read`, `GetKey`, `Fence`, `Seal`, `FetchSegment`; maintains O(1) Bitcask keydir and O(k) `prev_key_lsn` walk; exposes SWIM appetite score (`free_pct`, `fsync_us`) and deterministic fault hooks (`Crashed`, `Slow_fsync`). |
-| **3-Node Quorum & Meta Ring** | `lib/cluster.ml` | `you` | Implements 4-op CAS metadata store (`get`, `cas`, `list`), parallel quorum writes (`E=3, Qw=3, Qa=2`), `LAC` piggybacking, quorum `Fence` blocking zombie sequencers, and autonomous `FetchSegment` repair with digest verification. |
-| **Time-*t* Reconstructor** | `lib/reconstruct.ml` | `ada` (review) | Prunes sealed segments via `(min_valid_ms, max_valid_ms)` and `first_lsn <= known_at`, folds frames deterministically into a relational snapshot true at `(known_at, valid_at)`, builds the causal graph from `refs[]`, and detects stale decisions referencing superseded revisions. |
-| **v0.00001 Spike & Tests** | `bin/recollect_spike.ml`, `test/test_recollect.ml` | `ben` (verify) | Exercises all 6 scenarios deterministically: bitemporal writes, time-*t* reconstruction (`known=102` vs `known=now`), causal staleness, gray failure (200 ms slow disk), node crash mid-stream, zombie fencing, and digest-verified peer repair. |
+Physical storage indexes locate records; projector indexes represent an
+interpretation. Separate their formats, lifecycles and rebuild rules. A graph
+of references need not be a DAG unless the application imposes that invariant.
+BotBoard retains Git as its authority; consuming its exported records creates
+no new backend requirement for the coordination protocol.
 
-## 3. Core Safety & Failure Invariants
+## Interface boundaries
 
-1. **No torn or uncommitted reads:** `Read` never returns frames past the sequencer's piggybacked `lac`.
-2. **Zombie writers are fenced:** Once a quorum (`>= Qa`) of an ensemble executes `Fence(seg_id, old_epoch)`, any late append from `old_epoch` is deterministically rejected with `Error (Fenced _)`.
-3. **Bitemporal non-mutation:** Retroactive corrections append a new revision with `prev_key_lsn` pointing to the prior frame; prior `(known_at, valid_at)` reconstructions remain bitwise reproducible forever.
-4. **Tail-latency immunity (`Qa=2 of 3`):** A single slow (`Slow_fsync 200ms`) or crashed peer never blocks write acknowledgement or increases effective quorum commit latency beyond the second-fastest peer.
-5. **Cryptographic repair:** `FetchSegment` verifies the sealed digest before a repairing peer marks the segment active.
+Publish small `.mli` contracts and keep mutable representation private. These
+responsibilities define the boundary; they do not require one file per operation.
 
-## 4. Initial PR / Commit Progression
+| Responsibility | Interface obligations |
+| --- | --- |
+| Frame / codec | Unambiguous encoding; stream and type identity; schema version; event/request identity; valid interval; revision references; integrity validation |
+| Segment / disk adapter | Append and sync ordering; bounded recovery scan; immutable seal; explicit durable metadata; no publication before the required durability boundary |
+| Commit / retry authority | Allocate positions; distinguish committed, rejected and unresolved outcomes; recover retry identity and committed frontier |
+| Read / replay | Return only committed records through a bound cursor; retain the preceding committed key revision while a later append is unresolved |
+| Projector | Fold an ordered committed input at `(known_at, valid_at)` under explicit schema/projector versions; expose reproducibility inputs with the result |
+| Replication | Fence and recover old ownership before publishing a new epoch; reconcile partial tails; repair only an authoritative committed extent |
 
-1. **PR 1 — Foundation & Schematic:** `readme.md`, `docs/recollect-architecture.html`, `docs/system-elements.md`, `docs/culture.md`, BotBoard config & schematic (`plan.v1` agreed before code).
-2. **PR 2 — Storage Primitives (`crc`, `frame`, `segment`):** Chained CRCs, bitemporal frame envelope, typed causal refs, and segment fencing/sealing with bitemporal bounds.
-3. **PR 3 — 6-RPC Peer Node (`node`):** Bitcask keydir, O(k) history walk, SWIM appetite scoring, and deterministic fault-injection hooks.
-4. **PR 4 — 3-Node Quorum & Time-*t* Reconstructor (`cluster`, `reconstruct`):** Embedded metadata CAS, `E=3, Qw=3, Qa=2` writes, zombie fencing, autonomous repair, relational time-*t* reconstruction, and causal graph staleness detection.
-5. **PR 5 — v0.00001 3-Node Spike & Test Suite (`bin/`, `test/`):** Runnable `recollect_spike` CLI simulation, deterministic test suite (`dune runtest`), and BotBoard verification checks.
+Candidate node operations are `Append`, `Read`, `GetKey`, `Fence`, `Seal` and
+`FetchSegment`. The small operation set is a design constraint, not a substitute
+for their failure contracts. Transport messages for membership and recovery must
+be specified separately; do not hide them behind an arbitrary six-RPC claim.
+
+## Committed visibility and retry identity (UFS-COMMIT-1)
+
+A locally appended record is not necessarily committed. All read paths—point
+lookup, history, reconstruction, export, repair and checkpoints—must respect the
+same durable committed frontier. A scalar LAC (last confirmed position) is valid
+only within its declared stream/epoch; it is not a cluster-wide clock.
+
+An append returns one of three semantic outcomes:
+
+- **Committed:** the receipt identifies the record and durable position under the
+  declared single-node or replicated acknowledgement policy.
+- **Rejected:** a definitive refusal establishes that this operation will not
+  later be published as a committed record.
+- **Unresolved:** a timeout or quorum shortfall may have left durable copies.
+  Resolve by retry identity/recovery; do not report this as a definitive rejection.
+
+A request identity binds to one payload and one resolved outcome. An identical
+retry must resolve consistently; different contents under the same identity must
+conflict. A position with an unresolved tail must not be reused for unrelated
+contents. Recovery establishes a contiguous committed prefix before exposing it;
+choosing the longest local replica is insufficient.
+
+Sealing, copying a segment or rebuilding a key directory cannot promote an
+uncommitted tail. Visibility and retry metadata must survive the failure model,
+not only reside in a coordinator's memory.
+
+## Temporal interpretation (UFS-TIME-1)
+
+Knowledge position records when an assertion entered the committed record.
+Valid time states the domain interval to which it applies. Wall-clock timestamps
+are metadata; ordering follows the storage contract and must not depend on clock
+monotonicity alone.
+
+The entity projector uses half-open valid intervals `[from, to)` and an explicit
+policy for overlap, supersession, tombstones and retractions. A partial-interval
+correction affects only that interval; the applicable earlier assertion remains
+outside it. A bounded tombstone suppresses a row only over its interval. An
+explicit retraction identifies the assertion it retracts; whether an earlier
+assertion becomes applicable follows the projector policy. Ambiguous conflicts
+must be resolved deterministically or returned explicitly, never silently depend
+on segment enumeration order.
+
+The same committed input, requested coordinates, schema interpretation and
+projector version must reproduce the same result. Cross-stream reconstruction
+requires a declared cursor vector and consistency policy; a scalar LSN cannot
+identify a global snapshot. References identify their stream, entity and revision.
+Missing retained history or unavailable reference targets must be explicit.
+
+## Evidence and decisions (UFS-EVIDENCE-1)
+
+A projector may report a cited revision as changed, retracted, unavailable or
+outside retention. These are observations for UFD. UFD decides relevance and
+whether to reconsider, supersede or leave a decision unchanged. A historical
+view preserves what the agent could see at the cited position; later evidence
+does not rewrite that view.
+
+A state derived from assertions is not proof of the external world. Keep the
+schema, projection rules, cursor, policy version and evidence references with
+results intended for audit. UF wire compatibility and historical storage/projection
+compatibility require separate checks even when IDs come from one type definition.
+
+## Checkpoints, retention and materialization (UFS-VIEW-1)
+
+A checkpoint names its source lineage, cursor or cursor vector, schema/projector
+version, and temporal coverage. A present-state checkpoint alone cannot answer
+arbitrary historical valid-time queries. Reconstruction uses it only when those
+coordinates and versions are compatible, then folds the necessary committed delta.
+
+Pruning bounds must conservatively cover all contributing intervals and effects,
+including open-ended assertions and retractions. Do not infer an interval's upper
+bound from the largest `valid_from`. Benchmark pruning on stated workloads; no
+fixed skip percentage belongs in the contract.
+
+Retention declares which historical queries remain answerable. Omission happens
+before persistence and is represented explicitly; omitted content is not losslessly
+recoverable. Deleting data must include replicas, indexes, snapshots and archives.
+A historical result that needs removed data returns a coverage limitation rather
+than fabricated completeness.
+
+PostgreSQL and other materializations consume committed replay independently.
+They keep a durable cursor and publish a view with its interpretation version.
+Projection outages can consume storage capacity: admission/backpressure and
+capacity limits remain part of the design. Archival RPO follows the last completed,
+verified durable backup—not the interval at which segments are merely sealed.
+
+## Durability and replication (UFS-DURABLE-1)
+
+Establish the single-node disk contract first: canonical framing, bounded records,
+sync ordering, durable commit/retry state, tail recovery and restart behavior.
+A reproducible acceptance journey records evidence and a decision, appends a
+retroactive correction, kills the process, then recovers both historical views
+and retries without duplication. Model checking supplements real adapter tests.
+
+Replication preserves that contract. Define ensemble membership, quorum
+intersection, ownership epochs, persisted fencing, recovery of partial writes and
+membership transitions before placement optimization. A partition's number of
+nodes alone does not determine its authority: two nodes can hold two replicas of
+a three-replica ensemble. Name which writer can gather which acknowledgements and
+what fencing makes an older writer unable to commit.
+
+Use an established consensus implementation where suitable. Metadata agreement
+remains a correctness obligation even when data bytes use a separate path.
+Gossip may inform placement and liveness; it cannot establish authoritative write
+ownership or committed extent. Repair requires an authoritative seal and declared
+failure-domain policy. Load-aware placement, automatic repair and cold-tier
+scheduling layer on these contracts rather than widening the first disk milestone.
+
+## Evidence and budgets
+
+Publish throughput/latency measurements with hardware, record sizes, batch policy,
+concurrency, durability policy and fault conditions. Set recovery budgets against
+explicit surviving-replica/backup assumptions. Distinguish model outcomes, real
+process/disk tests and deployment measurements. The board carries the acceptance
+and evidence for each implementation slice.
