@@ -31,7 +31,9 @@ One node, one durable append/replay contract, one evidence-to-decision example:
 4. Reconstruct both the agent's original view and a later corrected view.
 5. Report changed evidence; let an application policy choose whether to act.
 
-PostgreSQL is an optional downstream projection. Replication, placement gossip,
+[PostgreSQL](applications/postgres/readme.md) is an optional application example
+that consumes committed records; it is outside the UFS storage core.
+Replication, placement gossip,
 automatic repair, cold tiering and broad query/code generation follow a correct
 single-node core. Reuse established libraries where appropriate; dependency count must not weaken
 the durability contract.

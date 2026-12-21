@@ -29,7 +29,8 @@
       "docs/recollect-architecture.html",
       "docs/system-elements.md",
       "docs/culture.md",
-      "applications/redis/readme.md"
+      "applications/redis/readme.md",
+      "applications/postgres/readme.md"
     ],
     "storage": [
       "dune-project",

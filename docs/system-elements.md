@@ -132,8 +132,13 @@ recoverable. Deleting data must include replicas, indexes, snapshots and archive
 A historical result that needs removed data returns a coverage limitation rather
 than fabricated completeness.
 
-PostgreSQL and other materializations consume committed replay independently.
+The [PostgreSQL application example](../applications/postgres/readme.md) and other
+materializations consume committed replay independently, outside the storage core.
 They keep a durable cursor and publish a view with its interpretation version.
+An application advances its applied cursor only after the destination transaction
+commits. An export cursor records file generation, not destination commitment.
+Convergence verification reads the destination; checking the source snapshot
+alone establishes no destination guarantee.
 Projection outages can consume storage capacity: admission/backpressure and
 capacity limits remain part of the design. Archival RPO follows the last completed,
 verified durable backup—not the interval at which segments are merely sealed.
