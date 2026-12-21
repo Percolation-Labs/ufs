@@ -47,7 +47,7 @@ let schema =
 let convert ~executable ~source ~destination =
   let sql =
     "LOAD nanoarrow; COPY (SELECT * FROM read_json_auto(" ^ literal source
-    ^ ", format='newline_delimited', maximum_object_size=67108864, columns="
+    ^ ", format='newline_delimited', maximum_object_size=268435456, columns="
     ^ schema ^ ")) TO " ^ literal destination ^ " (FORMAT ARROWS);"
   in
   let args = [| executable; "-batch"; "-no-agent"; ":memory:"; "-c"; sql |] in

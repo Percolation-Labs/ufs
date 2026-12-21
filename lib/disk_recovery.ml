@@ -43,7 +43,7 @@ let recovery_error (m : Disk_meta.t) e =
       "; legacy log needs explicit recovery from a preserved copy"
     else "")
 
-let recover ~fd (m : Disk_meta.t) =
+let scan ~fd ~start_lsn ~start_crc (m : Disk_meta.t) =
   try
     let size = (Unix.fstat fd).Unix.st_size in
     let boundary = Option.value ~default:size m.committed_bytes in
@@ -58,14 +58,7 @@ let recover ~fd (m : Disk_meta.t) =
         if f.lsn <> Int64.succ last then failwith "non-contiguous committed LSN";
         scan (offset + n) f.lsn f.chain_crc (f :: acc)
     in
-    let last_lsn, last_crc, frames = scan 8 0L 0l [] in
-    if
-      (m.committed_bytes <> None && last_lsn <> m.committed_lsn)
-      || last_lsn < m.committed_lsn
-    then failwith "committed frontier mismatch";
-    if size > boundary then (
-      ftruncate_fd fd boundary;
-      fsync_fd fd);
+    let last_lsn, last_crc, frames = scan 8 start_lsn start_crc [] in
     Ok
       {
         frames;
@@ -77,3 +70,52 @@ let recover ~fd (m : Disk_meta.t) =
   with
   | Failure e -> recovery_error m e
   | Unix.Unix_error (e, fn, _) -> Error (fn ^ ": " ^ Unix.error_message e)
+
+let recover ~fd m =
+  match scan ~fd ~start_lsn:0L ~start_crc:0l m with
+  | Error e -> Error e
+  | Ok r
+    when (m.Disk_meta.committed_bytes <> None && r.last_lsn <> m.committed_lsn)
+         || r.last_lsn < m.committed_lsn ->
+      Error "committed frontier mismatch"
+  | Ok r ->
+      if r.truncated_bytes > 0 then (
+        Disk_io.ftruncate_fd fd r.end_offset;
+        Disk_io.fsync_fd fd);
+      Ok r
+
+let checked = function Ok x -> x | Error e -> failwith e
+
+let with_file path flags f =
+  let fd = Unix.openfile path flags 0 in
+  Fun.protect ~finally:(fun () -> Unix.close fd) (fun () -> f fd)
+
+let scan_files dir (m : Disk_meta.t) =
+  let extents =
+    match m.segments with
+    | [] -> [ m.committed_bytes ]
+    | xs -> List.map Option.some xs
+  in
+  let last = ref 0L and crc = ref 0l in
+  let results =
+    List.mapi
+      (fun i extent ->
+        with_file
+          (Filename.concat dir (Printf.sprintf "seg-%08d.rcl" (i + 1)))
+          [ Unix.O_RDONLY ]
+          (fun fd ->
+            let r =
+              checked
+                (scan ~fd ~start_lsn:!last ~start_crc:!crc
+                   { m with committed_bytes = extent })
+            in
+            last := r.last_lsn;
+            crc := r.last_crc;
+            r))
+      extents
+  in
+  if
+    (m.committed_bytes <> None && !last <> m.committed_lsn)
+    || !last < m.committed_lsn
+  then failwith "committed frontier mismatch";
+  results

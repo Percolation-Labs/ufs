@@ -2,7 +2,6 @@ open Disk_io
 open Disk_meta
 (* Durable single-node on-disk record store (UFS-DURABLE-1 / UFS-COMMIT-1). *)
 
-let segment_magic = "RCL1\000\001\000\000"
 let header_len = 8
 let max_record_bytes = 16 * 1024 * 1024
 let default_stream = "default"
@@ -62,14 +61,11 @@ type key_summary = {
 }
 
 type t = {
-  dir : string;
-  meta_path : string;
-  segment_path : string;
   lineage : string;
   stream : string;
   epoch : int64;
   max_bytes : int option;
-  seg_fd : Unix.file_descr;
+  segments : Disk_segments.t;
   owner_pid : int;
   lock : Store_lock.t;
   mutable fenced : bool;
@@ -88,42 +84,6 @@ type t = {
 (* --- Low-level EINTR-safe POSIX I/O helpers --- *)
 
 (* --- Buffered sequential file reader --- *)
-
-module Reader = struct
-  type t = {
-    fd : Unix.file_descr;
-    buf : bytes;
-    mutable pos : int;
-    mutable len : int;
-  }
-
-  let create ?(cap = 65536) (fd : Unix.file_descr) : t =
-    { fd; buf = Bytes.create cap; pos = 0; len = 0 }
-
-  let rec refill (r : t) : int =
-    match Unix.read r.fd r.buf 0 (Bytes.length r.buf) with
-    | n ->
-        r.pos <- 0;
-        r.len <- n;
-        n
-    | exception Unix.Unix_error (Unix.EINTR, _, _) -> refill r
-
-  let read_exact (r : t) (dst : bytes) (dst_ofs : int) (count : int) : bool =
-    let rec loop ofs rem =
-      if rem = 0 then true
-      else
-        let avail = r.len - r.pos in
-        if avail > 0 then (
-          let take = Int.min avail rem in
-          Bytes.blit r.buf r.pos dst ofs take;
-          r.pos <- r.pos + take;
-          loop (ofs + take) (rem - take))
-        else match refill r with 0 -> false | _ -> loop ofs rem
-    in
-    loop dst_ofs count
-end
-
-(* --- Lineage UUID generation (16 random bytes as 32 hex chars) --- *)
 
 let hex_of_bytes (b : bytes) : string =
   let len = Bytes.length b in
@@ -221,6 +181,7 @@ let metadata_for_open dir ?max_bytes ?stream () =
         committed_lsn = 0L;
         committed_bytes = Some header_len;
         max_bytes;
+        segments = [];
       }
   in
   (match stream with
@@ -242,17 +203,14 @@ let recovered_report (r : Disk_recovery.recovered) =
     valid_end_offset = r.end_offset;
   }
 
-let recovered_handle dir lock fd (m : Disk_meta.t) (r : Disk_recovery.recovered)
-    =
+let recovered_handle lock segments (m : Disk_meta.t)
+    (r : Disk_recovery.recovered) =
   {
-    dir;
-    meta_path = Filename.concat dir meta_filename;
-    segment_path = Filename.concat dir segment_filename;
     lineage = m.lineage;
     stream = m.stream;
     epoch = m.epoch;
     max_bytes = m.max_bytes;
-    seg_fd = fd;
+    segments;
     owner_pid = Unix.getpid ();
     lock;
     fenced = false;
@@ -278,50 +236,40 @@ let restore_index (t : t) frames =
         (receipt_of_frame f))
     frames
 
-let initialize dir ?max_bytes ?stream lock =
+let initialize dir ?max_bytes ?stream ~max_segment_bytes lock =
   let m, existing = metadata_for_open dir ?max_bytes ?stream () in
-  let segment_path = Filename.concat dir segment_filename in
-  let fd = Unix.openfile segment_path [ Unix.O_RDWR; Unix.O_CREAT ] 0o644 in
-  try
-    if not existing then (
-      write_all fd (Bytes.of_string segment_magic) 0 header_len;
-      fsync_fd fd;
-      fsync_dir dir);
-    let r =
-      match Disk_recovery.recover ~fd m with Ok r -> r | Error e -> failwith e
-    in
-    let m =
-      { m with committed_lsn = r.last_lsn; committed_bytes = Some r.end_offset }
-    in
-    (match
-       write_meta_atomic ~dir ~meta_path:(Filename.concat dir meta_filename) m
-     with
-    | Ok () -> ()
-    | Error e -> failwith e);
-    let t = recovered_handle dir lock fd m r in
-    restore_index t r.frames;
-    t
-  with e ->
-    (try Unix.close fd with Unix.Unix_error _ -> ());
-    raise e
+  let segments, r =
+    Disk_segments.open_files ~dir ~max_segment_bytes ~existing m
+  in
+  let m =
+    { m with committed_lsn = r.last_lsn; committed_bytes = Some r.end_offset }
+  in
+  let t = recovered_handle lock segments m r in
+  restore_index t r.frames;
+  t
 
-let open_store ~dir ?max_bytes ?stream () =
-  match max_bytes with
-  | Some n when n < 0 -> Error "negative max_bytes"
-  | _ -> (
-      match mkdir_p dir with
-      | Error e -> Error e
-      | Ok () -> (
-          match Store_lock.acquire ~dir with
-          | Error e -> Error e
-          | Ok lock -> (
-              try Ok (initialize dir ?max_bytes ?stream lock) with
-              | (Failure _ | Unix.Unix_error _) as e ->
-                  Store_lock.release lock;
-                  Error (Printexc.to_string e)
-              | e ->
-                  Store_lock.release lock;
-                  raise e)))
+let open_store ~dir ?max_bytes ?stream ?(max_segment_bytes = 64 * 1024 * 1024)
+    () =
+  if max_segment_bytes < 8 then Error "max_segment_bytes must be at least 8"
+  else
+    match max_bytes with
+    | Some n when n < 0 -> Error "negative max_bytes"
+    | _ -> (
+        match mkdir_p dir with
+        | Error e -> Error e
+        | Ok () -> (
+            match Store_lock.acquire ~dir with
+            | Error e -> Error e
+            | Ok lock -> (
+                try
+                  Ok (initialize dir ?max_bytes ?stream ~max_segment_bytes lock)
+                with
+                | (Failure _ | Unix.Unix_error _) as e ->
+                    Store_lock.release lock;
+                    Error (Printexc.to_string e)
+                | e ->
+                    Store_lock.release lock;
+                    raise e)))
 
 (* --- Durable single & batched appends --- *)
 
@@ -417,8 +365,10 @@ let append_batch (t : t) (inputs : append_input list) : append_outcome list =
                   in
                   let rec_bytes = Frame.encode_record frame in
                   let rec_len = String.length rec_bytes in
-                  if rec_len = 0 || rec_len > max_record_bytes then
-                    Fixed_reject "record_too_large"
+                  if
+                    rec_len = 0 || rec_len > max_record_bytes
+                    || rec_len + 16 > Disk_segments.max_segment_bytes t.segments
+                  then Fixed_reject "record_too_large"
                   else (
                     stage_lsn := next_lsn;
                     stage_crc := frame.Frame.chain_crc;
@@ -458,7 +408,11 @@ let append_batch (t : t) (inputs : append_input list) : append_outcome list =
             let exceeds_capacity =
               match t.max_bytes with
               | None -> false
-              | Some limit -> t.disk_bytes + needed > limit
+              | Some limit ->
+                  t.disk_bytes + needed
+                  + Disk_segments.header_bytes t.segments
+                      (List.map (fun e -> String.length e.rec_bytes + 8) staged)
+                  > limit
             in
             if exceeds_capacity then
               List.map
@@ -481,25 +435,10 @@ let append_batch (t : t) (inputs : append_input list) : append_outcome list =
                   Bytes.set_int32_be buf (start + 4 + rec_len) entry_crc;
                   pos := start + 8 + rec_len)
                 staged;
-              let prev_offset = t.disk_bytes in
               let io_res =
                 try
-                  ignore (Unix.lseek t.seg_fd prev_offset Unix.SEEK_SET);
-                  write_all t.seg_fd buf 0 needed;
-                  fsync_fd t.seg_fd;
-                  (match
-                     write_meta_atomic ~dir:t.dir ~meta_path:t.meta_path
-                       {
-                         lineage = t.lineage;
-                         stream = t.stream;
-                         epoch = t.epoch;
-                         max_bytes = t.max_bytes;
-                         committed_lsn = !stage_lsn;
-                         committed_bytes = Some (prev_offset + needed);
-                       }
-                   with
-                  | Ok () -> ()
-                  | Error e -> failwith e);
+                  Disk_segments.append t.segments buf
+                    (List.map (fun e -> e.frame) staged);
                   Ok ()
                 with e ->
                   t.fenced <- true;
@@ -527,7 +466,7 @@ let append_batch (t : t) (inputs : append_input list) : append_outcome list =
                         ~retry_table:t.retry_table entry.frame entry.pdigest
                         entry.receipt)
                     staged;
-                  t.disk_bytes <- prev_offset + needed;
+                  t.disk_bytes <- Disk_segments.bytes t.segments;
                   List.map
                     (function
                       | Existing_dedup r
@@ -661,138 +600,26 @@ let replay (t : t) ~after_lsn ~limit : Frame.t list =
     in
     collect (stop - 1) []
 
-let verify_disk (t : t) : (int * int64 * string, string) result =
+let verify_disk t =
   if t.fenced || t.owner_pid <> Unix.getpid () then
     Error "store fenced; reopen required"
   else
-    try
-      let fd = Unix.openfile t.segment_path [ Unix.O_RDONLY ] 0 in
-      Fun.protect
-        ~finally:(fun () -> try Unix.close fd with Unix.Unix_error _ -> ())
-        (fun () ->
-          let file_size = (Unix.fstat fd).Unix.st_size in
-          if file_size < header_len then
-            Error
-              (Printf.sprintf "segment too small (%d bytes < %d)" file_size
-                 header_len)
-          else
-            let r = Reader.create fd in
-            let hdr = Bytes.create header_len in
-            if
-              (not (Reader.read_exact r hdr 0 header_len))
-              || not (String.equal (Bytes.unsafe_to_string hdr) segment_magic)
-            then Error "invalid segment magic header"
-            else
-              let len_buf = Bytes.create 4 in
-              let crc_buf = Bytes.create 4 in
-              let max_len_i32 = Int32.of_int max_record_bytes in
-              let rec scan offset count prev_crc last_lsn parts_rev =
-                if offset = file_size then
-                  let digest_hex = Crc.blake2b_256_hex (List.rev parts_rev) in
-                  Ok (count, last_lsn, digest_hex)
-                else
-                  let remaining = file_size - offset in
-                  if remaining < 4 then
-                    Error
-                      (Printf.sprintf "truncated length prefix at offset %d"
-                         offset)
-                  else if not (Reader.read_exact r len_buf 0 4) then
-                    Error
-                      (Printf.sprintf "short read on length prefix at offset %d"
-                         offset)
-                  else
-                    let raw_len = Bytes.get_int32_be len_buf 0 in
-                    if
-                      Int32.compare raw_len 0l <= 0
-                      || Int32.compare raw_len max_len_i32 > 0
-                    then
-                      Error
-                        (Printf.sprintf "invalid record length %ld at offset %d"
-                           raw_len offset)
-                    else
-                      let rec_len = Int32.to_int raw_len in
-                      if remaining < 4 + rec_len + 4 then
-                        Error
-                          (Printf.sprintf
-                             "truncated record at offset %d (need %d bytes, \
-                              have %d)"
-                             offset (8 + rec_len) remaining)
-                      else
-                        let entry_buf = Bytes.create (4 + rec_len) in
-                        Bytes.blit len_buf 0 entry_buf 0 4;
-                        if not (Reader.read_exact r entry_buf 4 rec_len) then
-                          Error
-                            (Printf.sprintf
-                               "short read on record payload at offset %d"
-                               offset)
-                        else if not (Reader.read_exact r crc_buf 0 4) then
-                          Error
-                            (Printf.sprintf
-                               "short read on entry crc at offset %d" offset)
-                        else
-                          let stored_crc = Bytes.get_int32_be crc_buf 0 in
-                          let computed_crc =
-                            Crc.crc32c (Bytes.unsafe_to_string entry_buf)
-                          in
-                          if stored_crc <> computed_crc then
-                            Error
-                              (Printf.sprintf
-                                 "entry CRC32C mismatch at offset %d \
-                                  (stored=%08lx computed=%08lx)"
-                                 offset stored_crc computed_crc)
-                          else
-                            let rec_bytes =
-                              Bytes.sub_string entry_buf 4 rec_len
-                            in
-                            match Frame.decode_record rec_bytes with
-                            | Error msg ->
-                                Error
-                                  (Printf.sprintf
-                                     "decode_record error at offset %d: %s"
-                                     offset msg)
-                            | Ok frame ->
-                                if
-                                  not
-                                    (Frame.verify ~expected_prev_crc:prev_crc
-                                       frame)
-                                then
-                                  Error
-                                    (Printf.sprintf
-                                       "frame CRC chain verification failed at \
-                                        lsn %Ld"
-                                       frame.Frame.lsn)
-                                else if
-                                  Int64.compare frame.Frame.lsn last_lsn <= 0
-                                then
-                                  Error
-                                    (Printf.sprintf
-                                       "non-monotonic lsn %Ld after %Ld"
-                                       frame.Frame.lsn last_lsn)
-                                else if
-                                  not
-                                    (String.equal frame.Frame.lineage t.lineage)
-                                then
-                                  Error
-                                    (Printf.sprintf
-                                       "lineage mismatch at lsn %Ld"
-                                       frame.Frame.lsn)
-                                else if
-                                  not (String.equal frame.Frame.stream t.stream)
-                                then
-                                  Error
-                                    (Printf.sprintf "stream mismatch at lsn %Ld"
-                                       frame.Frame.lsn)
-                                else
-                                  scan
-                                    (offset + 8 + rec_len)
-                                    (count + 1) frame.Frame.chain_crc
-                                    frame.Frame.lsn
-                                    (Frame.digest_material frame :: parts_rev)
-              in
-              scan header_len 0 0l 0L [])
-    with Unix.Unix_error (err, fn, _) ->
-      Error (Printf.sprintf "verify_disk(%s): %s" fn (Unix.error_message err))
+    match Disk_segments.verify t.segments with
+    | Error e -> Error e
+    | Ok frames ->
+        Ok
+          ( List.length frames,
+            t.committed_lsn,
+            Crc.blake2b_256_hex (List.map Frame.digest_material frames) )
 
+let sealed_segments t = Disk_segments.sealed t.segments
+
+let segment_frames t ~segment =
+  if t.fenced || t.closed || t.owner_pid <> Unix.getpid () then
+    Error "store unavailable"
+  else Disk_segments.frames t.segments ~segment
+
+let frames_at t ~valid_at = Disk_segments.candidates t.segments ~valid_at
 let recovery_report (t : t) : recovery_report = t.recovery
 
 let stats (t : t) : stats =
@@ -804,12 +631,10 @@ let stats (t : t) : stats =
     record_count = Dynarray.length t.frames;
     disk_bytes = t.disk_bytes;
     truncated_bytes_on_open = t.recovery.truncated_bytes;
-    segment_path = t.segment_path;
+    segment_path = Disk_segments.active_path t.segments;
   }
 
 let close (t : t) =
   if not t.closed then (
     t.closed <- true;
-    Fun.protect
-      ~finally:(fun () -> Store_lock.release t.lock)
-      (fun () -> Unix.close t.seg_fd))
+    Store_lock.release t.lock)

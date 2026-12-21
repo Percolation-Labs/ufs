@@ -7,13 +7,14 @@ type t = {
   committed_lsn : int64;
   committed_bytes : int option;
   max_bytes : int option;
+  segments : int list;
 }
 
 let meta_magic = "RCLM\000\002\000\000"
 let legacy_magic = "RCLM\000\001\000\000"
 let meta_tmp_filename = "meta.rcl.tmp"
 
-let encode_meta (m : t) : bytes =
+let encode_single (m : t) : bytes =
   if m.committed_lsn < 0L then invalid_arg "negative committed LSN";
   let committed_bytes =
     match m.committed_bytes with
@@ -87,9 +88,17 @@ let decode_values buf body modern =
       Some (Int64.to_int n)
   in
   if committed_lsn < 0L then failwith "negative committed LSN";
-  { lineage; stream; epoch; committed_lsn; committed_bytes; max_bytes }
+  {
+    lineage;
+    stream;
+    epoch;
+    committed_lsn;
+    committed_bytes;
+    max_bytes;
+    segments = [];
+  }
 
-let decode_meta buf =
+let decode_single buf =
   try
     let total = Bytes.length buf in
     if total < 45 then failwith "meta.rcl truncated";
@@ -101,6 +110,63 @@ let decode_meta buf =
     then failwith "meta.rcl checksum mismatch";
     Ok (decode_values buf body (magic = meta_magic))
   with Failure e -> Error e
+
+let encode_meta m =
+  if List.length m.segments <= 1 then encode_single m
+  else
+    let single = encode_single m in
+    let body = 8 + 4 + Bytes.length single + 4 + (8 * List.length m.segments) in
+    let b = Bytes.create (body + 4) in
+    Bytes.blit_string "RCLM\000\003\000\000" 0 b 0 8;
+    Bytes.set_int32_be b 8 (Int32.of_int (Bytes.length single));
+    Bytes.blit single 0 b 12 (Bytes.length single);
+    let pos = 12 + Bytes.length single in
+    Bytes.set_int32_be b pos (Int32.of_int (List.length m.segments));
+    List.iteri
+      (fun i n -> Bytes.set_int64_be b (pos + 4 + (8 * i)) (Int64.of_int n))
+      m.segments;
+    Bytes.set_int32_be b body (Crc.crc32c (Bytes.sub_string b 0 body));
+    b
+
+let decode_meta b =
+  if Bytes.length b < 8 || Bytes.sub_string b 0 8 <> "RCLM\000\003\000\000" then
+    decode_single b
+  else
+    try
+      let body = Bytes.length b - 4 in
+      if
+        body < 16
+        || Bytes.get_int32_be b body <> Crc.crc32c (Bytes.sub_string b 0 body)
+      then failwith "invalid metadata checksum";
+      let n = Int32.to_int (Bytes.get_int32_be b 8) in
+      if n < 0 || n > body - 16 then failwith "invalid metadata payload";
+      let m =
+        match decode_single (Bytes.sub b 12 n) with
+        | Ok m -> m
+        | Error e -> failwith e
+      in
+      let count = Int32.to_int (Bytes.get_int32_be b (12 + n)) in
+      if
+        count < 2 || count > (body - 16 - n) / 8 || 16 + n + (8 * count) <> body
+      then failwith "invalid segment extent count";
+      let segments =
+        List.init count (fun i ->
+            let x = Bytes.get_int64_be b (16 + n + (8 * i)) in
+            if x < 8L || x > Int64.of_int max_int then
+              failwith "invalid segment extent";
+            Int64.to_int x)
+      in
+      let total =
+        List.fold_left
+          (fun a n ->
+            if n > max_int - a then failwith "segment extent overflow";
+            a + n)
+          0 segments
+      in
+      if m.committed_bytes <> Some total then
+        failwith "segment extent total mismatch";
+      Ok { m with segments }
+    with Failure e | Invalid_argument e -> Error e
 
 let write_meta_atomic ~(dir : string) ~(meta_path : string) (m : t) :
     (unit, string) result =

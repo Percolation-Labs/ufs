@@ -63,13 +63,20 @@ type key_summary = {
 }
 
 val open_store :
-  dir:string -> ?max_bytes:int -> ?stream:string -> unit -> (t, string) result
+  dir:string ->
+  ?max_bytes:int ->
+  ?stream:string ->
+  ?max_segment_bytes:int ->
+  unit ->
+  (t, string) result
 (** Open or initialize a durable store under [dir]. Creates [dir] if missing,
-    replays valid committed frames from [seg-00000001.rcl], truncates any bytes
+    replays all metadata-listed numbered RCL1 segments, truncates any bytes
     beyond the durable committed byte frontier; corrupt committed bytes fail
     without modifying files. Legacy logs require full validation before
     migration, and rebuilds in-memory keydir, LSN index, and retry identity
-    table. *)
+    table. [max_segment_bytes] defaults to 64 MiB and must be at least 8;
+    records unable to fit with framing/header are rejected. Rolling occurs
+    between records. [max_bytes] includes all committed segment headers. *)
 
 val append : t -> append_input -> append_outcome
 (** Append a single record durably (segment sync followed by atomic metadata
@@ -78,10 +85,10 @@ val append : t -> append_input -> append_outcome
     conflicting payload retries return [Rejected]. *)
 
 val append_batch : t -> append_input list -> append_outcome list
-(** Append a batch of records in one sequential buffer write and one
-    [Unix.fsync]. Handles intra-batch and cross-batch deduplication, payload
-    conflict detection, and capacity admission cleanly; returns outcomes in
-    input order. *)
+(** Append a batch sequentially with one descriptor/sync per touched segment,
+    followed by one atomic extent-vector publication. Handles intra-batch and
+    cross-batch deduplication, payload conflict detection, and capacity
+    admission cleanly; returns outcomes in input order. *)
 
 val get_key : t -> entity_type:string -> key:string -> Frame.t option
 (** O(1) lookup of the latest committed frame for [(entity_type, key)]. *)
@@ -111,8 +118,8 @@ val replay : t -> after_lsn:int64 -> limit:int -> Frame.t list
     LSN order. *)
 
 val verify_disk : t -> (int * int64 * string, string) result
-(** Re-read the segment file directly from disk, verify every entry CRC32C,
-    frame encoding, CRC chain, and monotonic LSN, and return
+(** Re-read all committed segments directly from disk, verify every entry
+    CRC32C, frame encoding, CRC chain, and monotonic LSN, and return
     [(record_count, last_lsn, blake2b_256_hex)]. *)
 
 val recovery_report : t -> recovery_report
@@ -132,3 +139,14 @@ val close : t -> unit
     and query functions remain in disk_store pending separate decomposition; new
     I/O, metadata and recovery boundaries are isolated and regression checked.
 *)
+
+val sealed_segments : t -> Disk_segment_index.t list
+(** Immutable committed segments only; active segment is excluded. *)
+
+val segment_frames : t -> segment:int -> (Frame.t list, string) result
+(** Verify committed disk contents and sealed index before export. *)
+
+val frames_at : t -> valid_at:int64 -> Frame.t list
+(** Conservative temporal candidates. References or retractions force full
+    history to preserve dependency resolution; ordinary independent records use
+    sealed bounds. *)

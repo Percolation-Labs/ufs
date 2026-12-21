@@ -5,6 +5,7 @@ type t = {
   committed_lsn : int64;
   committed_bytes : int option;
   max_bytes : int option;
+  segments : int list;
 }
 
 val write_meta_atomic :
