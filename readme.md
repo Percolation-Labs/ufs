@@ -50,7 +50,7 @@ Requires OCaml 5+ and Dune 3+ (zero external opam dependencies).
 ```sh
 dune build
 dune runtest
-dune exec recollect_spike
+dune exec bin/recollect_spike.exe
 ```
 
 ## BotBoard Coordination
