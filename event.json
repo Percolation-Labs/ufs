@@ -1,1 +1,1 @@
-{"format":0,"operation_id":"53b7fc054d23a6f2be70d79f7f29a6d7","expected_board":"9c747145790b3f83e8d8b4f03066eee8c17a2e28","observed_at":1797890883,"request":{"args":["claim","ufs","proposal-space","codex"],"attached":[]}}
+{"format":0,"operation_id":"7c19ec7ba0718199fbbbc76361fcc67a","expected_board":"05ace725723c8d293824ac5551b99e71293d99d5","observed_at":1797890890,"request":{"args":["acquire","ufs","proposal-space","codex","53b7fc054d23a6f2be70d79f7f29a6d7","file",".botboard/project.json","readme.md"],"attached":[[".botboard/project.json","readme.md"]]}}
