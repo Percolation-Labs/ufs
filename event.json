@@ -1,1 +1,1 @@
-{"format":0,"operation_id":"9b950f6922f740268e3fc45967fc2891","expected_board":"fa793c9f98dd5fc10d789463a6db81462834a591","observed_at":1797886627,"request":{"args":["claim","ufs","checkpoint-retention","ben"],"attached":[]}}
+{"format":0,"operation_id":"a3f5b839419b58c568940d2fad64c6c2","expected_board":"55e94ee6afd36407bd6eacc163982d500ad6fcbd","observed_at":1797886627,"request":{"args":["acquire","ufs","checkpoint-retention","ben","9b950f6922f740268e3fc45967fc2891","--staged"],"attached":[["lib/checkpoint.ml","lib/checkpoint.mli","lib/disk_store.ml"]]}}
