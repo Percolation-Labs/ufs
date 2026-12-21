@@ -21,18 +21,26 @@
       "files": [
         "dune-project",
         "lib/dune",
+        "lib/crc.mli",
         "lib/crc.ml",
+        "lib/frame.mli",
         "lib/frame.ml",
-        "lib/segment.ml"
+        "lib/segment.mli",
+        "lib/segment.ml",
+        "lib/disk_store.mli",
+        "lib/disk_store.ml"
       ]
     },
     {
       "id": "peer",
       "module": "peer",
       "name": "Storage Adapter",
-      "summary": "Owns the node boundary; must preserve record commitment and scoped cursor semantics.",
+      "summary": "Owns the node and live HTTP query boundary; preserves committed visibility and scoped cursors.",
       "files": [
-        "lib/node.ml"
+        "lib/node.mli",
+        "lib/node.ml",
+        "lib/http_server.mli",
+        "lib/http_server.ml"
       ]
     },
     {
@@ -41,6 +49,7 @@
       "name": "Replication & Ownership",
       "summary": "Owns ensemble agreement, persisted fencing, partial-tail recovery and authoritative repair.",
       "files": [
+        "lib/cluster.mli",
         "lib/cluster.ml"
       ]
     },
@@ -50,19 +59,25 @@
       "name": "Versioned Projection",
       "summary": "Interprets committed records at known/valid coordinates; derives views and changed-reference observations.",
       "files": [
+        "lib/reconstruct.mli",
         "lib/reconstruct.ml"
       ]
     },
     {
       "id": "spike",
       "module": "spike",
-      "name": "Model & Acceptance",
-      "summary": "Exercises contracts; distinguishes model checks from disk, process and network evidence.",
+      "name": "Model, Server & Acceptance",
+      "summary": "Live recollectd server, fast UF event producer, model checks and real kill -9 disk recovery tests.",
       "files": [
         "bin/dune",
         "bin/recollect_spike.ml",
+        "bin/recollectd.ml",
+        "bin/uf_event_demo.ml",
+        "examples/uf-events/uf.json",
+        "examples/uf-events/functions.ml",
         "test/dune",
-        "test/test_recollect.ml"
+        "test/test_recollect.ml",
+        "test/test_crash_recovery.ml"
       ]
     }
   ],

@@ -138,6 +138,18 @@ Projection outages can consume storage capacity: admission/backpressure and
 capacity limits remain part of the design. Archival RPO follows the last completed,
 verified durable backup—not the interval at which segments are merely sealed.
 
+Format roles are separated by tier:
+
+- **Active record segments (`RCL1`):** pure OCaml length-prefixed row frames with
+  chained CRC32C, `fsync` group-commit ordering, byte-offset key lookup, and exact
+  torn-tail truncation on crash recovery.
+- **Fast checkpoints & zero-copy query interchange:** Arrow IPC (`Stream` /
+  `Feather v2`) when interoperating with external columnar engines (such as DuckDB)
+  without linking C++ libraries into the core OCaml write path.
+- **Cold archival & BI interop:** Apache Parquet (or next-generation columnar
+  formats such as Vortex) strictly as an asynchronous derived export, never on the
+  write or crash-recovery path.
+
 ## Durability and replication (UFS-DURABLE-1)
 
 Establish the single-node disk contract first: canonical framing, bounded records,
