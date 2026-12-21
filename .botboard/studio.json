@@ -50,8 +50,8 @@
       "name": "Storage Adapter",
       "summary": "Owns the node, live HTTP/NDJSON query boundary, and networked TCP peer protocol.",
       "files": [
-        "lib/node.mli",
-        "lib/node.ml",
+        "lib/model/node.mli",
+        "lib/model/node.ml",
         "lib/http_server.mli",
         "lib/http_server.ml",
         "lib/net_peer.mli",
@@ -64,8 +64,8 @@
       "name": "Replication & Ownership",
       "summary": "Owns ensemble agreement, persisted fencing, partial-tail recovery and authoritative repair.",
       "files": [
-        "lib/cluster.mli",
-        "lib/cluster.ml"
+        "lib/model/cluster.mli",
+        "lib/model/cluster.ml"
       ]
     },
     {
