@@ -1,1 +1,1 @@
-{"format":0,"operation_id":"28f677732aca4dfc1ef9d5eb8526fa50","expected_board":"43770660db418c3b11a1c1495786caff8a30bf11","observed_at":1797887925,"request":{"args":["claim","ufs","v03-handoff-integration","codex"],"attached":[]}}
+{"format":0,"operation_id":"6c2e6c9d5af06e7dae50653e3c77cfab","expected_board":"0a1630d67de16073be54e39e7824ae9b432b70c3","observed_at":1797887928,"request":{"args":["say","ufs","writer","all","plan.v1 retract b7df946d37818d82bf88af566d731c69 Use full design commit identity"],"attached":[]}}
