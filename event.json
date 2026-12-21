@@ -1,1 +1,1 @@
-{"format":0,"operation_id":"61af150875f24bf8b74c3d5ec8485d94","expected_board":"aead77bf4ef114ce00ef08bf4ce097b5cde56895","observed_at":1797876684,"request":{"args":["card","create","ufs","docs-quickstart","Align readme quickstart exec command","Quickstart command in readme.md matches runnable dune exec target","docs"],"attached":[]}}
+{"format":0,"operation_id":"92dffb58d8c7a515070b39278ea5e10e","expected_board":"5c5d97ee84f80703742e7fb15a4108bbbd9df5b6","observed_at":1797876684,"request":{"args":["claim","ufs","docs-quickstart","you"],"attached":[]}}
