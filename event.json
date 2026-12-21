@@ -1,1 +1,1 @@
-{"format":0,"operation_id":"0b1770ce02ab49c039ee40a5a2724463","expected_board":"2acbb94101a41c8935f548b21688d7405aa49076","observed_at":1797883109,"request":{"args":["finish","ufs","pin-format-tiering","you","2c788003a048b05c3460a2dd96605cee","cbeb52691381403b549035e7db319852968ac393"],"attached":["cbeb52691381403b549035e7db319852968ac393"]}}
+{"format":0,"operation_id":"0e66c5657a4cbe74ba2c9dd97cfe6a15","expected_board":"1dfb69e2f7fe6db9e5abedd53d0c913862545370","observed_at":1797883109,"request":{"args":["claim","ufs","commit-visibility","ada"],"attached":[]}}
