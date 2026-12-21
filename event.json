@@ -1,1 +1,1 @@
-{"format":0,"operation_id":"5e05ab21923d8962f669941236b76771","expected_board":"c615c28db56e0b7bd5ede6481f8b641c422ac101","observed_at":1797886629,"request":{"args":["finish","ufs","secondary-index-and-graph-api","cara","65331008232019de90a653c68eb47360","f69523258cad163f64820f60ab3f0ce2ea1324d2"],"attached":["f69523258cad163f64820f60ab3f0ce2ea1324d2"]}}
+{"format":0,"operation_id":"c4ab4b2c9ceb8a7e937c006e44a8527b","expected_board":"75b5aa434914107842623fa6f56324aebd6b1864","observed_at":1797886629,"request":{"args":["claim","ufs","postgres-projector","ben"],"attached":[]}}
