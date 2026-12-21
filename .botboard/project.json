@@ -81,7 +81,9 @@
       "lib/cluster.mli",
       "lib/cluster.ml",
       "lib/cluster_client.mli",
-      "lib/cluster_client.ml"
+      "lib/cluster_client.ml",
+      "lib/cluster_authority.ml",
+      "lib/cluster_authority.mli"
     ],
     "reconstruct": [
       "lib/reconstruct.mli",
@@ -104,7 +106,8 @@
       "test/test_crash_recovery.ml",
       "test/test_fast_follows.ml",
       "test/test_replication_sim.ml",
-      "test/test_recollectd_cluster.ml"
+      "test/test_recollectd_cluster.ml",
+      "test/test_quorum_validation.ml"
     ]
   },
   "finish_policy": "verified",
