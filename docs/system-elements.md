@@ -184,7 +184,7 @@ The I/O, metadata codec and recovery scan have separate narrow interfaces.
 A legacy log without a recorded byte boundary can be imported only after full
 validation. An invalid legacy tail requires explicit recovery from preserved
 bytes; automatic truncation cannot establish which records were acknowledged.
-The metadata format must identify this compatibility boundary. Additional sync
+Stop all legacy writers before migration; older binaries do not participate in\nthis ownership or frontier protocol and must not reopen upgraded stores.\nThe metadata format must identify this compatibility boundary. Additional sync
 costs belong in measurements, not in an assumed throughput guarantee.
 
 ### Kubernetes process deployment (UFS-K8S-1)
