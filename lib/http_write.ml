@@ -1,0 +1,118 @@
+(* Write endpoint handlers: append, append-batch and verify. *)
+
+open Http_types
+open Http_json
+open Http_input
+open Http_response
+
+let ( let* ) = Result.bind
+
+let handle_append backend store (req : request) =
+  let st = Disk_store.stats store in
+  let now = now_ms () in
+  let parsed =
+    let* j = Json_parser.parse req.body in
+    parse_append_input ~default_stream:st.stream ~now j
+  in
+  match parsed with
+  | Error msg -> bad_request msg
+  | Ok input -> (
+      match backend.append input with
+      | Disk_store.Committed r ->
+          json_response ~status:200 ~reason:"OK"
+            (JObject
+               [
+                 ("outcome", JString "committed");
+                 ("request_id", JString input.request_id);
+                 ("lineage", JString r.lineage);
+                 ("stream", JString r.stream);
+                 ("epoch", JInt r.epoch);
+                 ("lsn", JInt r.lsn);
+                 ("rev", JInt r.rev);
+                 ("commit_ts_ms", JInt r.commit_ts_ms);
+                 ("deduplicated", JBool r.deduplicated);
+               ])
+      | Disk_store.Rejected msg ->
+          json_response ~status:409 ~reason:"Conflict"
+            (JObject
+               [ ("outcome", JString "rejected"); ("error", JString msg) ])
+      | Disk_store.Unresolved { request_id; reason } ->
+          json_response ~status:503 ~reason:"Service Unavailable"
+            (JObject
+               [
+                 ("outcome", JString "unresolved");
+                 ("request_id", JString request_id);
+                 ("reason", JString reason);
+               ]))
+
+let handle_append_batch backend store (req : request) =
+  let st = Disk_store.stats store in
+  let now = now_ms () in
+  let parsed =
+    let* j = Json_parser.parse req.body in
+    let* items =
+      match j with
+      | JArray arr -> Ok arr
+      | JObject fields -> (
+          match List.assoc_opt "events" fields with
+          | Some (JArray arr) -> Ok arr
+          | Some _ -> Error "field 'events' must be a JSON array"
+          | None -> Error "batch body must be a JSON array or an object with 'events'")
+      | _ -> Error "batch body must be a JSON array or an object with 'events'"
+    in
+    let rec parse_all idx acc = function
+      | [] -> Ok (List.rev acc)
+      | item :: rest -> (
+          match parse_append_input ~default_stream:st.stream ~now item with
+          | Ok ev -> parse_all (idx + 1) (ev :: acc) rest
+          | Error msg ->
+              Error (Printf.sprintf "event[%d]: %s" idx msg))
+    in
+    parse_all 0 [] items
+  in
+  match parsed with
+  | Error msg -> bad_request msg
+  | Ok inputs ->
+      let t0 = Unix.gettimeofday () in
+      let outcomes = backend.append_batch inputs in
+      let elapsed_ms = (Unix.gettimeofday () -. t0) *. 1000.0 in
+      let committed = ref 0 in
+      let deduplicated = ref 0 in
+      let rejected = ref 0 in
+      let unresolved = ref 0 in
+      List.iter
+        (function
+          | Disk_store.Committed r ->
+              incr committed;
+              if r.deduplicated then incr deduplicated
+          | Disk_store.Rejected _ -> incr rejected
+          | Disk_store.Unresolved _ -> incr unresolved)
+        outcomes;
+      let st_after = Disk_store.stats store in
+      json_response ~status:200 ~reason:"OK"
+        (JObject
+           [
+             ("count", JInt (Int64.of_int (List.length outcomes)));
+             ("committed", JInt (Int64.of_int !committed));
+             ("deduplicated", JInt (Int64.of_int !deduplicated));
+             ("rejected", JInt (Int64.of_int !rejected));
+             ("unresolved", JInt (Int64.of_int !unresolved));
+             ("elapsed_ms", JFloat elapsed_ms);
+             ("committed_lsn", JInt st_after.committed_lsn);
+             ("disk_bytes", JInt (Int64.of_int st_after.disk_bytes));
+           ])
+
+let handle_verify backend =
+  match backend.verify () with
+  | Ok (records, last_lsn, blake2b_256) ->
+      json_response ~status:200 ~reason:"OK"
+        (JObject
+           [
+             ("ok", JBool true);
+             ("records", JInt (Int64.of_int records));
+             ("last_lsn", JInt last_lsn);
+             ("blake2b_256", JString blake2b_256);
+           ])
+  | Error msg ->
+      json_response ~status:500 ~reason:"Internal Server Error"
+        (JObject [ ("ok", JBool false); ("error", JString msg) ])

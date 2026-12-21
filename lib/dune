@@ -13,3 +13,15 @@
   (with-stdout-to
    %{targets}
    (run %{ocaml} %{script} frame.ml reconstruct.ml checkpoint.ml))))
+
+(rule
+ (targets http_console.ml)
+ (deps console.html)
+ (action
+  (with-stdout-to
+   %{targets}
+   (progn
+    (echo "(* Generated from console.html: the live query console served at GET /. *)\n")
+    (echo "let html = {html|")
+    (cat console.html)
+    (echo "|html}\n")))))

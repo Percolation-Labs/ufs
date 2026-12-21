@@ -60,3 +60,16 @@
  (name test_provenance)
  (modules test_provenance)
  (libraries recollect unix))
+
+(test
+ (name test_source_limits)
+ (modules test_source_limits)
+ (deps
+  source_limits.txt
+  (glob_files ../lib/*.{ml,mli})
+  (glob_files ../lib/model/*.{ml,mli})
+  (glob_files ../bin/*.{ml,mli})
+  (glob_files ../tools/*.{ml,mli})
+  (glob_files *.{ml,mli}))
+ (action
+  (run %{test} .. source_limits.txt)))
