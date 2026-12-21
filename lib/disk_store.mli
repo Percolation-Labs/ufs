@@ -2,10 +2,13 @@
 
     Manages an atomic metadata file ([meta.rcl]) and an append-only RCL1 segment
     log ([seg-00000001.rcl]) with length-prefixed CRC32C-checked entries,
-    chained frame integrity, single-fsync batch commits, durable retry identity,
-    capacity admission control, and exact torn-tail recovery. *)
+    chained frame integrity, committed-frontier batch commits, durable retry
+    identity, capacity admission control, and exact torn-tail recovery. *)
 
 type t
+(** Caller-serialized handle; do not share concurrent operations or use across
+    fork. Forked children must open their own handle, which refuses while parent
+    owns it. *)
 
 type receipt = {
   lineage : string;
@@ -60,20 +63,19 @@ type key_summary = {
 }
 
 val open_store :
-  dir:string ->
-  ?max_bytes:int ->
-  ?stream:string ->
-  unit ->
-  (t, string) result
+  dir:string -> ?max_bytes:int -> ?stream:string -> unit -> (t, string) result
 (** Open or initialize a durable store under [dir]. Creates [dir] if missing,
-    replays valid committed frames from [seg-00000001.rcl], truncates any
-    incomplete or corrupt torn tail via [Unix.ftruncate] + [Unix.fsync], and
-    rebuilds in-memory keydir, LSN index, and retry identity table. *)
+    replays valid committed frames from [seg-00000001.rcl], truncates any bytes
+    beyond the durable committed byte frontier; corrupt committed bytes fail
+    without modifying files. Legacy logs require full validation before
+    migration, and rebuilds in-memory keydir, LSN index, and retry identity
+    table. *)
 
 val append : t -> append_input -> append_outcome
-(** Append a single record durably (one write + [Unix.fsync]). Identical
-    retries return [Committed { receipt with deduplicated = true }] with zero
-    disk writes; conflicting payload retries return [Rejected]. *)
+(** Append a single record durably (segment sync followed by atomic metadata
+    publication and directory sync). Identical retries return
+    [Committed { receipt with deduplicated = true }] with zero disk writes;
+    conflicting payload retries return [Rejected]. *)
 
 val append_batch : t -> append_input list -> append_outcome list
 (** Append a batch of records in one sequential buffer write and one
@@ -121,4 +123,12 @@ val stats : t -> stats
     usage. *)
 
 val close : t -> unit
-(** Flush durable metadata and close the segment file descriptor. Idempotent. *)
+(** Close the descriptor and release ownership without rewriting metadata.
+    Idempotent. *)
+
+(** UFS-RECOVER-1: persistence failures fence writes until reopen. Close never
+    republishes an older frontier. UFS-OWNER-1: ownership lasts until close.
+    Scoped size exception (owner recovery): legacy append planning, verify_disk,
+    and query functions remain in disk_store pending separate decomposition; new
+    I/O, metadata and recovery boundaries are isolated and regression checked.
+*)
