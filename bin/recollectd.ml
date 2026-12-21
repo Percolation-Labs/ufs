@@ -2,13 +2,15 @@ open Recollect
 
 let () =
   let dir = ref "./recollect-data" in
+  let host = ref "127.0.0.1" in
   let port = ref 7420 in
   let stream = ref "uf.events" in
   let max_bytes = ref None in
   let specs =
     [
+      ("--host", Arg.Set_string host, "ADDRESS Listen address (default: 127.0.0.1)");
       ("--dir", Arg.Set_string dir, "PATH Store data directory (default: ./recollect-data)");
-      ("--port", Arg.Set_int port, "PORT HTTP listen port on 127.0.0.1 (default: 7420)");
+      ("--port", Arg.Set_int port, "PORT HTTP listen port (default: 7420)");
       ("--stream", Arg.Set_string stream, "NAME Stream identifier (default: uf.events)");
       ( "--max-bytes",
         Arg.Int (fun n -> max_bytes := Some n),
@@ -16,7 +18,7 @@ let () =
     ]
   in
   let usage =
-    "recollectd [--dir PATH] [--port PORT] [--stream NAME] [--max-bytes BYTES]"
+    "recollectd [--host ADDRESS] [--dir PATH] [--port PORT] [--stream NAME] [--max-bytes BYTES]"
   in
   Arg.parse specs
     (fun anon ->
@@ -39,9 +41,9 @@ let () =
           let st = Disk_store.stats store in
           let on_ready bound_port =
             Printf.printf
-              "recollectd listening on http://127.0.0.1:%d dir=%s stream=%s lineage=%s epoch=%Ld committed_lsn=%Ld records=%d\n"
-              bound_port !dir st.stream st.lineage st.epoch st.committed_lsn
+              "recollectd listening on http://%s:%d dir=%s stream=%s lineage=%s epoch=%Ld committed_lsn=%Ld records=%d\n"
+              !host bound_port !dir st.stream st.lineage st.epoch st.committed_lsn
               st.record_count;
             flush stdout
           in
-          Http_server.serve ~host:"127.0.0.1" ~stop ~on_ready ~port:!port store)
+          Http_server.serve ~host:!host ~stop ~on_ready ~port:!port store)
