@@ -1,1 +1,1 @@
-{"format":0,"operation_id":"b3d7fad885c9c2db62027516983121ce","expected_board":"6757ff1d7b1e694bcce9d910cf9bff27d6a64e16","observed_at":1797884859,"request":{"args":["claim","ufs","exclusive-store-writer","writer"],"attached":[]}}
+{"format":0,"operation_id":"433b89f9c3718741c9db9848439a4ce1","expected_board":"c3803739f5bd93dab03db7a9ee16ea7646e319be","observed_at":1797884866,"request":{"args":["agent","register","ufs","recovery","Durable recovery","--model","GPT-6"],"attached":[]}}
