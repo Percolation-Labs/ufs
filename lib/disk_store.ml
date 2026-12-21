@@ -654,7 +654,7 @@ let replay (t : t) ~after_lsn ~limit : Frame.t list =
         else bsearch lo mid
     in
     let start = bsearch 0 n in
-    let stop = Int.min n (start + limit) in
+    let stop = start + Int.min (n - start) limit in
     let rec collect idx acc =
       if idx < start then acc
       else collect (idx - 1) (Dynarray.get t.frames idx :: acc)
