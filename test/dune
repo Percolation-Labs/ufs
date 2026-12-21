@@ -1,3 +1,8 @@
 (test
  (name test_recollect)
- (libraries recollect))
+ (libraries recollect unix))
+
+(test
+ (name test_crash_recovery)
+ (libraries recollect unix)
+ (deps ../bin/recollectd.exe))
