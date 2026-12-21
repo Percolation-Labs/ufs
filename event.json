@@ -1,1 +1,1 @@
-{"format":0,"operation_id":"bb609f9d0b3d7d3bfc6e823f0554b870","expected_board":"69807db92e83a3044995ae71924ec453c1469077","observed_at":1797886631,"request":{"args":["card","create","ufs","sync-v02-map","Sync v0.2 project map and Studio schematic","Commit .botboard/project.json and .botboard/studio.json with all v0.2 modules","project"],"attached":[]}}
+{"format":0,"operation_id":"495d900201add2cf34f78804c67638fe","expected_board":"da3d19fbd30bca062e0caa684a5adec9ca86adec","observed_at":1797886631,"request":{"args":["claim","ufs","sync-v02-map","you"],"attached":[]}}
