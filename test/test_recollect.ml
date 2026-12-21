@@ -724,6 +724,152 @@ let test_disk_store_durability_and_torn_tail () =
       Disk_store.close cap_store);
   Printf.printf "  [PASS] Disk_store durability, reopen dedup/conflict, torn-tail recovery & storage_full\n"
 
+(* 7. Single-key O(k) bitemporal lookup (including cross-key retractions) & key prefix scan *)
+let test_single_key_bitemporal_lookup_and_prefix_scan () =
+  let base_dir =
+    Filename.concat (Filename.get_temp_dir_name ())
+      (Printf.sprintf "recollect-keylookup-%d" (Unix.getpid ()))
+  in
+  let rec rm_rf path =
+    if Sys.file_exists path then
+      if Sys.is_directory path then (
+        Array.iter (fun entry -> rm_rf (Filename.concat path entry)) (Sys.readdir path);
+        Unix.rmdir path)
+      else Unix.unlink path
+  in
+  rm_rf base_dir;
+  Fun.protect
+    ~finally:(fun () -> rm_rf base_dir)
+    (fun () ->
+      let store = must_ok "open" (Disk_store.open_store ~dir:base_dir ~stream:"uf.lk" ()) in
+      Fun.protect
+        ~finally:(fun () -> Disk_store.close store)
+        (fun () ->
+          let app req_id et key vf vt kind payload =
+            match
+              Disk_store.append store
+                {
+                  Disk_store.request_id = req_id;
+                  commit_ts_ms = vf;
+                  valid_from_ms = vf;
+                  valid_to_ms = vt;
+                  entity_type = et;
+                  key;
+                  kind;
+                  refs = [];
+                  payload;
+                }
+            with
+            | Disk_store.Committed r -> r
+            | _ -> failwith ("expected Committed for " ^ req_id)
+          in
+          let r1 = app "lk-1" "sensor.temp" "4" 900L None Frame.Live "42C" in
+          (* Add 500 unrelated events to prove O(k) skips them *)
+          let noise =
+            List.init 500 (fun i ->
+                {
+                  Disk_store.request_id = Printf.sprintf "noise-%d" i;
+                  commit_ts_ms = Int64.of_int (1000 + i);
+                  valid_from_ms = Int64.of_int (1000 + i);
+                  valid_to_ms = None;
+                  entity_type = "uf.order";
+                  key = Printf.sprintf "ord-%03d" (i mod 25);
+                  kind = Frame.Live;
+                  refs = [];
+                  payload = "ok";
+                })
+          in
+          ignore (Disk_store.append_batch store noise);
+          let r2 = app "lk-2" "sensor.temp" "4" 905L (Some 910L) Frame.Live "96C" in
+          (* Cross-key retraction targeting r2.lsn *)
+          let r3 = app "lk-3" "audit.retract" "op-1" 0L None (Frame.Retract r2.lsn) "" in
+
+          let kf = Disk_store.key_frames store ~entity_type:"sensor.temp" ~key:"4" in
+          check (List.length kf = 3)
+            "key_frames must inspect only the 3 relevant frames (not 500 unrelated records)";
+
+          let call_http path query =
+            Http_server.handle_request store
+              { Http_server.meth = "GET"; path; query; headers = []; body = "" }
+          in
+          let contains sub s =
+            let sl = String.length s and nl = String.length sub in
+            let rec go i =
+              if i + nl > sl then false
+              else if String.sub s i nl = sub then true
+              else go (i + 1)
+            in
+            go 0
+          in
+          (* Before retraction: valid=907 -> 96C, valid=912 -> 42C *)
+          let resp_907 =
+            call_http "/v1/entity"
+              [
+                ("type", "sensor.temp");
+                ("key", "4");
+                ("known_at", Int64.to_string r2.lsn);
+                ("valid_at", "907");
+              ]
+          in
+          check (resp_907.status = 200 && contains "\"payload\":\"96C\"" resp_907.body
+                 && contains "\"frames_inspected\":3" resp_907.body)
+            "single-key bitemporal lookup at (r2, 907) must return 96C inspecting 3 frames";
+
+          let resp_912 =
+            call_http "/v1/entity"
+              [
+                ("type", "sensor.temp");
+                ("key", "4");
+                ("known_at", Int64.to_string r2.lsn);
+                ("valid_at", "912");
+              ]
+          in
+          check (resp_912.status = 200 && contains "\"payload\":\"42C\"" resp_912.body)
+            "single-key bitemporal lookup outside [905,910) must return 42C";
+
+          (* After cross-key retraction: reappear -> 42C, suppress -> 404 *)
+          let resp_reappear =
+            call_http "/v1/entity"
+              [
+                ("type", "sensor.temp");
+                ("key", "4");
+                ("known_at", Int64.to_string r3.lsn);
+                ("valid_at", "907");
+                ("policy", "reappear");
+              ]
+          in
+          check (resp_reappear.status = 200 && contains "\"payload\":\"42C\"" resp_reappear.body)
+            "cross-key retraction under reappear must restore 42C";
+
+          let resp_suppress =
+            call_http "/v1/entity"
+              [
+                ("type", "sensor.temp");
+                ("key", "4");
+                ("known_at", Int64.to_string r3.lsn);
+                ("valid_at", "907");
+                ("policy", "suppress");
+              ]
+          in
+          check (resp_suppress.status = 404 && contains "\"found\":false" resp_suppress.body)
+            "cross-key retraction under suppress must return 404";
+
+          (* Key prefix scan via Disk_store.list_keys and HTTP /v1/keys *)
+          let keys_ord1 =
+            Disk_store.list_keys ~entity_type:"uf.order" ~prefix:"ord-01" ~limit:5 store
+          in
+          check (List.length keys_ord1 = 5) "list_keys prefix=ord-01 limit=5 must return 5 keys";
+          check ((List.hd keys_ord1).key = "ord-010") "list_keys must be sorted lexicographically";
+
+          let resp_keys =
+            call_http "/v1/keys" [ ("type", "uf.order"); ("prefix", "ord-00"); ("limit", "4") ]
+          in
+          check (resp_keys.status = 200 && contains "\"count\":4" resp_keys.body
+                 && contains "\"key\":\"ord-000\"" resp_keys.body)
+            "GET /v1/keys must return filtered prefix keys";
+          ignore r1));
+  Printf.printf "  [PASS] single-key O(k) bitemporal lookup (with cross-key retractions) & /v1/keys prefix scan\n"
+
 let () =
   Printf.printf "Running Recollect v0 deterministic verification suite:\n";
   test_crc_and_binary_codec ();
@@ -732,4 +878,5 @@ let () =
   test_evidence_observations_cyclic_graph_and_ufd_policy ();
   test_gray_failure_crash_fence_and_repair ();
   test_disk_store_durability_and_torn_tail ();
+  test_single_key_bitemporal_lookup_and_prefix_scan ();
   Printf.printf "All Recollect tests passed.\n"

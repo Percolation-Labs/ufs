@@ -52,6 +52,13 @@ type stats = {
   segment_path : string;
 }
 
+type key_summary = {
+  entity_type : string;
+  key : string;
+  latest_rev : int64;
+  latest_lsn : int64;
+}
+
 val open_store :
   dir:string ->
   ?max_bytes:int ->
@@ -81,6 +88,18 @@ val history_walk :
   t -> entity_type:string -> key:string -> limit:int -> Frame.t list
 (** O(k) backward history walk via [prev_key_lsn], newest first, up to [limit]
     frames. *)
+
+val key_frames : t -> entity_type:string -> key:string -> Frame.t list
+(** O(k) collection of all committed frames for [(entity_type, key)] via
+    [prev_key_lsn], plus any committed [Frame.Retract] frames targeting them
+    (transitively), in ascending LSN order — suitable for O(k) single-key
+    bitemporal reconstruction. *)
+
+val list_keys :
+  ?entity_type:string -> ?prefix:string -> ?limit:int -> t -> key_summary list
+(** Scan keys from the in-memory keydir without reading payloads, optionally
+    filtered by [entity_type] and key [prefix], sorted by [(entity_type, key)]
+    and capped at [limit]. *)
 
 val committed_frames : t -> Frame.t list
 (** All committed frames in ascending LSN order. *)

@@ -54,6 +54,13 @@ type stats = {
   segment_path : string;
 }
 
+type key_summary = {
+  entity_type : string;
+  key : string;
+  latest_rev : int64;
+  latest_lsn : int64;
+}
+
 type meta = {
   lineage : string;
   stream : string;
@@ -79,6 +86,7 @@ type t = {
   frames : Frame.t Dynarray.t;
   keydir : (string, Frame.t) Hashtbl.t;
   lsn_index : (int64, Frame.t) Hashtbl.t;
+  retracts_by_target : (int64, Frame.t list) Hashtbl.t;
   retry_table : (string, string * receipt) Hashtbl.t;
 }
 
@@ -378,6 +386,7 @@ let index_committed_frame
     ~frames
     ~keydir
     ~lsn_index
+    ~retracts_by_target
     ~retry_table
     (f : Frame.t)
     (pdigest : string)
@@ -386,6 +395,15 @@ let index_committed_frame
   let ckey = Frame.composite_key ~stream ~entity_type:f.Frame.entity_type ~key:f.Frame.key in
   Hashtbl.replace keydir ckey f;
   Hashtbl.replace lsn_index f.Frame.lsn f;
+  (match f.Frame.kind with
+  | Frame.Retract target_lsn ->
+      let existing =
+        match Hashtbl.find_opt retracts_by_target target_lsn with
+        | Some xs -> xs
+        | None -> []
+      in
+      Hashtbl.replace retracts_by_target target_lsn (f :: existing)
+  | Frame.Live | Frame.Tombstone | Frame.Omitted _ -> ());
   if f.Frame.request_id <> "" then
     Hashtbl.replace retry_table f.Frame.request_id (pdigest, rcpt)
 
@@ -443,6 +461,7 @@ let open_store ~dir ?max_bytes ?stream () : (t, string) result =
                 let frames = Dynarray.create () in
                 let keydir = Hashtbl.create 256 in
                 let lsn_index = Hashtbl.create 256 in
+                let retracts_by_target = Hashtbl.create 32 in
                 let retry_table = Hashtbl.create 256 in
                 let valid_end_offset = ref header_len in
                 let prev_crc = ref 0l in
@@ -523,7 +542,8 @@ let open_store ~dir ?max_bytes ?stream () : (t, string) result =
                                         let rcpt = receipt_of_frame frame in
                                         index_committed_frame
                                           ~stream:m.stream ~frames ~keydir ~lsn_index
-                                          ~retry_table frame pdigest rcpt;
+                                          ~retracts_by_target ~retry_table frame pdigest
+                                          rcpt;
                                         scan ())
                       in
                       scan ();
@@ -579,6 +599,7 @@ let open_store ~dir ?max_bytes ?stream () : (t, string) result =
                             frames;
                             keydir;
                             lsn_index;
+                            retracts_by_target;
                             retry_table;
                           })
               with Unix.Unix_error (err, fn, _) ->
@@ -782,6 +803,7 @@ let append_batch (t : t) (inputs : append_input list) : append_outcome list =
                         ~frames:t.frames
                         ~keydir:t.keydir
                         ~lsn_index:t.lsn_index
+                        ~retracts_by_target:t.retracts_by_target
                         ~retry_table:t.retry_table
                         entry.frame entry.pdigest entry.receipt)
                     staged;
@@ -825,6 +847,75 @@ let history_walk (t : t) ~entity_type ~key ~limit : Frame.t list =
                 | Some prev_f -> walk acc rem prev_f)
         in
         walk [] limit head
+
+let key_frames (t : t) ~entity_type ~key : Frame.t list =
+  let ckey = Frame.composite_key ~stream:t.stream ~entity_type ~key in
+  match Hashtbl.find_opt t.keydir ckey with
+  | None -> []
+  | Some head ->
+      let seen = Hashtbl.create 16 in
+      let queue = Queue.create () in
+      let enqueue (f : Frame.t) =
+        if not (Hashtbl.mem seen f.Frame.lsn) then (
+          Hashtbl.replace seen f.Frame.lsn f;
+          Queue.add f queue)
+      in
+      let rec walk_prev (f : Frame.t) =
+        enqueue f;
+        match f.Frame.prev_key_lsn with
+        | None -> ()
+        | Some prev_lsn -> (
+            match Hashtbl.find_opt t.lsn_index prev_lsn with
+            | None -> ()
+            | Some prev_f -> walk_prev prev_f)
+      in
+      walk_prev head;
+      while not (Queue.is_empty queue) do
+        let cur = Queue.take queue in
+        match Hashtbl.find_opt t.retracts_by_target cur.Frame.lsn with
+        | None -> ()
+        | Some retrs -> List.iter enqueue retrs
+      done;
+      Hashtbl.fold (fun _ f acc -> f :: acc) seen []
+      |> List.sort (fun (a : Frame.t) (b : Frame.t) -> Int64.compare a.lsn b.lsn)
+
+let list_keys ?entity_type ?prefix ?(limit = 100) (t : t) : key_summary list =
+  if limit <= 0 then []
+  else
+    let matched =
+      Hashtbl.fold
+        (fun _ (f : Frame.t) acc ->
+          let type_ok =
+            match entity_type with
+            | None -> true
+            | Some et -> String.equal f.Frame.entity_type et
+          in
+          let prefix_ok =
+            match prefix with
+            | None | Some "" -> true
+            | Some p -> String.starts_with ~prefix:p f.Frame.key
+          in
+          if type_ok && prefix_ok then
+            {
+              entity_type = f.Frame.entity_type;
+              key = f.Frame.key;
+              latest_rev = f.Frame.rev;
+              latest_lsn = f.Frame.lsn;
+            }
+            :: acc
+          else acc)
+        t.keydir []
+      |> List.sort (fun a b ->
+             match String.compare a.entity_type b.entity_type with
+             | 0 -> String.compare a.key b.key
+             | c -> c)
+    in
+    let rec take n acc = function
+      | [] -> List.rev acc
+      | _ when n <= 0 -> List.rev acc
+      | x :: xs -> take (n - 1) (x :: acc) xs
+    in
+    take limit [] matched
 
 let committed_frames (t : t) : Frame.t list = Dynarray.to_list t.frames
 
