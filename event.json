@@ -1,1 +1,1 @@
-{"format":0,"operation_id":"866e56651c97c4ee9faadcc5fb22ff93","expected_board":"763b115e4974e00777c428624914d1dd315d6014","observed_at":1797888253,"request":{"args":["renew","ufs","v03-handoff-integration","codex","28f677732aca4dfc1ef9d5eb8526fa50"],"attached":[]}}
+{"format":0,"operation_id":"19851ec7c3541bc13e3d84ac80ea53c2","expected_board":"3dd6bc6bce5e7f80e9a21eb599a7cd4f20cf2f67","observed_at":1797888253,"request":{"args":["renew","ufs","cluster-authority","codex","5be5ea8dcc0ab1b01c509602d3a4a3f8"],"attached":[]}}
