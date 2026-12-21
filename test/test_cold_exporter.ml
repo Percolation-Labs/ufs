@@ -25,6 +25,9 @@ let populate store =
         entity_type = "test";
         key = id;
         kind = Frame.Live;
+        schema = "test.record@1";
+        author = "test";
+        basis = [];
         refs = [];
         payload = "literal\\n\n\255" ^ String.make 90 'x';
       }

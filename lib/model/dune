@@ -1,0 +1,6 @@
+; Deterministic in-process replication model (test model, not a deployable
+; mode). The serving path must not depend on this library.
+(library
+ (name recollect_model)
+ (flags (:standard -open Recollect))
+ (libraries recollect))

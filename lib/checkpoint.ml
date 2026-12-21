@@ -21,7 +21,7 @@ type checkpoint = {
   rows : Reconstruct.rel_row list;
 }
 
-let magic = "RCLC\000\001\000\000"
+let magic = "RCLC\000\002\000\000"
 let ( let* ) = Result.bind
 
 (* ------------------------------------------------------------------------- *)
@@ -189,6 +189,12 @@ let put_refs buf (refs : Frame.ref_edge list) =
   put_u32_len buf (List.length refs);
   List.iter (put_ref_edge buf) refs
 
+let put_cursor buf (c : Frame.cursor) =
+  put_string buf c.lineage;
+  put_string buf c.stream;
+  put_i64_be buf c.epoch;
+  put_i64_be buf c.lsn
+
 let put_row buf (r : Reconstruct.rel_row) =
   put_string buf r.stream;
   put_string buf r.entity_type;
@@ -199,6 +205,10 @@ let put_row buf (r : Reconstruct.rel_row) =
   put_i64_be buf r.valid_from_ms;
   put_opt_i64 buf r.valid_to_ms;
   put_kind buf r.kind;
+  put_string buf r.schema;
+  put_string buf r.author;
+  put_u32_len buf (List.length r.basis);
+  List.iter (put_cursor buf) r.basis;
   put_string buf r.payload;
   put_refs buf r.refs
 
@@ -330,6 +340,25 @@ let read_refs r =
     in
     loop [] count
 
+let read_cursor r : (Frame.cursor, string) result =
+  let* lineage = read_string r in
+  let* stream = read_string r in
+  let* epoch = read_i64_be r in
+  let* lsn = read_i64_be r in
+  Ok { Frame.lineage; stream; epoch; lsn }
+
+let read_basis r =
+  let* n = read_u32_len r in
+  if n > (r.len - r.pos) / 24 then Error "invalid basis count"
+  else
+    let rec loop acc k =
+      if k = 0 then Ok (List.rev acc)
+      else
+        let* c = read_cursor r in
+        loop (c :: acc) (k - 1)
+    in
+    loop [] n
+
 let read_row r =
   let* stream = read_string r in
   let* entity_type = read_string r in
@@ -340,6 +369,9 @@ let read_row r =
   let* valid_from_ms = read_i64_be r in
   let* valid_to_ms = read_opt_i64 r in
   let* kind = read_kind r in
+  let* schema = read_string r in
+  let* author = read_string r in
+  let* basis = read_basis r in
   let* payload = read_string r in
   let* refs = read_refs r in
   Ok
@@ -353,6 +385,9 @@ let read_row r =
       valid_from_ms;
       valid_to_ms;
       kind;
+      schema;
+      author;
+      basis;
       payload;
       refs;
     }
@@ -430,8 +465,8 @@ let save ~dir ?valid_at ?(retraction_policy = Reconstruct.Reappear_earlier)
   let effective_valid_at = Option.value valid_at ~default:Int64.max_int in
   let frames = Disk_store.committed_frames store in
   let snap =
-    Reconstruct.reconstruct_at_time ~lineage:st.Disk_store.lineage
-      ~retraction_policy ~known_at:st.Disk_store.committed_lsn
+    Reconstruct.reconstruct_at_time
+      ~scope:(st.Disk_store.lineage, st.Disk_store.stream) ~retraction_policy ~known_at:st.Disk_store.committed_lsn
       ~valid_at:effective_valid_at frames
   in
   let ckpt =
@@ -532,148 +567,6 @@ let dedup_sorted_frames (frames : Frame.t list) : Frame.t list =
   in
   loop [] frames
 
-let row_of_frame (f : Frame.t) : Reconstruct.rel_row =
-  {
-    Reconstruct.stream = f.stream;
-    entity_type = f.entity_type;
-    key = f.key;
-    epoch = f.epoch;
-    rev = f.rev;
-    lsn = f.lsn;
-    valid_from_ms = f.valid_from_ms;
-    valid_to_ms = f.valid_to_ms;
-    kind = f.kind;
-    payload = f.payload;
-    refs = f.refs;
-  }
-
-let compare_row (a : Reconstruct.rel_row) (b : Reconstruct.rel_row) : int =
-  match String.compare a.stream b.stream with
-  | 0 -> (
-      match String.compare a.entity_type b.entity_type with
-      | 0 -> String.compare a.key b.key
-      | c -> c)
-  | c -> c
-
-let compare_edge (a : Reconstruct.graph_edge) (b : Reconstruct.graph_edge) : int
-    =
-  match String.compare a.src_stream b.src_stream with
-  | 0 -> (
-      match String.compare a.src_type b.src_type with
-      | 0 -> (
-          match String.compare a.src_key b.src_key with
-          | 0 -> (
-              match String.compare a.edge_kind b.edge_kind with
-              | 0 -> (
-                  match String.compare a.dst_stream b.dst_stream with
-                  | 0 -> (
-                      match String.compare a.dst_type b.dst_type with
-                      | 0 -> (
-                          match String.compare a.dst_key b.dst_key with
-                          | 0 -> compare_opt_i64 a.dst_rev b.dst_rev
-                          | c -> c)
-                      | c -> c)
-                  | c -> c)
-              | c -> c)
-          | c -> c)
-      | c -> c)
-  | c -> c
-
-let compare_status (a : Reconstruct.evidence_status)
-    (b : Reconstruct.evidence_status) : int =
-  match (a, b) with
-  | Reconstruct.Changed x, Reconstruct.Changed y -> (
-      match Int64.compare x.cited_rev y.cited_rev with
-      | 0 -> Int64.compare x.current_rev y.current_rev
-      | c -> c)
-  | Reconstruct.Changed _, _ -> -1
-  | _, Reconstruct.Changed _ -> 1
-  | Reconstruct.Retracted x, Reconstruct.Retracted y ->
-      Int64.compare x.cited_lsn y.cited_lsn
-  | Reconstruct.Retracted _, _ -> -1
-  | _, Reconstruct.Retracted _ -> 1
-  | Reconstruct.Unavailable, Reconstruct.Unavailable -> 0
-
-let compare_observation (a : Reconstruct.evidence_observation)
-    (b : Reconstruct.evidence_observation) : int =
-  match String.compare a.decision_stream b.decision_stream with
-  | 0 -> (
-      match String.compare a.decision_type b.decision_type with
-      | 0 -> (
-          match String.compare a.decision_key b.decision_key with
-          | 0 -> (
-              match String.compare a.edge_kind b.edge_kind with
-              | 0 -> (
-                  match String.compare a.target_stream b.target_stream with
-                  | 0 -> (
-                      match String.compare a.target_type b.target_type with
-                      | 0 -> (
-                          match String.compare a.target_key b.target_key with
-                          | 0 -> compare_status a.status b.status
-                          | c -> c)
-                      | c -> c)
-                  | c -> c)
-              | c -> c)
-          | c -> c)
-      | c -> c)
-  | c -> c
-
-let kind_to_hash_string = function
-  | Frame.Live -> "LIVE"
-  | Frame.Tombstone -> "TOMBSTONE"
-  | Frame.Retract lsn -> Printf.sprintf "RETRACT(%Ld)" lsn
-  | Frame.Omitted { size; digest_hex; reason } ->
-      Printf.sprintf "OMITTED(%d,%s,%s)" size digest_hex reason
-
-let policy_to_string = function
-  | Reconstruct.Reappear_earlier -> "reappear_earlier"
-  | Reconstruct.Suppress -> "suppress"
-
-let status_to_string = function
-  | Reconstruct.Changed { cited_rev; current_rev } ->
-      Printf.sprintf "changed(%Ld->%Ld)" cited_rev current_rev
-  | Reconstruct.Retracted { cited_lsn } ->
-      Printf.sprintf "retracted(lsn=%Ld)" cited_lsn
-  | Reconstruct.Unavailable -> "unavailable"
-
-let opt_int64_to_string = function
-  | None -> "inf"
-  | Some v -> Int64.to_string v
-
-let compute_canonical_hash ~lineage ~projector_version ~retraction_policy
-    ~known_at ~valid_at ~(rows : Reconstruct.rel_row list)
-    ~(observations : Reconstruct.evidence_observation list) : string =
-  let header =
-    Printf.sprintf "snap|lin=%s|proj=%s|pol=%s|k=%Ld|v=%Ld" lineage
-      projector_version (policy_to_string retraction_policy) known_at valid_at
-  in
-  let row_parts =
-    List.map
-      (fun (r : Reconstruct.rel_row) ->
-        let refs_s =
-          r.refs
-          |> List.map (fun (e : Frame.ref_edge) ->
-                 Printf.sprintf "%s->%s/%s:%s@%s" e.edge_kind e.target_stream
-                   e.target_type e.target_key (opt_int64_to_string e.target_rev))
-          |> String.concat ";"
-        in
-        Printf.sprintf "row|%s/%s:%s|e=%Ld|r=%Ld|lsn=%Ld|[%Ld,%s)|%s|%s|%s"
-          r.stream r.entity_type r.key r.epoch r.rev r.lsn r.valid_from_ms
-          (opt_int64_to_string r.valid_to_ms)
-          (kind_to_hash_string r.kind)
-          r.payload refs_s)
-      rows
-  in
-  let obs_parts =
-    List.map
-      (fun (o : Reconstruct.evidence_observation) ->
-        Printf.sprintf "obs|%s/%s:%s@%Ld|%s->%s/%s:%s|%s" o.decision_stream
-          o.decision_type o.decision_key o.decision_rev o.edge_kind
-          o.target_stream o.target_type o.target_key (status_to_string o.status))
-      observations
-  in
-  Crc.blake2b_256_hex (header :: (row_parts @ obs_parts))
-
 let key_retraction_info (store : Disk_store.t) ~retraction_policy ~known_at
     ~valid_at ~stream ~entity_type ~key :
     (int64, int64) Hashtbl.t * (int64, unit) Hashtbl.t * int64 option =
@@ -764,33 +657,31 @@ let reconstruct_from_checkpoint (ckpt : checkpoint) (delta : Frame.t list)
             match retraction_policy with
             | Reconstruct.Reappear_earlier ->
                 if not is_retracted then
-                  Hashtbl.replace row_tbl ck (row_of_frame f)
+                  Hashtbl.replace row_tbl ck (Reconstruct.row_of_frame f)
             | Reconstruct.Suppress ->
                 if is_retracted then Hashtbl.remove row_tbl ck
-                else Hashtbl.replace row_tbl ck (row_of_frame f)))
+                else Hashtbl.replace row_tbl ck (Reconstruct.row_of_frame f)))
     sorted_delta;
 
-  let rows =
-    Hashtbl.fold (fun _ r acc -> r :: acc) row_tbl [] |> List.sort compare_row
-  in
+  let rows = Hashtbl.fold (fun _ r acc -> r :: acc) row_tbl [] in
   let edges =
-    rows
-    |> List.concat_map (fun (r : Reconstruct.rel_row) ->
-           List.map
-             (fun (e : Frame.ref_edge) ->
-               {
-                 Reconstruct.src_stream = r.stream;
-                 src_type = r.entity_type;
-                 src_key = r.key;
-                 src_rev = r.rev;
-                 edge_kind = e.edge_kind;
-                 dst_stream = e.target_stream;
-                 dst_type = e.target_type;
-                 dst_key = e.target_key;
-                 dst_rev = e.target_rev;
-               })
-             r.refs)
-    |> List.sort compare_edge
+    List.concat_map
+      (fun (r : Reconstruct.rel_row) ->
+        List.map
+          (fun (e : Frame.ref_edge) ->
+            {
+              Reconstruct.src_stream = r.stream;
+              src_type = r.entity_type;
+              src_key = r.key;
+              src_rev = r.rev;
+              edge_kind = e.edge_kind;
+              dst_stream = e.target_stream;
+              dst_type = e.target_type;
+              dst_key = e.target_key;
+              dst_rev = e.target_rev;
+            })
+          r.refs)
+      rows
   in
 
   let key_info_cache :
@@ -813,7 +704,7 @@ let reconstruct_from_checkpoint (ckpt : checkpoint) (delta : Frame.t list)
   in
 
   let observe_edge (e : Reconstruct.graph_edge) :
-      Reconstruct.evidence_observation option =
+      Reconstruct.ref_observation option =
     let target_ck =
       Frame.composite_key ~stream:e.dst_stream ~entity_type:e.dst_type
         ~key:e.dst_key
@@ -821,10 +712,10 @@ let reconstruct_from_checkpoint (ckpt : checkpoint) (delta : Frame.t list)
     let mk status =
       Some
         {
-          Reconstruct.decision_stream = e.src_stream;
-          decision_type = e.src_type;
-          decision_key = e.src_key;
-          decision_rev = e.src_rev;
+          Reconstruct.source_stream = e.src_stream;
+          source_type = e.src_type;
+          source_key = e.src_key;
+          source_rev = e.src_rev;
           edge_kind = e.edge_kind;
           target_stream = e.dst_stream;
           target_type = e.dst_type;
@@ -832,6 +723,8 @@ let reconstruct_from_checkpoint (ckpt : checkpoint) (delta : Frame.t list)
           status;
         }
     in
+    if e.dst_stream <> e.src_stream then mk Reconstruct.Outside_coverage
+    else
     match e.dst_rev with
     | Some cited_rev -> (
         match Hashtbl.find_opt row_tbl target_ck with
@@ -869,26 +762,9 @@ let reconstruct_from_checkpoint (ckpt : checkpoint) (delta : Frame.t list)
             | Some cited_lsn -> mk (Reconstruct.Retracted { cited_lsn })
             | None -> mk Reconstruct.Unavailable))
   in
-  let evidence_observations =
-    edges |> List.filter_map observe_edge |> List.sort compare_observation
-  in
-  let canonical_hash =
-    compute_canonical_hash ~lineage:ckpt.lineage
-      ~projector_version:ckpt.projector_version ~retraction_policy ~known_at
-      ~valid_at ~rows ~observations:evidence_observations
-  in
-  {
-    Reconstruct.lineage = ckpt.lineage;
-    projector_version = ckpt.projector_version;
-    known_at;
-    valid_at;
-    segments_scanned = 0;
-    segments_pruned = 0;
-    rows;
-    edges;
-    evidence_observations;
-    canonical_hash;
-  }
+  Reconstruct.assemble ~lineage:ckpt.lineage ~stream:ckpt.stream ~retraction_policy ~known_at
+    ~valid_at ~segments_scanned:0 ~segments_pruned:0 rows
+    (List.filter_map observe_edge edges)
 
 let compute_coverage ?retention ~known_at (store : Disk_store.t) : coverage =
   let min_retained_lsn =
@@ -972,13 +848,13 @@ let reconstruct_with_checkpoint ~dir ?retention
   let st = Disk_store.stats store in
   let lineage = st.Disk_store.lineage in
   let stream = st.Disk_store.stream in
-  let projector_version = Reconstruct.default_projector_version in
+  let projector_version = Reconstruct.projector_version in
   let coverage = compute_coverage ?retention ~known_at store in
   let full_fold () =
     let frames = Disk_store.committed_frames store in
     let snap =
-      Reconstruct.reconstruct_at_time ~lineage ~projector_version
-        ~retraction_policy ~known_at ~valid_at frames
+      Reconstruct.reconstruct_at_time ~scope:(lineage, stream) ~retraction_policy ~known_at
+        ~valid_at frames
     in
     (snap, coverage, false)
   in

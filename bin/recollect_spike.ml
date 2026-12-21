@@ -1,6 +1,9 @@
 open Recollect
+open Recollect_model
 
 let stream_name = "agent.memory"
+let schema = "example.spike@1"
+let author = "spike-agent"
 
 let must_ok label = function
   | Ok v -> v
@@ -15,17 +18,46 @@ let must_commit label = function
         (Printf.sprintf "unexpected unresolved write during %s (req=%s, lsn=%Ld): %s"
            label request_id lsn reason)
 
-let string_of_evidence_status = function
+let string_of_ref_status = function
   | Reconstruct.Changed { cited_rev; current_rev } ->
       Printf.sprintf "changed(cited=r%Ld, current=r%Ld)" cited_rev current_rev
   | Reconstruct.Retracted { cited_lsn } ->
       Printf.sprintf "retracted(lsn=%Ld)" cited_lsn
   | Reconstruct.Unavailable -> "unavailable"
+  | Reconstruct.Outside_coverage -> "outside coverage"
 
-let string_of_ufd_action = function
-  | Reconstruct.Ufd_policy.Retain reason -> "RETAIN: " ^ reason
-  | Reconstruct.Ufd_policy.Reconsider reason -> "RECONSIDER: " ^ reason
-  | Reconstruct.Ufd_policy.Supersede { reason } -> "SUPERSEDE: " ^ reason
+(* Application tier of this demo: two example policies judging neutral
+   reference observations. Storage and projectors never contain such rules. *)
+module Policy = struct
+  type action =
+    | Retain of string
+    | Reconsider of string
+    | Supersede of string
+
+  let target (o : Reconstruct.ref_observation) =
+    Printf.sprintf "%s/%s:%s" o.target_stream o.target_type o.target_key
+
+  let strict (o : Reconstruct.ref_observation) =
+    match o.status with
+    | Reconstruct.Changed { cited_rev; current_rev } ->
+        Reconsider (Printf.sprintf "%s changed r%Ld -> r%Ld" (target o) cited_rev current_rev)
+    | Reconstruct.Retracted { cited_lsn } ->
+        Supersede (Printf.sprintf "%s at LSN %Ld was retracted" (target o) cited_lsn)
+    | Reconstruct.Unavailable | Reconstruct.Outside_coverage ->
+        Reconsider (Printf.sprintf "%s cannot be confirmed" (target o))
+
+  let lenient (o : Reconstruct.ref_observation) =
+    match o.status with
+    | Reconstruct.Changed { cited_rev; current_rev }
+      when Int64.abs (Int64.sub current_rev cited_rev) <= 1L ->
+        Retain (Printf.sprintf "minor revision change on %s" (target o))
+    | _ -> strict o
+
+  let to_string = function
+    | Retain r -> "RETAIN: " ^ r
+    | Reconsider r -> "RECONSIDER: " ^ r
+    | Supersede r -> "SUPERSEDE: " ^ r
+end
 
 let print_snapshot title (s : Reconstruct.snapshot) =
   Printf.printf "\n  [%s]\n" title;
@@ -51,31 +83,21 @@ let print_snapshot title (s : Reconstruct.snapshot) =
       Printf.printf "    edge %s:%s@r%Ld --%s--> %s:%s@r%s\n"
         e.src_type e.src_key e.src_rev e.edge_kind e.dst_type e.dst_key rev_s)
     s.edges;
-  match s.evidence_observations with
-  | [] -> Printf.printf "    evidence observations : none\n"
+  match s.ref_observations with
+  | [] -> Printf.printf "    reference observations: none\n"
   | obs ->
       List.iter
-        (fun (o : Reconstruct.evidence_observation) ->
+        (fun (o : Reconstruct.ref_observation) ->
           Printf.printf "    OBSERVATION           : %s#%s@r%Ld --%s--> %s#%s [%s]\n"
-            o.decision_type o.decision_key o.decision_rev o.edge_kind
-            o.target_type o.target_key (string_of_evidence_status o.status))
+            o.source_type o.source_key o.source_rev o.edge_kind
+            o.target_type o.target_key (string_of_ref_status o.status))
         obs;
-      let strict =
-        Reconstruct.Ufd_policy.evaluate
-          ~policy:Reconstruct.Ufd_policy.strict_reconsider obs
-      in
-      let lenient =
-        Reconstruct.Ufd_policy.evaluate
-          ~policy:Reconstruct.Ufd_policy.retain_on_minor_change obs
-      in
       List.iter
-        (fun (_, act) ->
-          Printf.printf "    UFD policy (strict)   : %s\n" (string_of_ufd_action act))
-        strict;
+        (fun o -> Printf.printf "    app policy (strict)   : %s\n" (Policy.to_string (Policy.strict o)))
+        obs;
       List.iter
-        (fun (_, act) ->
-          Printf.printf "    UFD policy (lenient)  : %s\n" (string_of_ufd_action act))
-        lenient
+        (fun o -> Printf.printf "    app policy (lenient)  : %s\n" (Policy.to_string (Policy.lenient o)))
+        obs
 
 let () =
   Printf.printf "======================================================================\n";
@@ -97,14 +119,23 @@ let () =
   (* Phase 2: Bitemporal observations, agent decision with causal edge, and retroactive correction *)
   let r1 =
     must_commit "lsn1"
-      (Cluster.quorum_append cluster ~request_id:"spike-1" ~commit_ts_ms:901L
+      (Cluster.quorum_append cluster ~request_id:"spike-1" ~schema ~author ~commit_ts_ms:901L
          ~valid_from_ms:900L ~entity_type:"sensor.temp" ~key:"4"
          "temp_c=42;status=normal")
   in
   let r2 =
     must_commit "lsn2"
-      (Cluster.quorum_append cluster ~request_id:"spike-2" ~commit_ts_ms:902L
+      (Cluster.quorum_append cluster ~request_id:"spike-2" ~schema ~author ~commit_ts_ms:902L
          ~valid_from_ms:902L ~entity_type:"agent.decision" ~key:"9"
+         ~basis:
+           [
+             {
+               Frame.lineage = Cluster.lineage cluster;
+               stream = stream_name;
+               epoch = Cluster.current_epoch cluster;
+               lsn = r1.lsn;
+             };
+           ]
          ~refs:
            [
              {
@@ -119,7 +150,7 @@ let () =
   in
   let r3 =
     must_commit "lsn3"
-      (Cluster.quorum_append cluster ~request_id:"spike-3" ~commit_ts_ms:910L
+      (Cluster.quorum_append cluster ~request_id:"spike-3" ~schema ~author ~commit_ts_ms:910L
          ~valid_from_ms:905L ~valid_to_ms:910L ~entity_type:"sensor.temp" ~key:"4"
          "temp_c=96;status=OVERHEAT")
   in
@@ -135,21 +166,21 @@ let () =
   let segs = Cluster.collect_committed_segments cluster in
   let frontier = Cluster.committed_frontier cluster in
   let snap_agent_view =
-    Reconstruct.reconstruct_segments ~committed_frontier:frontier ~known_at:2L
+    Reconstruct.reconstruct_segments ~committed_frontier:frontier ~known_at:r1.lsn
       ~valid_at:907L segs
   in
   let snap_retroactive =
     Reconstruct.reconstruct_segments ~committed_frontier:frontier ~known_at:3L
       ~valid_at:907L segs
   in
-  print_snapshot "Audit: What agent legitimately saw at LSN 2 (t=907)" snap_agent_view;
+  print_snapshot (Printf.sprintf "Audit: what the agent had read (declared basis LSN %Ld, t=907)" r1.lsn) snap_agent_view;
   print_snapshot "Present Truth for t=907 after LSN 3 partial-interval fix [905,910)"
     snap_retroactive;
 
   (* Agent appends superseding decision rev 2 *)
   let r4 =
     must_commit "lsn4"
-      (Cluster.quorum_append cluster ~request_id:"spike-4" ~commit_ts_ms:911L
+      (Cluster.quorum_append cluster ~request_id:"spike-4" ~schema ~author ~commit_ts_ms:911L
          ~valid_from_ms:911L ~entity_type:"agent.decision" ~key:"9"
          ~refs:
            [
@@ -178,7 +209,7 @@ let () =
   Node.set_fault p2 (Node.Slow_fsync 200);
   let r5 =
     must_commit "gray"
-      (Cluster.quorum_append cluster ~request_id:"spike-5" ~commit_ts_ms:920L
+      (Cluster.quorum_append cluster ~request_id:"spike-5" ~schema ~author ~commit_ts_ms:920L
          ~valid_from_ms:920L ~entity_type:"sensor.temp" ~key:"4"
          "temp_c=88;status=cooling")
   in
@@ -192,7 +223,7 @@ let () =
   Node.set_fault p2 Node.Crashed;
   let r6 =
     must_commit "post-crash"
-      (Cluster.quorum_append cluster ~request_id:"spike-6" ~commit_ts_ms:925L
+      (Cluster.quorum_append cluster ~request_id:"spike-6" ~schema ~author ~commit_ts_ms:925L
          ~valid_from_ms:925L ~entity_type:"sensor.temp" ~key:"4"
          "temp_c=61;status=stabilizing")
   in
@@ -222,7 +253,7 @@ let () =
   Printf.printf "\n[6] New Epoch Writes, Autonomous FetchSegment Repair & Bitemporal Pruning\n";
   let r7 =
     must_commit "epoch2"
-      (Cluster.quorum_append cluster ~request_id:"spike-7" ~commit_ts_ms:2000L
+      (Cluster.quorum_append cluster ~request_id:"spike-7" ~schema ~author ~commit_ts_ms:2000L
          ~valid_from_ms:2000L ~valid_to_ms:3000L ~entity_type:"sensor.temp" ~key:"4"
          "temp_c=38;status=nominal")
   in

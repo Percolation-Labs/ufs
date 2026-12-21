@@ -26,6 +26,9 @@ type append_input = {
   entity_type : string;
   key : string;
   kind : Frame.kind;
+  schema : string;
+  author : string;
+  basis : Frame.cursor list;
   refs : Frame.ref_edge list;
   payload : string;
 }
@@ -123,8 +126,8 @@ let generate_lineage () : string =
 let payload_digest_of_frame (f : Frame.t) : string =
   Frame.payload_digest ~valid_from_ms:f.Frame.valid_from_ms
     ~valid_to_ms:f.Frame.valid_to_ms ~entity_type:f.Frame.entity_type
-    ~key:f.Frame.key ~kind:f.Frame.kind ~refs:f.Frame.refs
-    ~payload:f.Frame.payload
+    ~key:f.Frame.key ~kind:f.Frame.kind ~schema:f.Frame.schema ~author:f.Frame.author
+    ~basis:f.Frame.basis ~refs:f.Frame.refs ~payload:f.Frame.payload
 
 let receipt_of_frame (f : Frame.t) : receipt =
   {
@@ -310,10 +313,16 @@ let append_batch (t : t) (inputs : append_input list) : append_outcome list =
         let staged_rev : staged_entry list ref = ref [] in
         let total_new_bytes = ref 0 in
         let plan_one (inp : append_input) : planned_slot =
+          match
+            Frame.provenance_error ~schema:inp.schema ~author:inp.author ~basis:inp.basis
+          with
+          | Some reason -> Fixed_reject reason
+          | None ->
           let pdigest =
             Frame.payload_digest ~valid_from_ms:inp.valid_from_ms
               ~valid_to_ms:inp.valid_to_ms ~entity_type:inp.entity_type
-              ~key:inp.key ~kind:inp.kind ~refs:inp.refs ~payload:inp.payload
+              ~key:inp.key ~kind:inp.kind ~schema:inp.schema ~author:inp.author
+              ~basis:inp.basis ~refs:inp.refs ~payload:inp.payload
           in
           let check_existing =
             if inp.request_id = "" then None
@@ -360,7 +369,8 @@ let append_batch (t : t) (inputs : append_input list) : append_outcome list =
                       ~prev_key_lsn ~rev ~commit_ts_ms:inp.commit_ts_ms
                       ~valid_from_ms:inp.valid_from_ms
                       ?valid_to_ms:inp.valid_to_ms ~entity_type:inp.entity_type
-                      ~key:inp.key ~kind:inp.kind ~refs:inp.refs
+                      ~key:inp.key ~kind:inp.kind ~schema:inp.schema
+                      ~author:inp.author ~basis:inp.basis ~refs:inp.refs
                       ~prev_frame_crc:!stage_crc inp.payload
                   in
                   let rec_bytes = Frame.encode_record frame in

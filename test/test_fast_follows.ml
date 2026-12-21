@@ -80,6 +80,9 @@ let append_live store ~req ~ts ~valid_from ?valid_to ~entity_type ~key
          entity_type;
          key;
          kind = Frame.Live;
+         schema = "test.record@1";
+         author = "test";
+         basis = [];
          refs;
          payload;
        })
@@ -95,6 +98,9 @@ let append_tombstone store ~req ~ts ~valid_from ~entity_type ~key =
          entity_type;
          key;
          kind = Frame.Tombstone;
+         schema = "test.record@1";
+         author = "test";
+         basis = [];
          refs = [];
          payload = "";
        })
@@ -110,6 +116,9 @@ let append_retract store ~req ~ts ~valid_from ~entity_type ~key ~target_lsn =
          entity_type;
          key;
          kind = Frame.Retract target_lsn;
+         schema = "test.record@1";
+         author = "test";
+         basis = [];
          refs = [];
          payload = "";
        })
@@ -371,7 +380,7 @@ let test_checkpoint_and_retention () =
 
           (* export_ndjson *)
           let snap_base =
-            Reconstruct.reconstruct_at_time ~lineage:st.lineage
+            Reconstruct.reconstruct_at_time ~scope:(st.lineage, st.stream)
               ~known_at:st.committed_lsn ~valid_at
               (Disk_store.committed_frames store)
           in
@@ -403,7 +412,7 @@ let test_checkpoint_and_retention () =
               ~known_at:st_post.committed_lsn ~valid_at store
           in
           let snap_full =
-            Reconstruct.reconstruct_at_time ~lineage:st_post.lineage
+            Reconstruct.reconstruct_at_time ~scope:(st_post.lineage, st_post.stream)
               ~known_at:st_post.committed_lsn ~valid_at
               (Disk_store.committed_frames store)
           in
@@ -424,7 +433,7 @@ let test_checkpoint_and_retention () =
               ~known_at:st_ret.committed_lsn ~valid_at store
           in
           let snap_ret_full =
-            Reconstruct.reconstruct_at_time ~lineage:st_ret.lineage
+            Reconstruct.reconstruct_at_time ~scope:(st_ret.lineage, st_ret.stream)
               ~known_at:st_ret.committed_lsn ~valid_at
               (Disk_store.committed_frames store)
           in
@@ -498,7 +507,7 @@ let test_pg_projector () =
           {|{"status":"closed","owner":"bob"}|}
       in
       let snap =
-        Reconstruct.reconstruct_at_time ~lineage:"lin-pg" ~known_at:2L
+        Reconstruct.reconstruct_at_time ~scope:("lin-pg", "pg.s1") ~known_at:2L
           ~valid_at:500L [ f1; f2 ]
       in
 

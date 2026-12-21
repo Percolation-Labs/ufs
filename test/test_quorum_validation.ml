@@ -34,7 +34,7 @@ let spawn () =
 
 let frame lsn request =
   Frame.make ~epoch:1L ~lsn ~request_id:request ~prev_key_lsn:None ~rev:1L
-    ~commit_ts_ms:1L ~valid_from_ms:1L ~entity_type:"test" ~key:request
+    ~commit_ts_ms:1L ~valid_from_ms:1L ~entity_type:"test" ~key:request ~schema:"test.record@1" ~author:"test"
     ~prev_frame_crc:0l "value"
 
 let call ps f =

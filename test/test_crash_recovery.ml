@@ -445,13 +445,13 @@ let () =
 
         (* Phase 2: POST /v1/append for req-1, req-2 (with ref), req-3 (retroactive correction) *)
         let req1_body =
-          {|{"request_id":"req-1","entity_type":"sensor.temp","key":"4","payload":"42C","commit_ts_ms":901,"valid_from_ms":900,"valid_to_ms":null,"refs":[]}|}
+          {|{"request_id":"req-1","schema":"test.record@1","author":"test","entity_type":"sensor.temp","key":"4","payload":"42C","commit_ts_ms":901,"valid_from_ms":900,"valid_to_ms":null,"refs":[]}|}
         in
         let req2_body =
-          {|{"request_id":"req-2","entity_type":"agent.decision","key":"9","payload":"APPROVE","commit_ts_ms":902,"valid_from_ms":902,"valid_to_ms":null,"refs":[{"edge_kind":"justified_by","target_stream":"uf.crash_test","target_type":"sensor.temp","target_key":"4","target_rev":1}]}|}
+          {|{"request_id":"req-2","schema":"test.record@1","author":"test","entity_type":"agent.decision","key":"9","payload":"APPROVE","commit_ts_ms":902,"valid_from_ms":902,"valid_to_ms":null,"refs":[{"edge_kind":"justified_by","target_stream":"uf.crash_test","target_type":"sensor.temp","target_key":"4","target_rev":1}]}|}
         in
         let req3_body =
-          {|{"request_id":"req-3","entity_type":"sensor.temp","key":"4","payload":"96C","commit_ts_ms":910,"valid_from_ms":905,"valid_to_ms":910,"refs":[]}|}
+          {|{"request_id":"req-3","schema":"test.record@1","author":"test","entity_type":"sensor.temp","key":"4","payload":"96C","commit_ts_ms":910,"valid_from_ms":905,"valid_to_ms":910,"refs":[]}|}
         in
         let post_append ~port body expected_lsn label =
           let code, resp = http_request ~port ~meth:"POST" ~path:"/v1/append" ~body () in
@@ -474,7 +474,7 @@ let () =
           if i > 1 then Buffer.add_char batch_buf ',';
           Buffer.add_string batch_buf
             (Printf.sprintf
-               {|{"request_id":"batch-%d","entity_type":"uf.event","key":"ev-%d","payload":"payload-%d","commit_ts_ms":%d,"valid_from_ms":%d,"valid_to_ms":null,"refs":[]}|}
+               {|{"request_id":"batch-%d","schema":"test.record@1","author":"test","entity_type":"uf.event","key":"ev-%d","payload":"payload-%d","commit_ts_ms":%d,"valid_from_ms":%d,"valid_to_ms":null,"refs":[]}|}
                i i i (1000 + i) (1000 + i))
         done;
         Buffer.add_string batch_buf "]}";
@@ -564,7 +564,7 @@ let () =
 
         (* Assertion 4: Re-sending req-1 with mutated payload returns HTTP 409 & outcome=rejected *)
         let req1_mutated =
-          {|{"request_id":"req-1","entity_type":"sensor.temp","key":"4","payload":"999C-TAMPER","commit_ts_ms":901,"valid_from_ms":900,"valid_to_ms":null,"refs":[]}|}
+          {|{"request_id":"req-1","schema":"test.record@1","author":"test","entity_type":"sensor.temp","key":"4","payload":"999C-TAMPER","commit_ts_ms":901,"valid_from_ms":900,"valid_to_ms":null,"refs":[]}|}
         in
         let ccode, cresp =
           http_request ~port:port2 ~meth:"POST" ~path:"/v1/append" ~body:req1_mutated ()
@@ -587,7 +587,7 @@ let () =
 
         (* Assertion 6: Brand-new req-post-crash commits cleanly at lsn=204 *)
         let post_crash_body =
-          {|{"request_id":"req-post-crash","entity_type":"sensor.temp","key":"4","payload":"40C-RECOVERED","commit_ts_ms":2000,"valid_from_ms":2000,"valid_to_ms":null,"refs":[]}|}
+          {|{"request_id":"req-post-crash","schema":"test.record@1","author":"test","entity_type":"sensor.temp","key":"4","payload":"40C-RECOVERED","commit_ts_ms":2000,"valid_from_ms":2000,"valid_to_ms":null,"refs":[]}|}
         in
         post_append ~port:port2 post_crash_body 204L "req-post-crash";
 

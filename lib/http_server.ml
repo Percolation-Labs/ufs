@@ -369,6 +369,22 @@ let kind_fields = function
             ] );
       ]
 
+let cursor_to_json (c : Frame.cursor) =
+  JObject
+    [
+      ("lineage", JString c.lineage);
+      ("stream", JString c.stream);
+      ("epoch", JInt c.epoch);
+      ("lsn", JInt c.lsn);
+    ]
+
+let provenance_fields ~schema ~author ~basis =
+  [
+    ("schema", JString schema);
+    ("author", JString author);
+    ("basis", JArray (List.map cursor_to_json basis));
+  ]
+
 let frame_fields (f : Frame.t) =
   [
     ("lineage", JString f.lineage);
@@ -385,7 +401,9 @@ let frame_fields (f : Frame.t) =
     ("key", JString f.key);
   ]
   @ kind_fields f.kind
+  @ provenance_fields ~schema:f.schema ~author:f.author ~basis:f.basis
   @ [
+      ("format", JInt (match f.format with Frame.Legacy_v1 -> 1L | Frame.Current -> 2L));
       ("refs", JArray (List.map ref_edge_to_json f.refs));
       ("payload", JString f.payload);
       ("header_crc", JString (Printf.sprintf "%08lx" f.header_crc));
@@ -409,6 +427,7 @@ let rel_row_to_json (r : Reconstruct.rel_row) =
        ("valid_to_ms", opt_int64 r.valid_to_ms);
      ]
     @ kind_fields r.kind
+    @ provenance_fields ~schema:r.schema ~author:r.author ~basis:r.basis
     @ [
         ("payload", JString r.payload);
         ("refs", JArray (List.map ref_edge_to_json r.refs));
@@ -428,7 +447,7 @@ let graph_edge_to_json (e : Reconstruct.graph_edge) =
       ("dst_rev", opt_int64 e.dst_rev);
     ]
 
-let evidence_observation_to_json (obs : Reconstruct.evidence_observation) =
+let ref_observation_to_json (obs : Reconstruct.ref_observation) =
   let status_fields =
     match obs.status with
     | Reconstruct.Changed { cited_rev; current_rev } ->
@@ -440,13 +459,14 @@ let evidence_observation_to_json (obs : Reconstruct.evidence_observation) =
     | Reconstruct.Retracted { cited_lsn } ->
         [ ("status", JString "retracted"); ("cited_lsn", JInt cited_lsn) ]
     | Reconstruct.Unavailable -> [ ("status", JString "unavailable") ]
+    | Reconstruct.Outside_coverage -> [ ("status", JString "outside_coverage") ]
   in
   JObject
     ([
-       ("decision_stream", JString obs.decision_stream);
-       ("decision_type", JString obs.decision_type);
-       ("decision_key", JString obs.decision_key);
-       ("decision_rev", JInt obs.decision_rev);
+       ("source_stream", JString obs.source_stream);
+       ("source_type", JString obs.source_type);
+       ("source_key", JString obs.source_key);
+       ("source_rev", JInt obs.source_rev);
        ("edge_kind", JString obs.edge_kind);
        ("target_stream", JString obs.target_stream);
        ("target_type", JString obs.target_type);
@@ -458,14 +478,14 @@ let snapshot_to_json (s : Reconstruct.snapshot) =
   JObject
     [
       ("lineage", JString s.lineage);
+      ("stream", JString s.stream);
       ("projector_version", JString s.projector_version);
       ("known_at", JInt s.known_at);
       ("valid_at", JInt s.valid_at);
       ("canonical_hash", JString s.canonical_hash);
       ("rows", JArray (List.map rel_row_to_json s.rows));
       ("edges", JArray (List.map graph_edge_to_json s.edges));
-      ( "evidence_observations",
-        JArray (List.map evidence_observation_to_json s.evidence_observations) );
+      ("ref_observations", JArray (List.map ref_observation_to_json s.ref_observations));
     ]
 
 (* ------------------------------------------------------------------------- *)
@@ -527,8 +547,34 @@ let parse_refs ~default_stream fields =
       loop [] items
   | Some _ -> Error "field 'refs' must be a JSON array"
 
+let parse_cursor = function
+  | JObject fields ->
+      let* lineage = req_string fields "lineage" in
+      let* stream = req_string fields "stream" in
+      let* epoch = opt_int64_field fields "epoch" in
+      let* lsn = opt_int64_field fields "lsn" in
+      (match (epoch, lsn) with
+      | Some epoch, Some lsn -> Ok { Frame.lineage; stream; epoch; lsn }
+      | _ -> Error "each basis cursor needs integer 'epoch' and 'lsn'")
+  | _ -> Error "each element in 'basis' must be a JSON object"
+
+let parse_basis fields =
+  match List.assoc_opt "basis" fields with
+  | None | Some JNull -> Ok []
+  | Some (JArray items) ->
+      List.fold_right
+        (fun item acc ->
+          let* rest = acc in
+          let* c = parse_cursor item in
+          Ok (c :: rest))
+        items (Ok [])
+  | Some _ -> Error "field 'basis' must be a JSON array"
+
 let parse_append_input ~default_stream ~now = function
   | JObject fields ->
+      let* schema = req_string fields "schema" in
+      let* author = req_string fields "author" in
+      let* basis = parse_basis fields in
       let* entity_type = req_string fields "entity_type" in
       let* key = req_string fields "key" in
       let* request_id_opt = opt_string fields "request_id" in
@@ -570,6 +616,9 @@ let parse_append_input ~default_stream ~now = function
           entity_type;
           key;
           kind;
+          schema;
+          author;
+          basis;
           refs;
           payload;
         }
@@ -968,6 +1017,14 @@ let console_html =
               </select>
             </div>
             <div class="field">
+              <label for="a-schema">Schema</label>
+              <input id="a-schema" value="example.sensor.temp@1" required />
+            </div>
+            <div class="field">
+              <label for="a-author">Author</label>
+              <input id="a-author" value="console" required />
+            </div>
+            <div class="field">
               <label for="a-type">Entity Type</label>
               <input id="a-type" value="sensor.temp" required />
             </div>
@@ -1113,6 +1170,8 @@ let console_html =
       const reqId = document.getElementById("a-reqid").value.trim() || ("ui-" + Date.now() + "-" + Math.floor(Math.random() * 10000));
       const body = {
         request_id: reqId,
+        schema: document.getElementById("a-schema").value.trim(),
+        author: document.getElementById("a-author").value.trim(),
         entity_type: document.getElementById("a-type").value.trim(),
         key: document.getElementById("a-key").value.trim(),
         kind: document.getElementById("a-kind").value,
@@ -1194,7 +1253,7 @@ let console_html =
             " | valid_at=" + data.valid_at +
             " | rows=" + data.rows.length +
             " | edges=" + (data.edges ? data.edges.length : 0) +
-            " | observations=" + (data.evidence_observations ? data.evidence_observations.length : 0) +
+            " | observations=" + (data.ref_observations ? data.ref_observations.length : 0) +
             " | hash=" + data.canonical_hash;
           if (data.rows.length === 0) {
             tbl.innerHTML = "";
@@ -1390,7 +1449,7 @@ let handle_entity store (req : request) =
             let inspected = List.length frames in
             let snap =
               Reconstruct.reconstruct_at_time
-                ~lineage:st.lineage
+                ~scope:(st.lineage, st.stream)
                 ~known_at
                 ~valid_at
                 ~retraction_policy
@@ -1494,7 +1553,7 @@ let handle_reconstruct store (req : request) =
       let frames = Disk_store.frames_at store ~valid_at in
       let snap =
         Reconstruct.reconstruct_at_time
-          ~lineage:st.lineage
+          ~scope:(st.lineage, st.stream)
           ~known_at
           ~valid_at
           ~retraction_policy
@@ -1605,7 +1664,7 @@ let handle_graph store (req : request) =
       | Ok (known_at, valid_at, max_depth, retraction_policy) ->
           let snap =
             Reconstruct.reconstruct_at_time
-              ~lineage:st.lineage ~known_at ~valid_at ~retraction_policy
+              ~scope:(st.lineage, st.stream) ~known_at ~valid_at ~retraction_policy
               (Disk_store.frames_at store ~valid_at)
           in
           let edges = Reconstruct.reachable_subgraph snap ~start_type ~start_key ~max_depth in
@@ -1621,8 +1680,8 @@ let handle_graph store (req : request) =
                  ("max_depth", JInt (Int64.of_int max_depth));
                  ("edge_count", JInt (Int64.of_int (List.length edges)));
                  ("edges", JArray (List.map graph_edge_to_json edges));
-                 ( "evidence_observations",
-                   JArray (List.map evidence_observation_to_json snap.evidence_observations) );
+                 ( "ref_observations",
+                   JArray (List.map ref_observation_to_json snap.ref_observations) );
                ]))
   | _ -> bad_request "query parameters 'type' and 'key' are required"
 

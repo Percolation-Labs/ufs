@@ -1,3 +1,5 @@
+(* Test model only: deterministic in-process replication, not a deployable
+   mode. See docs/system-elements.md, "Replication model". *)
 (* Recollect storage peer: Append, Read, GetKey, Fence, Seal, FetchSegment +
    committed-only Bitcask keydir + SWIM appetite. *)
 

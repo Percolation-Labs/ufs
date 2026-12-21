@@ -52,6 +52,15 @@ let kind = function
             ] );
       ]
 
+let cursor (c : Frame.cursor) =
+  obj
+    [
+      ("lineage", string c.lineage);
+      ("stream", string c.stream);
+      ("epoch", num c.epoch);
+      ("lsn", num c.lsn);
+    ]
+
 let encode (f : Frame.t) =
   obj
     ([
@@ -67,6 +76,10 @@ let encode (f : Frame.t) =
        ("valid_to_ms", opt f.valid_to_ms);
        ("entity_type", string f.entity_type);
        ("key", string f.key);
+       ("format", match f.format with Frame.Legacy_v1 -> "1" | Frame.Current -> "2");
+       ("schema", string f.schema);
+       ("author", string f.author);
+       ("basis", "[" ^ String.concat "," (List.map cursor f.basis) ^ "]");
        ("refs", "[" ^ String.concat "," (List.map edge f.refs) ^ "]");
        ("payload", string f.payload);
        ("record_hex", string (hex (Frame.encode_record f)));

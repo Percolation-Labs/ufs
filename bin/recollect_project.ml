@@ -518,6 +518,15 @@ let decode_kind fields =
       | _ -> Error "missing 'omitted' metadata object")
   | other -> Error (Printf.sprintf "unknown row kind '%s'" other)
 
+let decode_cursor = function
+  | JObject fields ->
+      let* lineage = req_string fields "lineage" in
+      let* stream = req_string fields "stream" in
+      let* epoch = req_int64 fields "epoch" in
+      let* lsn = req_int64 fields "lsn" in
+      Ok { Frame.lineage; stream; epoch; lsn }
+  | _ -> Error "basis cursor must be a JSON object"
+
 let decode_row = function
   | JObject fields ->
       let* stream = req_string fields "stream" in
@@ -529,6 +538,10 @@ let decode_row = function
       let* valid_from_ms = req_int64 fields "valid_from_ms" in
       let* valid_to_ms = opt_int64 fields "valid_to_ms" in
       let* kind = decode_kind fields in
+      let* schema = req_string fields "schema" in
+      let* author = req_string fields "author" in
+      let* basis_json = req_array fields "basis" in
+      let* basis = decode_list decode_cursor basis_json in
       let* payload = req_string fields "payload" in
       let* refs_json = req_array fields "refs" in
       let* refs = decode_list decode_ref_edge refs_json in
@@ -543,6 +556,9 @@ let decode_row = function
           valid_from_ms;
           valid_to_ms;
           kind;
+          schema;
+          author;
+          basis;
           payload;
           refs;
         }
@@ -575,10 +591,10 @@ let decode_graph_edge = function
 
 let decode_observation = function
   | JObject fields ->
-      let* decision_stream = req_string fields "decision_stream" in
-      let* decision_type = req_string fields "decision_type" in
-      let* decision_key = req_string fields "decision_key" in
-      let* decision_rev = req_int64 fields "decision_rev" in
+      let* source_stream = req_string fields "source_stream" in
+      let* source_type = req_string fields "source_type" in
+      let* source_key = req_string fields "source_key" in
+      let* source_rev = req_int64 fields "source_rev" in
       let* edge_kind = req_string fields "edge_kind" in
       let* target_stream = req_string fields "target_stream" in
       let* target_type = req_string fields "target_type" in
@@ -594,21 +610,22 @@ let decode_observation = function
             let* cited_lsn = req_int64 fields "cited_lsn" in
             Ok (Reconstruct.Retracted { cited_lsn })
         | "unavailable" -> Ok Reconstruct.Unavailable
+        | "outside_coverage" -> Ok Reconstruct.Outside_coverage
         | other -> Error (Printf.sprintf "unknown observation status '%s'" other)
       in
       Ok
         {
-          Reconstruct.decision_stream;
-          decision_type;
-          decision_key;
-          decision_rev;
+          Reconstruct.source_stream;
+          source_type;
+          source_key;
+          source_rev;
           edge_kind;
           target_stream;
           target_type;
           target_key;
           status;
         }
-  | _ -> Error "evidence observation must be a JSON object"
+  | _ -> Error "reference observation must be a JSON object"
 
 type health_info = {
   h_lineage : string;
@@ -635,6 +652,7 @@ let decode_snapshot raw =
   match j with
   | JObject fields ->
       let* lineage = req_string fields "lineage" in
+      let* stream = req_string fields "stream" in
       let* projector_version = req_string fields "projector_version" in
       let* known_at = req_int64 fields "known_at" in
       let* valid_at = req_int64 fields "valid_at" in
@@ -643,11 +661,12 @@ let decode_snapshot raw =
       let* rows = decode_list decode_row rows_json in
       let* edges_json = req_array fields "edges" in
       let* edges = decode_list decode_graph_edge edges_json in
-      let* obs_json = req_array fields "evidence_observations" in
-      let* evidence_observations = decode_list decode_observation obs_json in
+      let* obs_json = req_array fields "ref_observations" in
+      let* ref_observations = decode_list decode_observation obs_json in
       Ok
         {
           Reconstruct.lineage;
+          stream;
           projector_version;
           known_at;
           valid_at;
@@ -655,7 +674,7 @@ let decode_snapshot raw =
           segments_pruned = 0;
           rows;
           edges;
-          evidence_observations;
+          ref_observations;
           canonical_hash;
         }
   | _ -> Error "/v1/reconstruct response is not a JSON object"
@@ -721,56 +740,8 @@ let atomic_write_sql ~path content =
   with Unix.Unix_error (err, fn, _) ->
     Error (Printf.sprintf "write %s failed (%s: %s)" path fn (Unix.error_message err))
 
-let recompute_snapshot_hash ~retraction_policy (snap : Reconstruct.snapshot) :
-    string =
-  let pol_s =
-    match retraction_policy with
-    | Reconstruct.Reappear_earlier -> "reappear_earlier"
-    | Reconstruct.Suppress -> "suppress"
-  in
-  let opt_i64 = function None -> "inf" | Some v -> Int64.to_string v in
-  let kind_s = function
-    | Frame.Live -> "LIVE"
-    | Frame.Tombstone -> "TOMBSTONE"
-    | Frame.Retract lsn -> Printf.sprintf "RETRACT(%Ld)" lsn
-    | Frame.Omitted { size; digest_hex; reason } ->
-        Printf.sprintf "OMITTED(%d,%s,%s)" size digest_hex reason
-  in
-  let status_s = function
-    | Reconstruct.Changed { cited_rev; current_rev } ->
-        Printf.sprintf "changed(%Ld->%Ld)" cited_rev current_rev
-    | Reconstruct.Retracted { cited_lsn } ->
-        Printf.sprintf "retracted(lsn=%Ld)" cited_lsn
-    | Reconstruct.Unavailable -> "unavailable"
-  in
-  let header =
-    Printf.sprintf "snap|lin=%s|proj=%s|pol=%s|k=%Ld|v=%Ld" snap.lineage
-      snap.projector_version pol_s snap.known_at snap.valid_at
-  in
-  let row_parts =
-    List.map
-      (fun (r : Reconstruct.rel_row) ->
-        let refs_s =
-          r.refs
-          |> List.map (fun (e : Frame.ref_edge) ->
-                 Printf.sprintf "%s->%s/%s:%s@%s" e.edge_kind e.target_stream
-                   e.target_type e.target_key (opt_i64 e.target_rev))
-          |> String.concat ";"
-        in
-        Printf.sprintf "row|%s/%s:%s|e=%Ld|r=%Ld|lsn=%Ld|[%Ld,%s)|%s|%s|%s"
-          r.stream r.entity_type r.key r.epoch r.rev r.lsn r.valid_from_ms
-          (opt_i64 r.valid_to_ms) (kind_s r.kind) r.payload refs_s)
-      snap.rows
-  in
-  let obs_parts =
-    List.map
-      (fun (o : Reconstruct.evidence_observation) ->
-        Printf.sprintf "obs|%s/%s:%s@%Ld|%s->%s/%s:%s|%s" o.decision_stream
-          o.decision_type o.decision_key o.decision_rev o.edge_kind
-          o.target_stream o.target_type o.target_key (status_s o.status))
-      snap.evidence_observations
-  in
-  Crc.blake2b_256_hex (header :: (row_parts @ obs_parts))
+let recompute_snapshot_hash ~retraction_policy snap =
+  Reconstruct.recompute_hash ~retraction_policy snap
 
 (* ------------------------------------------------------------------------- *)
 (* Main CLI entry point                                                      *)

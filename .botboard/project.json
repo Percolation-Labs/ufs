@@ -73,29 +73,32 @@
       "test/test_committed_recovery.ml",
       "test/test_segment_rolling.ml",
       "test/test_secondary_index.ml",
-      "test/test_cold_exporter.ml"
+      "test/test_cold_exporter.ml",
+      "test/test_provenance.ml"
     ],
     "peer": [
-      "lib/node.mli",
-      "lib/node.ml",
+      "lib/model/node.mli",
+      "lib/model/node.ml",
       "lib/http_server.mli",
       "lib/http_server.ml",
       "lib/net_peer.mli",
       "lib/net_peer.ml"
     ],
     "cluster": [
-      "lib/cluster.mli",
-      "lib/cluster.ml",
+      "lib/model/cluster.mli",
+      "lib/model/cluster.ml",
       "lib/cluster_client.mli",
       "lib/cluster_client.ml",
       "lib/cluster_authority.ml",
-      "lib/cluster_authority.mli"
+      "lib/cluster_authority.mli",
+      "lib/model/dune"
     ],
     "reconstruct": [
       "lib/reconstruct.mli",
       "lib/reconstruct.ml",
       "lib/pg_projector.mli",
-      "lib/pg_projector.ml"
+      "lib/pg_projector.ml",
+      "tools/source_digest.ml"
     ],
     "spike": [
       "bin/dune",

@@ -16,7 +16,8 @@ let check cond msg =
 let make_test_frame ?(stream = "uf.repl_test") ~epoch ~lsn ~request_id ~rev
     ~ts ~entity_type ~key ~payload () : Frame.t =
   Frame.make ~lineage:"sim" ~stream ~epoch ~lsn ~request_id ~prev_key_lsn:None
-    ~rev ~commit_ts_ms:ts ~valid_from_ms:ts ~entity_type ~key ~prev_frame_crc:0l
+    ~rev ~commit_ts_ms:ts ~valid_from_ms:ts ~entity_type ~key ~schema:"test.record@1"
+    ~author:"test" ~prev_frame_crc:0l
     payload
 
 (* ========================================================================= *)
@@ -253,8 +254,8 @@ module Sim = struct
   let payload_digest (f : Frame.t) =
     Frame.payload_digest ~valid_from_ms:f.Frame.valid_from_ms
       ~valid_to_ms:f.Frame.valid_to_ms ~entity_type:f.Frame.entity_type
-      ~key:f.Frame.key ~kind:f.Frame.kind ~refs:f.Frame.refs
-      ~payload:f.Frame.payload
+      ~key:f.Frame.key ~kind:f.Frame.kind ~schema:f.Frame.schema ~author:f.Frame.author
+      ~basis:f.Frame.basis ~refs:f.Frame.refs ~payload:f.Frame.payload
 
   let handle_request_on_node (n : node) (req : rpc_req) : rpc_resp =
     n.received_packets <- n.received_packets + 1;

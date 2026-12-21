@@ -11,6 +11,9 @@ let input request_id : Disk_store.append_input =
     entity_type = "item";
     key = request_id;
     kind = Frame.Live;
+    schema = "test.record@1";
+    author = "test";
+    basis = [];
     refs = [];
     payload = "value";
   }

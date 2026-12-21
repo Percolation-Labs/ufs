@@ -12,6 +12,9 @@ let append store id key kind payload =
       entity_type = "task";
       key;
       kind;
+      schema = "test.record@1";
+      author = "test";
+      basis = [];
       refs = [];
       payload;
     }
@@ -48,6 +51,9 @@ let bulk_boundary store live =
            entity_type = "task";
            key;
            kind = Frame.Live;
+           schema = "test.record@1";
+           author = "test";
+           basis = [];
            refs = [];
            payload = "status=open";
          }

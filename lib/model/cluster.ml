@@ -244,14 +244,16 @@ let fresh_request_id (c : t) : string =
   Printf.sprintf "%s:%s:req-%Ld" c.lineage c.stream seq
 
 let quorum_append (c : t) ?request_id ~commit_ts_ms ~valid_from_ms ?valid_to_ms ~entity_type ~key
-    ?(kind = Frame.Live) ?(refs = []) payload : append_outcome =
+    ?(kind = Frame.Live) ?(schema = "") ?(author = "") ?(basis = []) ?(refs = []) payload :
+    append_outcome =
   let req_id =
     match request_id with
     | Some id when String.length id > 0 -> id
     | _ -> fresh_request_id c
   in
   let digest =
-    Frame.payload_digest ~valid_from_ms ~valid_to_ms ~entity_type ~key ~kind ~refs ~payload
+    Frame.payload_digest ~valid_from_ms ~valid_to_ms ~entity_type ~key ~kind ~schema ~author
+      ~basis ~refs ~payload
   in
   (* Step 1: Check durable retry table for request_id deduplication and conflict detection. *)
   let is_unresolved_retry =
@@ -301,7 +303,8 @@ let quorum_append (c : t) ?request_id ~commit_ts_ms ~valid_from_ms ?valid_to_ms 
           let frame =
             Frame.make ~lineage:c.lineage ~stream:c.stream ~epoch:c.current_epoch ~lsn
               ~request_id:req_id ~prev_key_lsn ~rev ~commit_ts_ms ~valid_from_ms ?valid_to_ms
-              ~entity_type ~key ~kind ~refs ~prev_frame_crc:c.seg_last_crc payload
+              ~entity_type ~key ~kind ~schema ~author ~basis ~refs ~prev_frame_crc:c.seg_last_crc
+              payload
           in
           let acks = ref [] in
           let errs = ref [] in

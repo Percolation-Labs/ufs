@@ -1,7 +1,7 @@
 (test
  (name test_recollect)
  (modules test_recollect)
- (libraries recollect unix))
+ (libraries recollect recollect_model unix))
 
 (test
  (name test_crash_recovery)
@@ -54,4 +54,9 @@
 (test
  (name test_cold_exporter)
  (modules test_cold_exporter)
+ (libraries recollect unix))
+
+(test
+ (name test_provenance)
+ (modules test_provenance)
  (libraries recollect unix))

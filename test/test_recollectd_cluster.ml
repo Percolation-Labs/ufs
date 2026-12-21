@@ -159,14 +159,14 @@ let () =
       let journal = temp () and port = free_port () in
       let server = daemon spec journal port in
       let one =
-        {|{"request_id":"one","entity_type":"sensor","key":"t","payload":"42","commit_ts_ms":1,"valid_from_ms":1}|}
+        {|{"request_id":"one","schema":"test.record@1","author":"test","entity_type":"sensor","key":"t","payload":"42","commit_ts_ms":1,"valid_from_ms":1}|}
       in
       check
         (contains (request port "/v1/append" one) "200 OK")
         "initial HTTP quorum append";
       stop (List.nth pids 2);
       let two =
-        {|{"request_id":"two","entity_type":"sensor","key":"t","payload":"96","commit_ts_ms":2,"valid_from_ms":2}|}
+        {|{"request_id":"two","schema":"test.record@1","author":"test","entity_type":"sensor","key":"t","payload":"96","commit_ts_ms":2,"valid_from_ms":2}|}
       in
       check
         (contains (request port "/v1/append" two) "200 OK")
@@ -209,7 +209,7 @@ let () =
       stop (List.nth pids 0);
       stop (List.nth pids 1);
       let three =
-        {|{"request_id":"three","entity_type":"sensor","key":"t","payload":"100","commit_ts_ms":3,"valid_from_ms":3}|}
+        {|{"request_id":"three","schema":"test.record@1","author":"test","entity_type":"sensor","key":"t","payload":"100","commit_ts_ms":3,"valid_from_ms":3}|}
       in
       check
         (contains (request port "/v1/append" three) "503 Service Unavailable")

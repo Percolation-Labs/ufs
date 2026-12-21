@@ -8,6 +8,8 @@ let schema =
       "request_id";
       "entity_type";
       "key";
+      "schema";
+      "author";
       "payload";
       "record_hex";
       "kind";
@@ -27,6 +29,7 @@ let schema =
       "valid_from_ms";
       "valid_to_ms";
       "retract_lsn";
+      "format";
     ]
   in
   let fields =
@@ -37,6 +40,8 @@ let schema =
           "STRUCT(edge_kind VARCHAR, target_stream VARCHAR, target_type \
            VARCHAR, target_key VARCHAR, target_rev BIGINT)[]" );
         ("omitted", "STRUCT(size BIGINT, digest_hex VARCHAR, reason VARCHAR)");
+        ( "basis",
+          "STRUCT(lineage VARCHAR, stream VARCHAR, epoch BIGINT, lsn BIGINT)[]" );
       ]
   in
   "{"

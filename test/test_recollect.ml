@@ -1,4 +1,5 @@
 open Recollect
+open Recollect_model
 
 let check cond msg =
   if not cond then failwith ("ASSERTION FAILED: " ^ msg)
@@ -359,8 +360,8 @@ let test_temporal_intervals_tombstones_retractions () =
 
   Printf.printf "  [PASS] UFS-TIME-1 intervals, bounded tombstones, retractions & order independence\n"
 
-(* 4. UFS-EVIDENCE-1: neutral evidence observations, Ufd_policy separation, and cyclic graph termination *)
-let test_evidence_observations_cyclic_graph_and_ufd_policy () =
+(* 4. UFS-EVIDENCE-1: neutral reference observations and cyclic graph termination *)
+let test_ref_observations_and_cyclic_graph () =
   let stream = "ufs.ev" in
   let p1 = Node.create ~id:"p1" ~rack:"r1" () in
   let p2 = Node.create ~id:"p2" ~rack:"r2" () in
@@ -398,7 +399,7 @@ let test_evidence_observations_cyclic_graph_and_ufd_policy () =
   let snap2 =
     Reconstruct.reconstruct_segments ~committed_frontier:frontier ~known_at:2L ~valid_at:905L segs
   in
-  check (snap2.evidence_observations = []) "no evidence observations at LSN 2";
+  check (snap2.ref_observations = []) "no reference observations at LSN 2";
 
   (* At known_at=3: decision#9 remains present (not auto-invalidated) + neutral Changed observation *)
   let snap3 =
@@ -409,33 +410,16 @@ let test_evidence_observations_cyclic_graph_and_ufd_policy () =
       check (r.payload = "APPROVE")
         "neutral projector must keep decision#9 intact without auto-invalidating"
   | None -> failwith "decision#9 must remain present in snapshot");
-  (match snap3.evidence_observations with
+  (match snap3.ref_observations with
   | [ obs ] ->
-      check (obs.decision_key = "9" && obs.target_key = "4")
+      check (obs.source_key = "9" && obs.target_key = "4")
         "observation must link decision#9 -> temp#4";
       (match obs.status with
       | Reconstruct.Changed { cited_rev = 1L; current_rev = 2L } -> ()
       | _ -> failwith "expected Changed { cited_rev = 1; current_rev = 2 }")
-  | _ -> failwith "expected exactly one neutral evidence observation");
+  | _ -> failwith "expected exactly one neutral reference observation");
 
-  (* Ufd_policy: strict_reconsider vs retain_on_minor_change *)
-  let strict_eval =
-    Reconstruct.Ufd_policy.evaluate
-      ~policy:Reconstruct.Ufd_policy.strict_reconsider snap3.evidence_observations
-  in
-  (match strict_eval with
-  | [ (_, Reconstruct.Ufd_policy.Reconsider _) ] -> ()
-  | _ -> failwith "strict_reconsider must yield Reconsider on Changed");
-
-  let lenient_eval =
-    Reconstruct.Ufd_policy.evaluate
-      ~policy:Reconstruct.Ufd_policy.retain_on_minor_change snap3.evidence_observations
-  in
-  (match lenient_eval with
-  | [ (_, Reconstruct.Ufd_policy.Retain _) ] -> ()
-  | _ -> failwith "retain_on_minor_change must yield Retain for delta=1 change");
-
-  (* Retracted evidence under strict_reconsider must yield Supersede *)
+  (* Retracting the cited revision is observed as Retracted, not judged. *)
   ignore
     (must_commit "retract temp r1"
        (Cluster.quorum_append c ~request_id:"ev-4" ~commit_ts_ms:915L ~valid_from_ms:900L
@@ -445,14 +429,11 @@ let test_evidence_observations_cyclic_graph_and_ufd_policy () =
       ~committed_frontier:(Cluster.committed_frontier c) ~known_at:4L ~valid_at:905L
       (Cluster.collect_committed_segments c)
   in
-  (match
-     Reconstruct.Ufd_policy.evaluate
-       ~policy:Reconstruct.Ufd_policy.strict_reconsider snap4.evidence_observations
-   with
-  | [ (obs, Reconstruct.Ufd_policy.Supersede _) ] ->
+  (match snap4.ref_observations with
+  | [ obs ] ->
       check (obs.status = Reconstruct.Retracted { cited_lsn = 1L })
         "retracted cited LSN 1 must produce Retracted observation"
-  | _ -> failwith "strict_reconsider must yield Supersede when cited evidence is Retracted");
+  | _ -> failwith "expected exactly one Retracted observation");
 
   (* Cyclic graph A -> B -> A must terminate cleanly in reachable_subgraph *)
   let gs = "ufs.cycle" in
@@ -491,7 +472,7 @@ let test_evidence_observations_cyclic_graph_and_ufd_policy () =
     Reconstruct.reachable_subgraph gsnap ~start_type:"node" ~start_key:"A" ~max_depth:10
   in
   check (List.length edges = 2) "cyclic A -> B -> A reachable_subgraph must terminate with 2 edges";
-  Printf.printf "  [PASS] UFS-EVIDENCE-1 neutral observations, Ufd_policy & cyclic graph termination\n"
+  Printf.printf "  [PASS] UFS-EVIDENCE-1 neutral reference observations & cyclic graph termination\n"
 
 (* 5. UFS-DURABLE-1 model: gray failure, crash, fence/roll, repair & conservative bitemporal pruning *)
 let test_gray_failure_crash_fence_and_repair () =
@@ -602,6 +583,9 @@ let test_disk_store_durability_and_torn_tail () =
           entity_type = "item";
           key = "x";
           kind = Frame.Live;
+          schema = "test.record@1";
+          author = "test";
+          basis = [];
           refs = [];
           payload = "alpha";
         }
@@ -615,6 +599,9 @@ let test_disk_store_durability_and_torn_tail () =
           entity_type = "item";
           key = "x";
           kind = Frame.Live;
+          schema = "test.record@1";
+          author = "test";
+          basis = [];
           refs = [];
           payload = "beta";
         }
@@ -691,6 +678,9 @@ let test_disk_store_durability_and_torn_tail () =
                entity_type = "item";
                key = "x";
                kind = Frame.Live;
+               schema = "test.record@1";
+               author = "test";
+               basis = [];
                refs = [];
                payload = "gamma";
              })
@@ -713,6 +703,9 @@ let test_disk_store_durability_and_torn_tail () =
              entity_type = "blob";
              key = "k";
              kind = Frame.Live;
+             schema = "test.record@1";
+             author = "test";
+             basis = [];
              refs = [];
              payload = String.make 512 'Z';
            }
@@ -756,6 +749,9 @@ let test_single_key_bitemporal_lookup_and_prefix_scan () =
                   entity_type = et;
                   key;
                   kind;
+                  schema = "test.record@1";
+                  author = "test";
+                  basis = [];
                   refs = [];
                   payload;
                 }
@@ -775,6 +771,9 @@ let test_single_key_bitemporal_lookup_and_prefix_scan () =
                   entity_type = "uf.order";
                   key = Printf.sprintf "ord-%03d" (i mod 25);
                   kind = Frame.Live;
+                  schema = "test.record@1";
+                  author = "test";
+                  basis = [];
                   refs = [];
                   payload = "ok";
                 })
@@ -875,7 +874,7 @@ let () =
   test_crc_and_binary_codec ();
   test_partial_write_commit_visibility ();
   test_temporal_intervals_tombstones_retractions ();
-  test_evidence_observations_cyclic_graph_and_ufd_policy ();
+  test_ref_observations_and_cyclic_graph ();
   test_gray_failure_crash_fence_and_repair ();
   test_disk_store_durability_and_torn_tail ();
   test_single_key_bitemporal_lookup_and_prefix_scan ();

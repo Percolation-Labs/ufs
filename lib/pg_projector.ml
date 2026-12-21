@@ -164,13 +164,17 @@ let entity_table_ddl (table_name : string) : string =
   valid_from_ms BIGINT NOT NULL,
   valid_to_ms BIGINT,
   kind TEXT NOT NULL,
+  schema_id TEXT NOT NULL DEFAULT '',
+  author TEXT NOT NULL DEFAULT '',
   payload_text TEXT NOT NULL,
   refs_json TEXT NOT NULL DEFAULT '[]',
   projector_version TEXT NOT NULL,
   PRIMARY KEY (lineage, stream, entity_type, entity_key)
 );
+ALTER TABLE %s ADD COLUMN IF NOT EXISTS schema_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE %s ADD COLUMN IF NOT EXISTS author TEXT NOT NULL DEFAULT '';
 |}
-    table_name
+    table_name table_name table_name
 
 let generate_ddl ~stream ~entity_types : string =
   let buf = Buffer.create 1024 in
@@ -263,9 +267,9 @@ let generate_upsert_sql (snap : Reconstruct.snapshot) : string =
         (Printf.sprintf
            "INSERT INTO recollect_entities (\
             lineage, stream, entity_type, entity_key, epoch, rev, lsn, \
-            valid_from_ms, valid_to_ms, kind, payload_text, refs_json, \
-            projector_version)\n\
-            VALUES (%s, %s, %s, %s, %Ld, %Ld, %Ld, %Ld, %s, %s, %s, %s, %s)\n\
+            valid_from_ms, valid_to_ms, kind, schema_id, author, payload_text, \
+            refs_json, projector_version)\n\
+            VALUES (%s, %s, %s, %s, %Ld, %Ld, %Ld, %Ld, %s, %s, %s, %s, %s, %s, %s)\n\
             ON CONFLICT (lineage, stream, entity_type, entity_key) DO UPDATE SET\n\
             \  epoch = EXCLUDED.epoch,\n\
             \  rev = EXCLUDED.rev,\n\
@@ -273,6 +277,8 @@ let generate_upsert_sql (snap : Reconstruct.snapshot) : string =
             \  valid_from_ms = EXCLUDED.valid_from_ms,\n\
             \  valid_to_ms = EXCLUDED.valid_to_ms,\n\
             \  kind = EXCLUDED.kind,\n\
+            \  schema_id = EXCLUDED.schema_id,\n\
+            \  author = EXCLUDED.author,\n\
             \  payload_text = EXCLUDED.payload_text,\n\
             \  refs_json = EXCLUDED.refs_json,\n\
             \  projector_version = EXCLUDED.projector_version;\n\n"
@@ -281,6 +287,7 @@ let generate_upsert_sql (snap : Reconstruct.snapshot) : string =
            r.valid_from_ms
            (sql_opt_int64 r.valid_to_ms)
            (sql_string (kind_to_sql_label r.kind))
+           (sql_string r.schema) (sql_string r.author)
            (sql_string r.payload)
            (sql_string (refs_to_json_string r.refs))
            (sql_string snap.projector_version)))
@@ -346,10 +353,10 @@ let canonical_rows_hash ~lineage ~projector_version
                    e.target_type e.target_key (opt_int64_to_string e.target_rev))
           |> String.concat ";"
         in
-        Printf.sprintf "row|%s/%s:%s|e=%Ld|r=%Ld|lsn=%Ld|[%Ld,%s)|%s|%s|%s"
+        Printf.sprintf "row|%s/%s:%s|e=%Ld|r=%Ld|lsn=%Ld|[%Ld,%s)|%s|%S|%S|%s|%s"
           r.stream r.entity_type r.key r.epoch r.rev r.lsn r.valid_from_ms
           (opt_int64_to_string r.valid_to_ms)
-          (kind_to_hash_string r.kind)
+          (kind_to_hash_string r.kind) r.schema r.author
           r.payload refs_s)
       sorted
   in

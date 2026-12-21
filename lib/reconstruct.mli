@@ -73,13 +73,33 @@ val projector_version : string
     taken at build time. Callers cannot override it. *)
 
 val reconstruct_at_time :
+  ?scope:string * string ->
   ?retraction_policy:retraction_policy ->
   known_at:int64 ->
   valid_at:int64 ->
   Frame.t list ->
   snapshot
-(** Frames must share one lineage and stream; mixed input raises
-    [Invalid_argument] because a scalar [known_at] cannot order two streams. *)
+(** Frames must share one lineage and stream, equal to [scope] when given;
+    otherwise raises [Invalid_argument], because a scalar [known_at] cannot
+    order two streams. [scope] names the stream of an empty input. *)
+
+val row_of_frame : Frame.t -> rel_row
+
+val assemble :
+  lineage:string ->
+  stream:string ->
+  retraction_policy:retraction_policy ->
+  known_at:int64 ->
+  valid_at:int64 ->
+  segments_scanned:int ->
+  segments_pruned:int ->
+  rel_row list ->
+  ref_observation list ->
+  snapshot
+(** Builds a snapshot from folded rows and their observations: orders rows,
+    derives edges, orders observations and computes the canonical hash. Every
+    projection path, including checkpoint acceleration, finishes here so that
+    equal folds hash equally. *)
 
 val reconstruct_segments :
   ?retraction_policy:retraction_policy ->
@@ -105,3 +125,7 @@ val reachable_subgraph :
   graph_edge list
 
 val canonical_hash : snapshot -> string
+
+val recompute_hash : retraction_policy:retraction_policy -> snapshot -> string
+(** Recomputes the canonical hash of a snapshot, such as one decoded from
+    another process, under the projector version that snapshot states. *)

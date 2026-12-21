@@ -199,6 +199,7 @@ let canonical_frame_digest_material (prev_crc : int32) (f : Frame.t) :
       ~rev:f.Frame.rev ~commit_ts_ms:f.Frame.commit_ts_ms
       ~valid_from_ms:f.Frame.valid_from_ms ?valid_to_ms:f.Frame.valid_to_ms
       ~entity_type:f.Frame.entity_type ~key:f.Frame.key ~kind:f.Frame.kind
+      ~schema:f.Frame.schema ~author:f.Frame.author ~basis:f.Frame.basis
       ~refs:f.Frame.refs ~prev_frame_crc:prev_crc f.Frame.payload
   in
   (Frame.digest_material norm, norm.Frame.chain_crc)
@@ -467,8 +468,8 @@ let persist_fence (ps : peer_server) (next_fence : fence_state) :
 let payload_digest_of_frame (f : Frame.t) : string =
   Frame.payload_digest ~valid_from_ms:f.Frame.valid_from_ms
     ~valid_to_ms:f.Frame.valid_to_ms ~entity_type:f.Frame.entity_type
-    ~key:f.Frame.key ~kind:f.Frame.kind ~refs:f.Frame.refs
-    ~payload:f.Frame.payload
+    ~key:f.Frame.key ~kind:f.Frame.kind ~schema:f.Frame.schema ~author:f.Frame.author
+    ~basis:f.Frame.basis ~refs:f.Frame.refs ~payload:f.Frame.payload
 
 let find_frame_by_lsn (store : Disk_store.t) (lsn : int64) : Frame.t option =
   if lsn <= 0L then None
@@ -590,6 +591,9 @@ let handle_append (ps : peer_server) (payload : string) : int * string =
               entity_type = frame.Frame.entity_type;
               key = frame.Frame.key;
               kind = frame.Frame.kind;
+              schema = frame.Frame.schema;
+              author = frame.Frame.author;
+              basis = frame.Frame.basis;
               refs = frame.Frame.refs;
               payload = frame.Frame.payload;
             }

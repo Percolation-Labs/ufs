@@ -22,14 +22,17 @@ let input (f : Frame.t) : Disk_store.append_input =
     entity_type = f.entity_type;
     key = f.key;
     kind = f.kind;
+    schema = f.schema;
+    author = f.author;
+    basis = f.basis;
     refs = f.refs;
     payload = f.payload;
   }
 
 let digest (i : Disk_store.append_input) =
   Frame.payload_digest ~valid_from_ms:i.valid_from_ms ~valid_to_ms:i.valid_to_ms
-    ~entity_type:i.entity_type ~key:i.key ~kind:i.kind ~refs:i.refs
-    ~payload:i.payload
+    ~entity_type:i.entity_type ~key:i.key ~kind:i.kind ~schema:i.schema ~author:i.author
+    ~basis:i.basis ~refs:i.refs ~payload:i.payload
 
 let save t pending =
   let next = { t.authority with Cluster_authority.pending } in
@@ -54,7 +57,8 @@ let frame t (i : Disk_store.append_input) =
       (Option.fold ~none:1L ~some:(fun (f : Frame.t) -> Int64.succ f.rev) prior)
     ~commit_ts_ms:i.commit_ts_ms ~valid_from_ms:i.valid_from_ms
     ?valid_to_ms:i.valid_to_ms ~entity_type:i.entity_type ~key:i.key
-    ~kind:i.kind ~refs:i.refs ~prev_frame_crc:0l i.payload
+    ~kind:i.kind ~schema:i.schema ~author:i.author ~basis:i.basis ~refs:i.refs
+    ~prev_frame_crc:0l i.payload
 
 let rpc = function
   | Error (Fenced _) -> Error "peer fenced coordinator"

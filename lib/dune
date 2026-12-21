@@ -1,3 +1,15 @@
 (library
  (name recollect)
  (libraries unix))
+
+(rule
+ (targets projector_source.ml)
+ (deps
+  (:script %{project_root}/tools/source_digest.ml)
+  frame.ml
+  reconstruct.ml
+  checkpoint.ml)
+ (action
+  (with-stdout-to
+   %{targets}
+   (run %{ocaml} %{script} frame.ml reconstruct.ml checkpoint.ml))))

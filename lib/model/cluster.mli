@@ -1,3 +1,5 @@
+(* Test model only: deterministic in-process replication, not a deployable
+   mode. See docs/system-elements.md, "Replication model". *)
 (* Embedded metadata CAS ring + E=3/Qw=3/Qa=2 quorum coordinator with 3-way commit
    outcomes, durable request_id deduplication, tainted-segment fence/roll, and
    authoritative sealed-extent repair. *)
@@ -71,6 +73,9 @@ val quorum_append :
   entity_type:string ->
   key:string ->
   ?kind:Frame.kind ->
+  ?schema:string ->
+  ?author:string ->
+  ?basis:Frame.cursor list ->
   ?refs:Frame.ref_edge list ->
   string ->
   append_outcome

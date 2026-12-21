@@ -1,3 +1,9 @@
 (executables
- (names recollect_spike recollectd recollect_peer recollect_project recollect_export uf_event_demo)
+ (names recollectd recollect_peer recollect_project recollect_export uf_event_demo)
+ (modules recollectd recollect_peer recollect_project recollect_export uf_event_demo)
  (libraries recollect unix))
+
+(executable
+ (name recollect_spike)
+ (modules recollect_spike)
+ (libraries recollect recollect_model unix))
