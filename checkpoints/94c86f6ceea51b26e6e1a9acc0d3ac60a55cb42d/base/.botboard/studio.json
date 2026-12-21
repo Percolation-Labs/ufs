@@ -1,0 +1,137 @@
+{
+  "format": 1,
+  "nodes": [
+    {
+      "id": "docs",
+      "module": "docs",
+      "name": "Architecture & Contracts",
+      "summary": "Destination, ownership boundaries, failure contracts and engineering culture.",
+      "files": [
+        "readme.md",
+        "docs/recollect-architecture.html",
+        "docs/system-elements.md",
+        "docs/culture.md",
+        "applications/redis/readme.md"
+      ]
+    },
+    {
+      "id": "storage",
+      "module": "storage",
+      "name": "Record Storage",
+      "summary": "Owns framing, durable append, committed visibility, recovery and physical indexes.",
+      "files": [
+        "dune-project",
+        "lib/dune",
+        "lib/crc.mli",
+        "lib/crc.ml",
+        "lib/frame.mli",
+        "lib/frame.ml",
+        "lib/segment.mli",
+        "lib/segment.ml",
+        "lib/disk_store.mli",
+        "lib/disk_store.ml",
+        "lib/store_lock.mli",
+        "lib/store_lock.ml",
+        "lib/disk_io.mli",
+        "lib/disk_io.ml",
+        "lib/disk_meta.mli",
+        "lib/disk_meta.ml",
+        "lib/disk_recovery.mli",
+        "lib/disk_recovery.ml",
+        "lib/checkpoint.mli",
+        "lib/checkpoint.ml",
+        "lib/secondary_index.mli",
+        "lib/secondary_index.ml"
+      ]
+    },
+    {
+      "id": "peer",
+      "module": "peer",
+      "name": "Storage Adapter",
+      "summary": "Owns the node, live HTTP/NDJSON query boundary, and networked TCP peer protocol.",
+      "files": [
+        "lib/node.mli",
+        "lib/node.ml",
+        "lib/http_server.mli",
+        "lib/http_server.ml",
+        "lib/net_peer.mli",
+        "lib/net_peer.ml"
+      ]
+    },
+    {
+      "id": "cluster",
+      "module": "cluster",
+      "name": "Replication & Ownership",
+      "summary": "Owns ensemble agreement, persisted fencing, partial-tail recovery and authoritative repair.",
+      "files": [
+        "lib/cluster.mli",
+        "lib/cluster.ml"
+      ]
+    },
+    {
+      "id": "reconstruct",
+      "module": "reconstruct",
+      "name": "Versioned Projection",
+      "summary": "Interprets committed records at known/valid coordinates; derives views, graphs, and PostgreSQL projections.",
+      "files": [
+        "lib/reconstruct.mli",
+        "lib/reconstruct.ml",
+        "lib/pg_projector.mli",
+        "lib/pg_projector.ml"
+      ]
+    },
+    {
+      "id": "spike",
+      "module": "spike",
+      "name": "Model, Server & Acceptance",
+      "summary": "Live recollectd server, TCP peers, PG projector, UF producer, fault simulator, and kill -9 recovery tests.",
+      "files": [
+        "bin/dune",
+        "bin/recollect_spike.ml",
+        "bin/recollectd.ml",
+        "bin/recollect_peer.ml",
+        "bin/recollect_project.ml",
+        "bin/uf_event_demo.ml",
+        "examples/uf-events/uf.json",
+        "examples/uf-events/functions.ml",
+        "test/dune",
+        "test/test_recollect.ml",
+        "test/test_crash_recovery.ml",
+        "test/test_fast_follows.ml",
+        "test/test_replication_sim.ml"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "peer-storage",
+      "from": "peer",
+      "to": "storage",
+      "name": "Stores bitemporal frames & segments"
+    },
+    {
+      "id": "cluster-peer",
+      "from": "cluster",
+      "to": "peer",
+      "name": "Drives 6-RPC quorum & repair"
+    },
+    {
+      "id": "reconstruct-storage",
+      "from": "reconstruct",
+      "to": "storage",
+      "name": "Reads records under temporal interpretation rules"
+    },
+    {
+      "id": "spike-cluster",
+      "from": "spike",
+      "to": "cluster",
+      "name": "Exercises replication contract"
+    },
+    {
+      "id": "spike-reconstruct",
+      "from": "spike",
+      "to": "reconstruct",
+      "name": "Supplies committed input and checks derived views"
+    }
+  ]
+}

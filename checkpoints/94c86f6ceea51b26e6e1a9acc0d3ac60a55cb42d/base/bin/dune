@@ -1,0 +1,3 @@
+(executables
+ (names recollect_spike recollectd recollect_peer recollect_project uf_event_demo)
+ (libraries recollect unix))

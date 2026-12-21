@@ -1,0 +1,87 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: recollect
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: recollect
+  namespace: recollect
+spec:
+  clusterIP: None
+  selector:
+    app: recollect
+  ports:
+    - name: http
+      port: 7420
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: recollect
+  namespace: recollect
+spec:
+  serviceName: recollect
+  replicas: 1
+  selector:
+    matchLabels:
+      app: recollect
+  template:
+    metadata:
+      labels:
+        app: recollect
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: recollect
+          image: recollect:local
+          imagePullPolicy: IfNotPresent
+          args: ["--host", "0.0.0.0", "--dir", "/data/store", "--stream", "uf.events"]
+          ports:
+            - name: http
+              containerPort: 7420
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          startupProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            timeoutSeconds: 5
+            periodSeconds: 20
+            failureThreshold: 3
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

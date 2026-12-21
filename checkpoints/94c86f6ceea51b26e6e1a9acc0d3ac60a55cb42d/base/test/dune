@@ -1,0 +1,31 @@
+(test
+ (name test_recollect)
+ (modules test_recollect)
+ (libraries recollect unix))
+
+(test
+ (name test_crash_recovery)
+ (modules test_crash_recovery)
+ (libraries recollect unix)
+ (deps ../bin/recollectd.exe))
+
+(test
+ (name test_store_lock)
+ (modules test_store_lock)
+ (libraries recollect unix))
+
+(test
+ (name test_committed_recovery)
+ (modules test_committed_recovery)
+ (libraries recollect unix))
+
+(test
+ (name test_fast_follows)
+ (modules test_fast_follows)
+ (libraries recollect unix))
+
+(test
+ (name test_replication_sim)
+ (modules test_replication_sim)
+ (libraries recollect unix)
+ (deps ../bin/recollect_peer.exe))

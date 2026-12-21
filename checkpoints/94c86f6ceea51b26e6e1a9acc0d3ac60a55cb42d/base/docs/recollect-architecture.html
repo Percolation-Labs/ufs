@@ -1,0 +1,1258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Recollect (UFS) — Architecture Monograph &amp; Design Proposal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet" />
+<style>
+  :root {
+    --paper: #FAF8F4;
+    --paper-deep: #F2EDE4;
+    --surface: #FFFFFF;
+    --surface-tint: #F6F3EC;
+    --ink: #181614;
+    --ink-soft: #4A453E;
+    --ink-muted: #787168;
+    --rule: #E2DBD0;
+    --rule-strong: #C9BFAF;
+    --accent: #A93F2A;       /* archival terracotta */
+    --accent-soft: #F6E6E1;
+    --slate: #245160;        /* mineral slate-teal */
+    --slate-soft: #E5EFF2;
+    --olive: #3F5D46;        /* ledger green */
+    --olive-soft: #E8EFE9;
+    --amber: #8A5A17;
+    --amber-soft: #F7EFE0;
+    --serif: 'Newsreader', 'Iowan Old Style', 'Palatino Linotype', Georgia, serif;
+    --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    --radius: 6px;
+  }
+
+  * { box-sizing: border-box; }
+
+  html {
+    scroll-behavior: smooth;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1200px 600px at 88% -8%, rgba(169, 63, 42, 0.045), transparent 60%),
+      radial-gradient(900px 500px at 8% 12%, rgba(36, 81, 96, 0.04), transparent 55%),
+      var(--paper);
+  }
+
+  /* Layout Shell */
+  .shell {
+    max-width: 1320px;
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: 230px minmax(0, 1fr);
+    gap: 56px;
+    padding: 40px 40px 120px;
+  }
+
+  /* Sticky Editorial Rail */
+  .rail {
+    position: sticky;
+    top: 32px;
+    align-self: start;
+    max-height: calc(100vh - 64px);
+    overflow-y: auto;
+    padding-right: 16px;
+    border-right: 1px solid var(--rule);
+  }
+
+  .rail-brand {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin-bottom: 6px;
+  }
+
+  .rail-title {
+    font-family: var(--serif);
+    font-size: 20px;
+    font-weight: 500;
+    line-height: 1.2;
+    color: var(--ink);
+    margin: 0 0 16px;
+  }
+
+  .rail-meta {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--ink-muted);
+    padding: 10px 0 16px;
+    border-top: 1px solid var(--rule);
+    border-bottom: 1px solid var(--rule);
+    margin-bottom: 16px;
+    display: grid;
+    gap: 4px;
+  }
+
+  .toc {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: grid;
+    gap: 4px;
+  }
+
+  .toc a {
+    display: grid;
+    grid-template-columns: 24px 1fr;
+    align-items: baseline;
+    text-decoration: none;
+    color: var(--ink-muted);
+    font-size: 13px;
+    line-height: 1.4;
+    padding: 5px 8px;
+    border-radius: 4px;
+    transition: color 0.15s ease, background 0.15s ease;
+  }
+
+  .toc a .num {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--rule-strong);
+  }
+
+  .toc a:hover {
+    color: var(--ink);
+    background: var(--paper-deep);
+  }
+
+  .toc a.active {
+    color: var(--ink);
+    background: var(--surface);
+    box-shadow: inset 2px 0 0 var(--accent), 0 1px 2px rgba(24,22,20,0.05);
+    font-weight: 500;
+  }
+
+  .toc a.active .num {
+    color: var(--accent);
+  }
+
+  /* Main Column */
+  main {
+    min-width: 0;
+    max-width: 920px;
+  }
+
+  /* Masthead */
+  .masthead {
+    padding-bottom: 40px;
+    border-bottom: 2px solid var(--ink);
+    margin-bottom: 52px;
+  }
+
+  .kicker {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+    margin-bottom: 16px;
+  }
+
+  .kicker .dot {
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+
+  h1 {
+    font-family: var(--serif);
+    font-size: clamp(40px, 5.2vw, 60px);
+    font-weight: 500;
+    line-height: 1.04;
+    letter-spacing: -0.025em;
+    margin: 0 0 12px;
+    color: var(--ink);
+  }
+
+  .subtitle {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    letter-spacing: 0.04em;
+    color: var(--slate);
+    margin: 0 0 22px;
+  }
+
+  .standfirst {
+    font-family: var(--serif);
+    font-size: 21px;
+    line-height: 1.48;
+    color: var(--ink-soft);
+    max-width: 70ch;
+    margin: 0 0 28px;
+  }
+
+  .thesis-strip {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1px;
+    background: var(--rule);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+
+  .thesis-cell {
+    background: var(--surface);
+    padding: 16px 18px;
+  }
+
+  .thesis-label {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin-bottom: 6px;
+  }
+
+  .thesis-text {
+    font-size: 13.5px;
+    line-height: 1.45;
+    color: var(--ink);
+    margin: 0;
+  }
+
+  /* Sections & Typography */
+  section {
+    margin-bottom: 68px;
+    scroll-margin-top: 28px;
+  }
+
+  .sec-head {
+    display: flex;
+    align-items: baseline;
+    gap: 14px;
+    border-top: 1px solid var(--rule);
+    padding-top: 24px;
+    margin-bottom: 20px;
+  }
+
+  .sec-num {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--accent);
+    letter-spacing: 0.08em;
+  }
+
+  h2 {
+    font-family: var(--serif);
+    font-size: 30px;
+    font-weight: 500;
+    line-height: 1.18;
+    letter-spacing: -0.015em;
+    margin: 0;
+    color: var(--ink);
+  }
+
+  h3 {
+    font-family: var(--serif);
+    font-size: 21px;
+    font-weight: 500;
+    line-height: 1.25;
+    margin: 30px 0 12px;
+    color: var(--ink);
+  }
+
+  p {
+    margin: 0 0 16px;
+    max-width: 72ch;
+    color: var(--ink-soft);
+  }
+
+  p strong { color: var(--ink); font-weight: 600; }
+
+  code {
+    font-family: var(--mono);
+    font-size: 0.86em;
+    background: var(--paper-deep);
+    padding: 1.5px 5px;
+    border-radius: 3px;
+    color: var(--ink);
+  }
+
+  /* Pull Quote / Epigraph */
+  .epigraph {
+    margin: 26px 0 30px;
+    padding: 20px 26px;
+    background: var(--surface);
+    border-left: 3px solid var(--accent);
+    border-top: 1px solid var(--rule);
+    border-right: 1px solid var(--rule);
+    border-bottom: 1px solid var(--rule);
+    border-radius: 0 var(--radius) var(--radius) 0;
+  }
+
+  .epigraph p {
+    font-family: var(--serif);
+    font-size: 19px;
+    font-style: italic;
+    line-height: 1.48;
+    color: var(--ink);
+    margin: 0 0 8px;
+    max-width: none;
+  }
+
+  .epigraph .attrib {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+  }
+
+  /* Strategic Subtraction Grid */
+  .battle-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    margin: 24px 0;
+  }
+
+  .battle-card {
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+    padding: 18px 20px;
+    display: grid;
+    gap: 10px;
+  }
+
+  .battle-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 12px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--paper-deep);
+  }
+
+  .battle-no {
+    font-family: var(--serif);
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .tag {
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    padding: 2px 7px;
+    border-radius: 3px;
+    white-space: nowrap;
+  }
+
+  .tag-refuse { background: var(--accent-soft); color: var(--accent); }
+  .tag-gain   { background: var(--slate-soft); color: var(--slate); }
+  .tag-ok     { background: var(--olive-soft); color: var(--olive); }
+  .tag-warn   { background: var(--amber-soft); color: var(--amber); }
+
+  .battle-row {
+    font-size: 13.5px;
+    line-height: 1.5;
+    color: var(--ink-soft);
+  }
+
+  .battle-row strong {
+    color: var(--slate);
+    font-weight: 600;
+  }
+
+  /* Tables */
+  .table-wrap {
+    overflow-x: auto;
+    margin: 22px 0 26px;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13.5px;
+  }
+
+  thead th {
+    text-align: left;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+    background: var(--surface-tint);
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  tbody td {
+    padding: 13px 14px;
+    border-bottom: 1px solid var(--paper-deep);
+    vertical-align: top;
+    color: var(--ink-soft);
+    line-height: 1.48;
+  }
+
+  tbody tr:last-child td { border-bottom: none; }
+
+  td.sys-name {
+    font-weight: 600;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+
+  td.kept { color: var(--ink); }
+  td.left-behind { color: var(--ink-muted); }
+
+  /* Diagram Plates */
+  .plate {
+    margin: 26px 0 30px;
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+
+  .plate-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 16px;
+    background: var(--surface-tint);
+    border-bottom: 1px solid var(--rule);
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink-muted);
+  }
+
+  .plate-bar strong {
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .plate-body {
+    padding: 22px 20px;
+    overflow-x: auto;
+  }
+
+  .plate-caption {
+    padding: 11px 16px;
+    border-top: 1px solid var(--paper-deep);
+    background: #FCFBF8;
+    font-size: 12.5px;
+    color: var(--ink-muted);
+    line-height: 1.5;
+  }
+
+  /* Reconstruction Mechanism Strip */
+  .recon-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    margin: 20px 0 26px;
+  }
+
+  .recon-step {
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-top: 2px solid var(--slate);
+    border-radius: var(--radius);
+    padding: 14px 15px;
+  }
+
+  .recon-k {
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--slate);
+    margin-bottom: 6px;
+  }
+
+  .recon-step h4 {
+    font-family: var(--serif);
+    font-size: 16px;
+    font-weight: 500;
+    margin: 0 0 6px;
+    color: var(--ink);
+  }
+
+  .recon-step p {
+    font-size: 12.5px;
+    line-height: 1.48;
+    margin: 0;
+    color: var(--ink-soft);
+  }
+
+  /* Interactive Bitemporal Explorer */
+  .explorer {
+    margin: 26px 0 32px;
+    background: var(--surface);
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--radius);
+    overflow: hidden;
+    box-shadow: 0 6px 24px rgba(24, 22, 20, 0.04);
+  }
+
+  .explorer-head {
+    padding: 14px 18px;
+    background: var(--surface-tint);
+    border-bottom: 1px solid var(--rule);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .explorer-title {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .step-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .step-btn {
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 6px 10px;
+    border-radius: 4px;
+    border: 1px solid var(--rule-strong);
+    background: var(--surface);
+    color: var(--ink-soft);
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+
+  .step-btn:hover { border-color: var(--ink); color: var(--ink); }
+
+  .step-btn.active {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: var(--paper);
+  }
+
+  .explorer-grid {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    gap: 0;
+  }
+
+  .exp-pane {
+    padding: 18px 20px;
+  }
+
+  .exp-pane + .exp-pane {
+    border-left: 1px solid var(--rule);
+    background: #FCFBF9;
+  }
+
+  .exp-label {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ink-muted);
+    margin-bottom: 10px;
+  }
+
+  .log-list {
+    display: grid;
+    gap: 8px;
+  }
+
+  .log-entry {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.45;
+    padding: 10px 12px;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: var(--paper);
+    transition: border-color 0.15s ease, background 0.15s ease;
+  }
+
+  .log-entry.latest {
+    border-color: var(--accent);
+    background: #FDF7F5;
+  }
+
+  .log-entry.dim {
+    opacity: 0.42;
+  }
+
+  .log-meta {
+    display: flex;
+    justify-content: space-between;
+    color: var(--ink-muted);
+    font-size: 10.5px;
+    margin-bottom: 4px;
+  }
+
+  .log-meta .lsn { color: var(--accent); font-weight: 500; }
+
+  .truth-box {
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    padding: 12px 14px;
+    margin-bottom: 14px;
+  }
+
+  .truth-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12.5px;
+    padding: 5px 0;
+    border-bottom: 1px dashed var(--rule);
+  }
+
+  .truth-row:last-child { border-bottom: none; }
+  .truth-key { color: var(--ink-muted); font-family: var(--mono); font-size: 11px; }
+  .truth-val { color: var(--ink); font-weight: 500; text-align: right; }
+
+  .query-note {
+    font-size: 12.5px;
+    line-height: 1.5;
+    margin-top: 10px;
+    padding: 10px 12px;
+    background: var(--slate-soft);
+    border-radius: 4px;
+    color: #1D3E4A;
+  }
+
+  /* 3-Column Feature Cards */
+  .tri-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    margin: 22px 0 26px;
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+    padding: 18px;
+  }
+
+  .card-num {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    color: var(--slate);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    margin-bottom: 8px;
+  }
+
+  .card h4 {
+    font-family: var(--serif);
+    font-size: 18px;
+    font-weight: 500;
+    margin: 0 0 8px;
+    color: var(--ink);
+  }
+
+  .card p {
+    font-size: 13.5px;
+    line-height: 1.52;
+    margin: 0;
+    color: var(--ink-soft);
+  }
+
+  /* Code Blocks */
+  pre {
+    margin: 18px 0 24px;
+    padding: 18px 20px;
+    background: #1C1B19;
+    color: #EDE8DF;
+    border-radius: var(--radius);
+    overflow-x: auto;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.58;
+  }
+
+  pre code {
+    background: none;
+    padding: 0;
+    color: inherit;
+    font-size: inherit;
+  }
+
+  .tok-kw  { color: #E4937A; }
+  .tok-ty  { color: #8AC4D0; }
+  .tok-str { color: #B8D8A0; }
+  .tok-cm  { color: #8B847A; font-style: italic; }
+  .tok-at  { color: #E6C77E; }
+
+  /* Filter Pills for Failure Matrix */
+  .filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 18px 0 14px;
+  }
+
+  .filter-pill {
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 6px 11px;
+    border-radius: 999px;
+    border: 1px solid var(--rule-strong);
+    background: var(--surface);
+    color: var(--ink-soft);
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+
+  .filter-pill:hover { border-color: var(--ink); color: var(--ink); }
+
+  .filter-pill.active {
+    background: var(--slate);
+    border-color: var(--slate);
+    color: #FFFFFF;
+  }
+
+  tr.hidden-row { display: none; }
+
+  .metric {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .metric-zero { color: var(--olive); }
+  .metric-fast { color: var(--slate); }
+  .metric-warn { color: var(--amber); }
+
+  /* Segment Byte Diagram */
+  .seg-band {
+    display: grid;
+    gap: 10px;
+  }
+
+  .seg-block {
+    border: 1px solid var(--rule-strong);
+    border-radius: 4px;
+    overflow: hidden;
+  }
+
+  .seg-block-head {
+    display: flex;
+    justify-content: space-between;
+    padding: 7px 12px;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 500;
+    background: var(--paper-deep);
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .seg-fields {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 10px 12px;
+    background: var(--surface);
+  }
+
+  .field-chip {
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 4px 8px;
+    border-radius: 3px;
+    border: 1px solid var(--rule);
+    background: #FCFBF8;
+    color: var(--ink);
+  }
+
+  .field-chip.hi-bitemp {
+    border-color: #B4CCD3;
+    background: var(--slate-soft);
+    color: var(--slate);
+  }
+
+  .field-chip.hi-graph {
+    border-color: #DDB4AA;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .field-chip.hi-crc {
+    border-color: #B9CCB9;
+    background: var(--olive-soft);
+    color: var(--olive);
+  }
+
+  /* Milestone Timeline */
+  .milestones {
+    display: grid;
+    gap: 12px;
+    margin: 22px 0;
+  }
+
+  .ms-card {
+    display: grid;
+    grid-template-columns: 78px 1fr;
+    gap: 18px;
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+    padding: 18px 20px;
+  }
+
+  .ms-badge {
+    font-family: var(--mono);
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--accent);
+    border-right: 1px solid var(--rule);
+    padding-right: 14px;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 4px;
+  }
+
+  .ms-badge span {
+    font-size: 10px;
+    color: var(--ink-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+  }
+
+  .ms-body h4 {
+    font-family: var(--serif);
+    font-size: 18px;
+    font-weight: 500;
+    margin: 0 0 6px;
+    color: var(--ink);
+  }
+
+  .ms-body p {
+    font-size: 13.5px;
+    margin: 0 0 8px;
+    max-width: none;
+  }
+
+  .ms-proof {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--slate);
+    background: var(--slate-soft);
+    padding: 8px 11px;
+    border-radius: 4px;
+    line-height: 1.48;
+  }
+
+  /* Callout */
+  .callout {
+    margin: 22px 0;
+    padding: 16px 20px;
+    border-radius: var(--radius);
+    border: 1px solid var(--rule);
+    background: var(--surface-tint);
+    font-size: 14px;
+    color: var(--ink-soft);
+  }
+
+  .callout strong { color: var(--ink); }
+
+  /* Footer */
+  footer {
+    margin-top: 72px;
+    padding-top: 24px;
+    border-top: 2px solid var(--ink);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 16px;
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--ink-muted);
+  }
+
+  @media (max-width: 1020px) {
+    .shell {
+      grid-template-columns: 1fr;
+      padding: 24px 20px 80px;
+      gap: 28px;
+    }
+    .rail {
+      position: static;
+      max-height: none;
+      border-right: none;
+      border-bottom: 1px solid var(--rule);
+      padding: 0 0 18px;
+    }
+    .toc {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .thesis-strip, .battle-grid, .tri-grid, .explorer-grid, .recon-grid {
+      grid-template-columns: 1fr;
+    }
+    .exp-pane + .exp-pane {
+      border-left: none;
+      border-top: 1px solid var(--rule);
+    }
+  }
+
+  @media print {
+    .rail, .filter-bar, .step-tabs { display: none !important; }
+    .shell { display: block; padding: 0; }
+    body { background: #FFF; }
+  }
+</style>
+</head>
+<body>
+
+<div class="shell">
+  <!-- Editorial Reading Rail -->
+  <aside class="rail" aria-label="Document Navigation">
+    <div class="rail-brand">Universal Functions &middot; UFS</div>
+    <div class="rail-title">Recollect</div>
+    <div class="rail-meta">
+      <span>PROJECT: RECOLLECT (UFS)</span>
+      <span>STATUS: ARCHITECTURE CONTRACT</span>
+      <span>DESIGN: DURABLE MEMORY</span>
+    </div>
+    <nav>
+      <ul class="toc" id="toc">
+        <li><a href="#thesis"><span class="num">01</span><span>Choosing Our Battles</span></a></li>
+        <li><a href="#memory"><span class="num">02</span><span>Memory, Evidence &amp; Decisions</span></a></li>
+        <li><a href="#bitemporal"><span class="num">03</span><span>Reconstructing Time t</span></a></li>
+        <li><a href="#history"><span class="num">04</span><span>Reuse &amp; Restraint</span></a></li>
+        <li><a href="#architecture"><span class="num">05</span><span>Storage &amp; Interpretation</span></a></li>
+        <li><a href="#uf-codegen"><span class="num">06</span><span>UF Integration</span></a></li>
+        <li><a href="#wire-disk"><span class="num">07</span><span>Interfaces &amp; Durability</span></a></li>
+        <li><a href="#failures"><span class="num">08</span><span>Failure Contracts</span></a></li>
+        <li><a href="#exit-path"><span class="num">09</span><span>Wriggle Room &amp; Exit</span></a></li>
+        <li><a href="#milestones"><span class="num">10</span><span>Acceptance Gates</span></a></li>
+      </ul>
+    </nav>
+  </aside>
+
+  <!-- Monograph Body -->
+  <main><header class="masthead"><div class="kicker"><span>Architecture and design contracts</span><span>Universal Function Storage</span></div>
+<h1>Recollect</h1><div class="subtitle">DURABLE MEMORY · VERSIONED INTERPRETATION · EVIDENCE-BASED DECISIONS</div>
+<p class="standfirst">Preserve what was recorded. Reconstruct what an agent knew. Let applications decide what changed evidence means.</p>
+<p>This architecture defines the intended boundaries and acceptance for Recollect. Storage preserves the record; projectors interpret it; UFD makes decisions.</p></header><section id="thesis"><div class="sec-head"><span class="sec-num">01</span><h2>Choose a small, useful core</h2></div>
+<p>Recollect is designed to preserve observations, corrections and decisions as an append-only record. A durable single-node core is the foundation; replication and placement extend its contract. PostgreSQL is an optional downstream materialization, outside the authoritative append and recovery path.</p>
+<p>The core journey is concrete: record evidence, cite it in a decision, append a retroactive correction, kill and restart the process, then reproduce both what the agent knew and the later interpretation. An identical retry must resolve to the same record.</p>
+<div class="callout"><strong>Scope discipline.</strong> Cross-shard transactions, arbitrary distributed joins, appetite-based placement, automatic repair and cold-tier scheduling do not belong in the first durability boundary. They earn their place through explicit interfaces and acceptance.</div></section>
+<section id="memory"><div class="sec-head"><span class="sec-num">02</span><h2>Preserve evidence; keep judgment separate</h2></div>
+<div class="thesis-strip">
+<div class="thesis-cell"><div class="thesis-label">UFS · Record</div><p class="thesis-text">Preserve durable records, retry identity and committed replay positions.</p></div>
+<div class="thesis-cell"><div class="thesis-label">Projector · Interpret</div><p class="thesis-text">Derive relational and graph views under explicit temporal and version rules.</p></div>
+<div class="thesis-cell"><div class="thesis-label">UFD · Decide</div><p class="thesis-text">Evaluate changed evidence and choose whether to reconsider, supersede or act.</p></div>
+</div>
+<p>A newer evidence revision is an observation, not proof that a decision is invalid. UFD owns relevance and action policy. Historical reconstruction describes a reproducible interpretation of recorded assertions, not certainty about the external world.</p>
+<p>BotBoard remains a Git-backed coordination protocol. UFS can consume exported records without introducing a new required BotBoard backend.</p></section>
+<section id="bitemporal"><div class="sec-head"><span class="sec-num">03</span><h2>Reconstruct an interpretation at two coordinates</h2></div>
+<p><strong>Knowledge position</strong> identifies the committed record available to the reader. <strong>Valid time</strong> identifies the domain interval being considered. A view is identified by <code>(known_at, valid_at, schema_version, projector_version)</code>, with source lineage and stream scope.</p>
+<p>Valid intervals are half-open. Overlaps, partial corrections, tombstones and retractions need explicit deterministic semantics. A correction to one interval must not erase applicable information outside it. Segment enumeration order must not choose the answer.</p>
+<p>Cross-stream views require a cursor vector and a declared consistency policy. A scalar LSN is meaningful only in its own scope. Wall-clock timestamps annotate records; they do not alone establish monotonic ordering.</p>
+      <div class="explorer" id="bitemp-explorer">
+        <div class="explorer-head">
+          <div class="explorer-title">Illustrative Trace &middot; Evidence, Interpretation and Decision</div>
+          <div class="step-tabs" role="tablist" aria-label="Bitemporal Timeline Steps">
+            <button class="step-btn active" data-step="0" role="tab" aria-selected="true">LSN 101 &middot; Observation</button>
+            <button class="step-btn" data-step="1" role="tab" aria-selected="false">LSN 102 &middot; Agent Decision</button>
+            <button class="step-btn" data-step="2" role="tab" aria-selected="false">LSN 103 &middot; Retroactive Fix</button>
+            <button class="step-btn" data-step="3" role="tab" aria-selected="false">LSN 104 &middot; Superseded</button>
+          </div>
+        </div>
+        <div class="explorer-grid">
+          <div class="exp-pane">
+            <div class="exp-label">Immutable Append-Only Log (Never Mutated)</div>
+            <div class="log-list" id="exp-log"></div>
+          </div>
+          <div class="exp-pane">
+            <div class="exp-label">Derived View &amp; Evidence References</div>
+            <div class="truth-box" id="exp-truth"></div>
+            <div id="exp-graph"></div>
+            <div class="query-note" id="exp-note"></div>
+          </div>
+        </div>
+      </div>
+
+
+<p>This trace illustrates the division of responsibility. The projector reports a changed reference; the final HALT is an application decision. References form a graph; acyclicity is an application constraint where needed.</p>
+<p>Checkpoints must describe temporal coverage and interpretation versions. A snapshot of present state alone cannot answer every historical valid-time query. Pruning bounds must conservatively include open-ended intervals and retraction effects.</p></section>
+<section id="history"><div class="sec-head"><span class="sec-num">04</span><h2>Reuse before taking ownership</h2></div>
+<p>Established storage systems offer useful design patterns: append-only segments, explicit commit positions, fencing, immutable replay and versioned views. Borrow a pattern with its failure assumptions, not only its attractive latency story.</p>
+<p>Choose maintained libraries and tools where they fit. Record why a custom implementation is necessary before owning consensus, serialization or operational tooling. A single deployment binary may contain established components; eliminating separate services does not eliminate their correctness obligations.</p>
+<div class="callout"><strong>Evidence is specific.</strong> Algebraic types help express invariants. A deterministic model tests its modeled transitions. Real process, disk and network tests exercise adapters. None substitutes for all the others.</div></section>
+<section id="architecture"><div class="sec-head"><span class="sec-num">05</span><h2>Separate record storage from interpretation</h2></div>
+<div class="table-wrap"><table><thead><tr><th>Boundary</th><th>Owns</th><th>Consumer contract</th></tr></thead><tbody>
+<tr><td>UFS record store</td><td>Framing, durable append, retry state, committed frontier, recovery and retention limits</td><td>Ordered committed records and scoped cursors</td></tr>
+<tr><td>Versioned projector</td><td>Temporal resolution, relational/graph folds, derived indexes and checkpoints</td><td>View plus provenance, coverage and changed-reference observations</td></tr>
+<tr><td>UFD / application</td><td>Relevance, reconsideration and action authorization</td><td>New decision/action records referencing their evidence</td></tr>
+<tr><td>UF adapter</td><td>Typed operations, codecs, protocol exposure and access policy</td><td>The same underlying append/replay semantics on each surface</td></tr>
+<tr><td>Replication adapter</td><td>Quorum ownership, persisted fencing, membership transitions and recovery</td><td>The same storage visibility guarantees under a stated failure model</td></tr>
+</tbody></table></div>
+<p>Physical indexes locate stored records; projection indexes encode an interpretation. Their rebuild rules and formats must remain separate. Keep provider state private behind small OCaml interfaces.</p>
+<p>Gossip can inform liveness and placement. Authoritative ownership and committed extent require their own agreement protocol. Replication must preserve the single-node contract rather than introduce a second definition of commitment.</p></section>
+<section id="uf-codegen"><div class="sec-head"><span class="sec-num">06</span><h2>Expose the core through UF</h2></div>
+<p>UF should expose typed append, replay and view operations over the storage and projection interfaces. Reuse UF access profiles, authentication, tracing and job semantics. An adapter must not introduce another retry or workflow state machine.</p>
+<p>Generation follows a settled handwritten contract. Stable type and field identities may share a source with RPC schemas, but wire compatibility and historical interpretation need separate checks. A wire-compatible change may still alter a projector's meaning.</p>
+<p>The first integration should expose the evidence → decision → correction journey. Broader query generation, secondary indexes and storage annotations follow demonstrated use rather than precede the durable core.</p>
+<p>Omission policies apply before persistence. They record that content was omitted; they do not make the missing content reconstructible. Access controls must apply to records, historical views and referenced evidence.</p></section>
+<section id="wire-disk"><div class="sec-head"><span class="sec-num">07</span><h2>Commitment is the central interface</h2></div>
+<p>A local append is not a commitment. Point lookup, history, replay, reconstruction, checkpoints and repair must share a durable visibility boundary. An unresolved append must not hide the preceding committed key revision.</p>
+<div class="table-wrap"><table><thead><tr><th>Outcome</th><th>Required meaning</th></tr></thead><tbody>
+<tr><td>Committed</td><td>A receipt identifies the durable record and position under the declared acknowledgement policy.</td></tr>
+<tr><td>Rejected</td><td>The definitive refusal establishes that this operation cannot later be published as committed.</td></tr>
+<tr><td>Unresolved</td><td>A timeout or quorum shortfall may leave durable copies. Resolve through retry identity and recovery.</td></tr>
+</tbody></table></div>
+<p>A request identity binds to one payload and resolved outcome. Identical retries resolve consistently; different content under that identity conflicts. Recovery must not reuse an unresolved position for unrelated contents or treat the longest replica as the authoritative committed prefix.</p>
+<p>The disk contract covers canonical framing, bounded records, sync ordering, commit/retry metadata, sealing and tail recovery. Segment sizing and batching are tuning choices justified by measurements.</p>
+<p><code>Append</code>, <code>Read</code>, <code>GetKey</code>, <code>Fence</code>, <code>Seal</code> and <code>FetchSegment</code> describe a compact node boundary. Membership and recovery messages still need explicit contracts. Sealing or repair cannot promote an uncommitted tail.</p></section>
+<section id="failures"><div class="sec-head"><span class="sec-num">08</span><h2>State the failure contract before timing it</h2></div>
+<p>Recovery obligations name surviving data and authority. RPO and RTO budgets require measured evidence under those assumptions; they cannot be inferred from segment size or quorum counts alone.</p>
+<div class="filter-bar"><button class="filter-pill active" data-filter="all">All scenarios</button><button class="filter-pill" data-filter="node">Local storage</button><button class="filter-pill" data-filter="cluster">Replication</button><button class="filter-pill" data-filter="catastrophe">Archives</button></div>
+<div class="table-wrap"><table id="failure-table"><thead><tr><th>Failure</th><th>Required behavior</th><th>Acceptance boundary</th></tr></thead><tbody>
+<tr data-cat="node"><td>Process death during append</td><td>Recover acknowledged records; resolve ambiguous retries; discard or quarantine incomplete tails.</td><td>Real disk adapter, process kill and restart at each persistence boundary.</td></tr>
+<tr data-cat="node"><td>Disk full or projection outage</td><td>Bound admission and report backpressure without acknowledging undurable work.</td><td>Capacity exhaustion and projection catch-up tests.</td></tr>
+<tr data-cat="cluster"><td>Partial write / lost response</td><td>No uncommitted visibility or conflicting contents at one committed position.</td><td>Replay, lookup, history and repair agree after retry and recovery.</td></tr>
+<tr data-cat="cluster"><td>Partition / ownership change</td><td>Establish who may acknowledge and durably fence obsolete ownership.</td><td>Enumerate reachable ensembles and quorum intersections; do not infer authority from total partition size.</td></tr>
+<tr data-cat="cluster"><td>Repair or corruption</td><td>Verify identity and integrity against an authoritative committed seal; report unavailable recovery sources.</td><td>Recovery preserves the committed prefix and does not invent missing records.</td></tr>
+<tr data-cat="catastrophe"><td>Loss of all local storage</td><td>Restore only verified completed archives; expose any coverage gap and use explicit lineage rules.</td><td>RPO follows the durable archive watermark, not the sealing interval.</td></tr>
+</tbody></table></div></section>
+<section id="exit-path"><div class="sec-head"><span class="sec-num">09</span><h2>Keep reconstruction and retention honest</h2></div>
+<p>PostgreSQL, Parquet and application memory are projections of committed records. Each consumer maintains a durable cursor and interpretation version, supports bounded catch-up and publishes its coverage with the result.</p>
+<p>Retention declares which historical questions remain answerable. Coordinate deletion across replicas, indexes, checkpoints and archives. A query requiring removed history must report that limitation. “Model later” still requires stable record identity, schema interpretation and retention choices at ingestion.</p>
+<p>Restoration must preserve cursor identity when restoring the same authoritative history, or explicitly change lineage when continuity cannot be established. Never silently reuse cursors across a history gap.</p></section>
+<section id="milestones"><div class="sec-head"><span class="sec-num">10</span><h2>Build outward from a durable core</h2></div>
+<ol>
+<li><strong>Commit and temporal contracts.</strong> Define retries, unresolved outcomes, scoped cursors, interval semantics and private interfaces. Use counterexamples that can disprove each obligation.</li>
+<li><strong>Single-node durability.</strong> Implement append/sync/recovery and demonstrate the evidence-to-decision journey across process death with reproducible historical views.</li>
+<li><strong>Versioned interpretation and UF exposure.</strong> Build one projector and typed adapter; verify replay, changed evidence and application-owned reconsideration.</li>
+<li><strong>Replication agreement.</strong> Select the metadata/ownership mechanism; model message loss, reordering, partitions, persistent state and membership changes before placement optimization.</li>
+<li><strong>Operational extensions.</strong> Add checkpoints, retention, archival and placement where measured workloads justify them, preserving the same commitment and interpretation contracts.</li>
+</ol>
+<p>Performance evidence names hardware, record sizes, batches, concurrency, acknowledgement policy and fault conditions. Do not turn simulated latency constants into measured guarantees.</p>
+<p>The <a href="system-elements.md">system-element contracts</a> define the boundaries. Board cards carry implementation gaps and acceptance; commits carry decisions and observed verification. The <a href="../readme.md">README</a> is the project entry point.</p></section><footer><span>RECOLLECT · UNIVERSAL FUNCTION STORAGE</span><span>RECORD · INTERPRET · DECIDE</span></footer></main></div>
+<script>
+  // 1. Interactive Bitemporal & Causal Graph Explorer
+  const steps = [
+    {
+      lsnShown: 1,
+      truth: [
+        ["Relational Row @ now", "sensor_temp(id=4, c=42, status=OK)"],
+        ["Decisions Table @ now", "(0 rows)"],
+        ["Reconstruct(valid=09:00, known=101)", "temp#4 = 42°C"],
+        ["Valid Window", "09:00 .. ∞"]
+      ],
+      note: "Observation arrives at 09:01 (LSN 101) asserting sensor temp#4 was 42°C starting at valid_from 09:00. Reconstructing the relational model at LSN 101 produces one row.",
+      svg: `
+        <svg viewBox="0 0 360 118" width="100%">
+          <rect x="14" y="34" width="144" height="50" rx="5" fill="#FFFFFF" stroke="#245160" stroke-width="1.4"/>
+          <text x="26" y="54" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#245160" font-weight="500">sensor.temp#4</text>
+          <text x="26" y="71" font-family="Inter, sans-serif" font-size="11.5" fill="#181614">42°C · rev 1 (LSN 101)</text>
+          <text x="180" y="63" font-family="JetBrains Mono, monospace" font-size="10" fill="#787168">awaiting decisions...</text>
+        </svg>`
+    },
+    {
+      lsnShown: 2,
+      truth: [
+        ["Relational Row @ now", "decisions(id=9, verdict=APPROVE)"],
+        ["Evidence Link", "sensor.temp#4 @ rev 1 (42°C)"],
+        ["Reconstruct(valid=09:05, known=102)", "temp=42°C → APPROVE"],
+        ["Active Graph Edges", "1 (justified_by)"]
+      ],
+      note: "At 09:02 (LSN 102), an agent appends decision#9 = APPROVE with a typed ref justified_by → temp#4@rev1. Both the relational table and the causal edge derive directly from the same log frame.",
+      svg: `
+        <svg viewBox="0 0 360 118" width="100%">
+          <defs><marker id="ga" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#A93F2A"/></marker></defs>
+          <rect x="10" y="34" width="132" height="50" rx="5" fill="#FFFFFF" stroke="#245160" stroke-width="1.4"/>
+          <text x="20" y="54" font-family="JetBrains Mono, monospace" font-size="10" fill="#245160" font-weight="500">temp#4 @ r1</text>
+          <text x="20" y="71" font-family="Inter, sans-serif" font-size="11.5" fill="#181614">42°C (normal)</text>
+
+          <rect x="212" y="34" width="138" height="50" rx="5" fill="#E8EFE9" stroke="#3F5D46" stroke-width="1.4"/>
+          <text x="222" y="54" font-family="JetBrains Mono, monospace" font-size="10" fill="#3F5D46" font-weight="500">decision#9 @ r1</text>
+          <text x="222" y="71" font-family="Inter, sans-serif" font-size="11.5" fill="#181614">APPROVE</text>
+
+          <line x1="212" y1="59" x2="146" y2="59" stroke="#A93F2A" stroke-width="1.3" marker-end="url(#ga)"/>
+          <text x="178" y="51" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="8.5" fill="#A93F2A">justified_by</text>
+        </svg>`
+    },
+    {
+      lsnShown: 3,
+      truth: [
+        ["Reconstruct(valid=09:05, known=103)", "temp#4 = 96°C (OVERHEAT!)"],
+        ["Reconstruct(valid=09:05, known=102)", "temp#4 = 42°C (agent's view)"],
+        ["Changed Evidence", "decision#9 depends on superseded r1"],
+        ["prev_key_lsn Chain", "103 → 101 (O(1) hop)"]
+      ],
+      note: "At 09:10 (LSN 103), a calibrated sensor retroactively corrects 09:00's reading to 96°C (valid_from: 09:00). Reconstructing 09:00 as known today yields 96°C — while reconstructing as known at 09:02 reproduces the recorded evidence available at that position. Whether the agent actually read it requires a separate access/decision record.",
+      svg: `
+        <svg viewBox="0 0 360 124" width="100%">
+          <defs>
+            <marker id="ga2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#A93F2A"/></marker>
+            <marker id="gs2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#787168"/></marker>
+          </defs>
+          <rect x="10" y="10" width="132" height="44" rx="5" fill="#FAF8F4" stroke="#C9BFAF" stroke-dasharray="3,2"/>
+          <text x="20" y="28" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#787168">temp#4 @ r1 (old)</text>
+          <text x="20" y="43" font-family="Inter, sans-serif" font-size="11" fill="#787168">42°C · LSN 101</text>
+
+          <rect x="10" y="70" width="132" height="46" rx="5" fill="#F6E6E1" stroke="#A93F2A" stroke-width="1.5"/>
+          <text x="20" y="89" font-family="JetBrains Mono, monospace" font-size="10" fill="#A93F2A" font-weight="500">temp#4 @ r2 (now)</text>
+          <text x="20" y="105" font-family="Inter, sans-serif" font-size="11" fill="#181614">96°C · valid 09:00</text>
+
+          <line x1="76" y1="70" x2="76" y2="57" stroke="#787168" stroke-width="1.2" marker-end="url(#gs2)"/>
+          <text x="84" y="65" font-family="JetBrains Mono, monospace" font-size="8" fill="#787168">prev_lsn</text>
+
+          <rect x="210" y="10" width="140" height="46" rx="5" fill="#F7EFE0" stroke="#8A5A17" stroke-width="1.3"/>
+          <text x="220" y="28" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#8A5A17" font-weight="500">decision#9 @ r1</text>
+          <text x="220" y="44" font-family="Inter, sans-serif" font-size="11" fill="#181614">APPROVE (review evidence)</text>
+
+          <line x1="210" y1="32" x2="146" y2="32" stroke="#A93F2A" stroke-width="1.2" marker-end="url(#ga2)"/>
+          <text x="178" y="24" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="8.5" fill="#A93F2A">justified_by</text>
+        </svg>`
+    },
+    {
+      lsnShown: 4,
+      truth: [
+        ["Relational Row @ now", "decisions(id=9, verdict=HALT, rev=2)"],
+        ["Causal Provenance", "HALT → temp#4@r2 + supersedes r1"],
+        ["Full History Preserved", "Both APPROVE (09:02) & HALT (09:11)"],
+        ["Graph Projection", "Versioned reference graph from committed records"]
+      ],
+      note: "At 09:11 (LSN 104), the projector reports changed evidence; a UFD policy chooses to reconsider and the agent appends rev 2 = HALT pointing to temp#4@r2 and superseding r1. The new decision becomes visible after commitment. Historical views remain reproducible within the declared retention and projection coverage.",
+      svg: `
+        <svg viewBox="0 0 360 124" width="100%">
+          <defs>
+            <marker id="ga3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#A93F2A"/></marker>
+            <marker id="gs3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1 L10 5 L0 9 z" fill="#787168"/></marker>
+          </defs>
+          <rect x="10" y="10" width="132" height="44" rx="5" fill="#FAF8F4" stroke="#C9BFAF" stroke-dasharray="3,2"/>
+          <text x="20" y="28" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#787168">temp#4 @ r1</text>
+          <text x="20" y="43" font-family="Inter, sans-serif" font-size="11" fill="#787168">42°C · LSN 101</text>
+
+          <rect x="10" y="70" width="132" height="46" rx="5" fill="#F6E6E1" stroke="#A93F2A" stroke-width="1.4"/>
+          <text x="20" y="89" font-family="JetBrains Mono, monospace" font-size="10" fill="#A93F2A" font-weight="500">temp#4 @ r2</text>
+          <text x="20" y="105" font-family="Inter, sans-serif" font-size="11" fill="#181614">96°C · valid 09:00</text>
+
+          <rect x="210" y="10" width="140" height="44" rx="5" fill="#FAF8F4" stroke="#C9BFAF" stroke-dasharray="3,2"/>
+          <text x="220" y="28" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#787168">decision#9 @ r1</text>
+          <text x="220" y="43" font-family="Inter, sans-serif" font-size="11" fill="#787168">APPROVE (superseded)</text>
+
+          <rect x="210" y="70" width="140" height="46" rx="5" fill="#E5EFF2" stroke="#245160" stroke-width="1.6"/>
+          <text x="220" y="89" font-family="JetBrains Mono, monospace" font-size="10" fill="#245160" font-weight="500">decision#9 @ r2</text>
+          <text x="220" y="105" font-family="Inter, sans-serif" font-size="11" fill="#181614">HALT · derived view</text>
+
+          <line x1="76"  y1="70" x2="76"  y2="57" stroke="#787168" stroke-width="1.1" marker-end="url(#gs3)"/>
+          <line x1="280" y1="70" x2="280" y2="57" stroke="#787168" stroke-width="1.1" marker-end="url(#gs3)"/>
+          <line x1="210" y1="32" x2="146" y2="32" stroke="#C9BFAF" stroke-width="1.1" stroke-dasharray="2,2"/>
+          <line x1="210" y1="93" x2="146" y2="93" stroke="#A93F2A" stroke-width="1.4" marker-end="url(#ga3)"/>
+          <text x="178" y="86" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="8.5" fill="#A93F2A">justified_by</text>
+          <text x="288" y="65" font-family="JetBrains Mono, monospace" font-size="8" fill="#787168">prev</text>
+        </svg>`
+    }
+  ];
+
+  const logFrames = [
+    { lsn: "LSN 101", ts: "09:01", body: "PUT sensor.temp#4 (rev 1) = 42°C", extra: "valid: 09:00..∞ | prev_lsn: ∅" },
+    { lsn: "LSN 102", ts: "09:02", body: "PUT decision#9 (rev 1) = APPROVE", extra: "refs: [justified_by → temp#4@r1]" },
+    { lsn: "LSN 103", ts: "09:10", body: "PUT sensor.temp#4 (rev 2) = 96°C", extra: "valid: 09:00..∞ (retroactive) | prev_lsn: 101" },
+    { lsn: "LSN 104", ts: "09:11", body: "PUT decision#9 (rev 2) = HALT", extra: "refs: [justified_by → temp#4@r2] | prev_lsn: 102" }
+  ];
+
+  function renderStep(idx) {
+    const s = steps[idx];
+    document.querySelectorAll('.step-btn').forEach((b, i) => {
+      b.classList.toggle('active', i === idx);
+      b.setAttribute('aria-selected', i === idx ? 'true' : 'false');
+    });
+
+    const logEl = document.getElementById('exp-log');
+    logEl.innerHTML = logFrames.map((f, i) => {
+      const cls = i + 1 === s.lsnShown ? 'log-entry latest' : (i + 1 > s.lsnShown ? 'log-entry dim' : 'log-entry');
+      return `<div class="${cls}">
+        <div class="log-meta"><span class="lsn">${f.lsn}</span><span>known: ${f.ts}</span></div>
+        <div><strong>${f.body}</strong></div>
+        <div style="color:#57534E;font-size:10.5px;margin-top:2px">${f.extra}</div>
+      </div>`;
+    }).join('');
+
+    document.getElementById('exp-truth').innerHTML = s.truth.map(([k, v]) =>
+      `<div class="truth-row"><span class="truth-key">${k}</span><span class="truth-val">${v}</span></div>`
+    ).join('');
+
+    document.getElementById('exp-graph').innerHTML = s.svg;
+    document.getElementById('exp-note').textContent = s.note;
+  }
+
+  document.querySelectorAll('.step-btn').forEach(btn => {
+    btn.addEventListener('click', () => renderStep(Number(btn.dataset.step)));
+  });
+  renderStep(0);
+
+  // 2. Failure Matrix Filter
+  document.querySelectorAll('.filter-pill').forEach(pill => {
+    pill.addEventListener('click', () => {
+      const f = pill.dataset.filter;
+      document.querySelectorAll('.filter-pill').forEach(p => p.classList.toggle('active', p === pill));
+      document.querySelectorAll('#failure-table tbody tr').forEach(row => {
+        const match = f === 'all' || row.dataset.cat === f;
+        row.classList.toggle('hidden-row', !match);
+      });
+    });
+  });
+
+  // 3. Editorial TOC Scroll-Spy
+  const tocLinks = Array.from(document.querySelectorAll('#toc a'));
+  const sections = tocLinks.map(a => document.querySelector(a.getAttribute('href'))).filter(Boolean);
+
+  const observer = new IntersectionObserver(entries => {
+    entries.forEach(entry => {
+      if (entry.isIntersecting) {
+        const id = '#' + entry.target.id;
+        tocLinks.forEach(a => a.classList.toggle('active', a.getAttribute('href') === id));
+      }
+    });
+  }, { rootMargin: '-18% 0px -70% 0px', threshold: 0 });
+
+  sections.forEach(sec => observer.observe(sec));
+</script>
+</body>
+</html>
