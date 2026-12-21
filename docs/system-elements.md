@@ -189,8 +189,55 @@ The I/O, metadata codec and recovery scan have separate narrow interfaces.
 A legacy log without a recorded byte boundary can be imported only after full
 validation. An invalid legacy tail requires explicit recovery from preserved
 bytes; automatic truncation cannot establish which records were acknowledged.
-Stop all legacy writers before migration; older binaries do not participate in\nthis ownership or frontier protocol and must not reopen upgraded stores.\nThe metadata format must identify this compatibility boundary. Additional sync
+Stop all legacy writers before migration; older binaries do not participate in
+this ownership or frontier protocol and must not reopen upgraded stores.
+The metadata format must identify this compatibility boundary. Additional sync
 costs belong in measurements, not in an assumed throughput guarantee.
+
+### Segment rolling and derived exports
+
+Rolling bounds the size of an active segment; it does not weaken batch commitment.
+The durable frontier names every committed segment extent. Recovery validates
+all of them before discarding uncertain tails. Sealed indexes are derived data:
+their bounds must be conservative, and unbounded intervals or retractions must
+not be excluded from a temporal query merely to improve pruning.
+
+An incremental secondary index retains a cursor for one open store and consumes
+only committed replay after that cursor. An unchanged frontier requires no replay.
+It is a projection cache, not a second source of storage truth.
+
+Cold export consumes verified sealed segments and leaves the active segment out.
+The native OCaml exporter produces NDJSON with an exact binary record encoding
+alongside readable fields. JSON strings map bytes to U+0000–U+00FF; `record_hex`
+preserves the authoritative binary record, including non-ASCII payloads.
+An optional DuckDB/nanoarrow adapter produces Arrow
+IPC; neither that executable nor its extension belongs on the append path.
+Install the extension explicitly rather than downloading it during an export.
+Each published export manifest binds source identity and segment digest to the
+output digest. A completed manifest is the export watermark; an output file
+alone is not evidence of a completed backup. Opening the source store obeys its
+exclusive ownership and normal recovery rules, so an offline export must not
+compete with a running writer.
+
+### Fixed-coordinator cluster mode
+
+A fixed coordinator owns a durable journal directory, ensemble, majority quorum
+and explicit epoch. Its manifest binds those choices to the journal lineage.
+The directory is authoritative state and must survive coordinator restart; this
+mode provides no automatic election, journal-loss recovery or membership changes.
+
+Before peer RPCs, persist the pending request. Matching acknowledgements from
+distinct peers precede journal commitment; a quorum of matching sealed prefixes
+precedes a successful response. Persisted intent allows the same request to be
+reconciled after an ambiguous outcome. Until then, unrelated writes are blocked.
+Fencing takes precedence over a numerical quorum. A failed metadata publication
+requires reopening the coordinator rather than continuing with uncertain state.
+
+HTTP reads use the coordinator's committed journal, while append and verification
+use the cluster adapter. The same HTTP handlers serve the local and cluster
+backends. Clients supply stable request IDs for retries. A peer restart can be
+repaired from the authoritative journal; losing that journal requires a separate
+recovery procedure, not starting a fresh coordinator with the same peer list.
 
 ### Kubernetes process deployment (UFS-K8S-1)
 

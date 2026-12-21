@@ -13,6 +13,18 @@ type response = {
   body : string;
 }
 
+type backend = {
+  append : Disk_store.append_input -> Disk_store.append_outcome;
+  append_batch : Disk_store.append_input list -> Disk_store.append_outcome list;
+  verify : unit -> (int * int64 * string, string) result;
+}
+
+let local_backend store = {
+  append = Disk_store.append store;
+  append_batch = Disk_store.append_batch store;
+  verify = (fun () -> Disk_store.verify_disk store);
+}
+
 let max_header_bytes = 65536
 let max_body_bytes = 16 * 1024 * 1024
 
@@ -1241,7 +1253,7 @@ let handle_health store =
          ("segment_path", JString st.segment_path);
        ])
 
-let handle_append store (req : request) =
+let handle_append backend store (req : request) =
   let st = Disk_store.stats store in
   let now = now_ms () in
   let parsed =
@@ -1251,7 +1263,7 @@ let handle_append store (req : request) =
   match parsed with
   | Error msg -> bad_request msg
   | Ok input -> (
-      match Disk_store.append store input with
+      match backend.append input with
       | Disk_store.Committed r ->
           json_response ~status:200 ~reason:"OK"
             (JObject
@@ -1278,7 +1290,7 @@ let handle_append store (req : request) =
                  ("reason", JString reason);
                ]))
 
-let handle_append_batch store (req : request) =
+let handle_append_batch backend store (req : request) =
   let st = Disk_store.stats store in
   let now = now_ms () in
   let parsed =
@@ -1307,7 +1319,7 @@ let handle_append_batch store (req : request) =
   | Error msg -> bad_request msg
   | Ok inputs ->
       let t0 = Unix.gettimeofday () in
-      let outcomes = Disk_store.append_batch store inputs in
+      let outcomes = backend.append_batch inputs in
       let elapsed_ms = (Unix.gettimeofday () -. t0) *. 1000.0 in
       let committed = ref 0 in
       let deduplicated = ref 0 in
@@ -1478,7 +1490,7 @@ let handle_reconstruct store (req : request) =
   match parsed with
   | Error msg -> bad_request msg
   | Ok (known_at, valid_at, retraction_policy) ->
-      let frames = Disk_store.committed_frames store in
+      let frames = Disk_store.frames_at store ~valid_at in
       let snap =
         Reconstruct.reconstruct_at_time
           ~lineage:st.lineage
@@ -1529,9 +1541,9 @@ let handle_replay store (req : request) =
                ("frames", JArray (List.map frame_to_json frames));
              ])
 
-let handle_index store (req : request) =
+let handle_index index store (req : request) =
   let st = Disk_store.stats store in
-  let idx = Secondary_index.rebuild (Disk_store.committed_frames store) in
+  let idx = Secondary_index_live.index index in
   match (query_nonempty req.query "field", query_nonempty req.query "value") with
   | None, None ->
       let stat_rows =
@@ -1593,7 +1605,7 @@ let handle_graph store (req : request) =
           let snap =
             Reconstruct.reconstruct_at_time
               ~lineage:st.lineage ~known_at ~valid_at ~retraction_policy
-              (Disk_store.committed_frames store)
+              (Disk_store.frames_at store ~valid_at)
           in
           let edges = Reconstruct.reachable_subgraph snap ~start_type ~start_key ~max_depth in
           json_response ~status:200 ~reason:"OK"
@@ -1668,8 +1680,8 @@ let handle_checkpoint_save store (req : request) =
             (JObject [ ("error", JString msg) ])
       | Ok ckpt -> json_response ~status:201 ~reason:"Created" (checkpoint_to_json ckpt))
 
-let handle_verify store =
-  match Disk_store.verify_disk store with
+let handle_verify backend =
+  match backend.verify () with
   | Ok (records, last_lsn, blake2b_256) ->
       json_response ~status:200 ~reason:"OK"
         (JObject
@@ -1683,7 +1695,12 @@ let handle_verify store =
       json_response ~status:500 ~reason:"Internal Server Error"
         (JObject [ ("ok", JBool false); ("error", JString msg) ])
 
-let handle_request store (req : request) =
+let handle_request ?backend ?index store (req : request) =
+  let backend = Option.value backend ~default:(local_backend store) in
+  let index = match index with
+    | Some index -> index
+    | None -> Secondary_index_live.create store
+  in
   match (req.meth, req.path) with
   | "GET", "/" ->
       {
@@ -1693,18 +1710,18 @@ let handle_request store (req : request) =
         body = console_html;
       }
   | "GET", "/health" -> handle_health store
-  | "POST", "/v1/append" -> handle_append store req
-  | "POST", "/v1/append-batch" -> handle_append_batch store req
+  | "POST", "/v1/append" -> handle_append backend store req
+  | "POST", "/v1/append-batch" -> handle_append_batch backend store req
   | "GET", "/v1/entity" -> handle_entity store req
   | "GET", "/v1/keys" -> handle_keys store req
-  | "GET", "/v1/index" -> handle_index store req
+  | "GET", "/v1/index" -> handle_index index store req
   | "GET", "/v1/graph" -> handle_graph store req
   | "GET", "/v1/checkpoints" -> handle_checkpoints_list store
   | "POST", "/v1/checkpoint" -> handle_checkpoint_save store req
   | "GET", "/v1/history" -> handle_history store req
   | "GET", "/v1/reconstruct" -> handle_reconstruct store req
   | "GET", "/v1/replay" -> handle_replay store req
-  | "GET", "/v1/verify" -> handle_verify store
+  | "GET", "/v1/verify" -> handle_verify backend
   | _, ("/" | "/health" | "/v1/append" | "/v1/append-batch" | "/v1/entity" | "/v1/keys"
        | "/v1/index" | "/v1/graph" | "/v1/checkpoints" | "/v1/checkpoint"
        | "/v1/history" | "/v1/reconstruct" | "/v1/replay" | "/v1/verify") ->
@@ -1907,7 +1924,7 @@ let close_quietly fd =
   (try Unix.shutdown fd Unix.SHUTDOWN_SEND with Unix.Unix_error _ -> ());
   try Unix.close fd with Unix.Unix_error _ -> ()
 
-let handle_client store client_fd =
+let handle_client dispatch client_fd =
   Fun.protect
     ~finally:(fun () -> close_quietly client_fd)
     (fun () ->
@@ -1923,7 +1940,7 @@ let handle_client store client_fd =
               (json_response ~status ~reason (JObject [ ("error", JString msg) ]))
         | Req req ->
             let resp =
-              try handle_request store req
+              try dispatch req
               with exn ->
                 json_response ~status:500 ~reason:"Internal Server Error"
                   (JObject
@@ -1940,7 +1957,9 @@ let handle_client store client_fd =
                   (JObject [ ("error", JString (Printexc.to_string exn)) ]))
            with Unix.Unix_error _ -> ()))
 
-let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ~port store =
+let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ?backend ~port store =
+  let index = Secondary_index_live.create store in
+  let dispatch = handle_request ?backend ~index store in
   let addr = Unix.inet_addr_of_string host in
   let server_fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
   Fun.protect
@@ -1963,7 +1982,7 @@ let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ~port store =
           | _ :: _, _, _ -> (
               match Unix.accept server_fd with
               | client_fd, _ ->
-                  handle_client store client_fd;
+                  handle_client dispatch client_fd;
                   loop ()
               | exception
                   Unix.Unix_error

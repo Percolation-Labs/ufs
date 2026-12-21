@@ -29,3 +29,29 @@
  (modules test_replication_sim)
  (libraries recollect unix)
  (deps ../bin/recollect_peer.exe))
+
+(test
+ (name test_secondary_index)
+ (modules test_secondary_index)
+ (libraries recollect unix))
+
+(test
+ (name test_quorum_validation)
+ (modules test_quorum_validation)
+ (libraries recollect unix))
+
+(test
+ (name test_segment_rolling)
+ (modules test_segment_rolling)
+ (libraries recollect unix))
+
+(test
+ (name test_recollectd_cluster)
+ (modules test_recollectd_cluster)
+ (libraries recollect unix)
+ (deps ../bin/recollectd.exe))
+
+(test
+ (name test_cold_exporter)
+ (modules test_cold_exporter)
+ (libraries recollect unix))

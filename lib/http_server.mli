@@ -15,16 +15,27 @@ type response = {
   body : string;
 }
 
-val handle_request : Disk_store.t -> request -> response
+type backend = {
+  append : Disk_store.append_input -> Disk_store.append_outcome;
+  append_batch : Disk_store.append_input list -> Disk_store.append_outcome list;
+  verify : unit -> (int * int64 * string, string) result;
+}
+(** All effects must belong to the same authority as the supplied read journal.
+    Omitting the backend uses the local store directly. *)
+
+val handle_request :
+  ?backend:backend -> ?index:Secondary_index_live.t ->
+  Disk_store.t -> request -> response
 (** Pure in-process HTTP request dispatcher for [GET /], [GET /health],
     [POST /v1/append], [POST /v1/append-batch], [GET /v1/entity],
     [GET /v1/history], [GET /v1/reconstruct], [GET /v1/replay], and
-    [GET /v1/verify]. *)
+    [GET /v1/verify]. A supplied index must belong to this store handle. *)
 
 val serve :
   ?host:string ->
   ?stop:bool ref ->
   ?on_ready:(int -> unit) ->
+  ?backend:backend ->
   port:int ->
   Disk_store.t ->
   unit
