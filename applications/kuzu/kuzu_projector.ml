@@ -1,5 +1,6 @@
-(* Pure-OCaml KuzuDB temporal graph exporter (nodes CSVs, multi-pair rel CSVs,
-   ref_observations CSV, snapshot_meta CSV, load.cypher, and manifest.json). *)
+(* Pure-OCaml KuzuDB temporal graph exporter (nodes CSVs with promoted typed
+   p_* payload columns, multi-pair rel CSVs, ref_observations CSV,
+   snapshot_meta CSV, load.cypher, and manifest.json). *)
 
 open Recollect
 open Http_json
@@ -21,22 +22,7 @@ type export_summary = {
 }
 
 let ( let* ) = Result.bind
-
-let sanitize_ident raw =
-  let s = String.lowercase_ascii (String.trim raw) in
-  let buf = Buffer.create (String.length s + 4) in
-  String.iter
-    (fun c ->
-      match c with
-      | 'a' .. 'z' | '0' .. '9' | '_' -> Buffer.add_char buf c
-      | _ -> Buffer.add_char buf '_')
-    s;
-  let out = Buffer.contents buf in
-  if out = "" then "entity"
-  else
-    match out.[0] with
-    | 'a' .. 'z' | '_' -> out
-    | _ -> "t_" ^ out
+let sanitize_ident = Kuzu_schema.sanitize_ident
 
 let csv_field s =
   let needs_quote =
@@ -88,30 +74,33 @@ let group_by key_fn items =
 
 let write_nodes ~out_dir (rows : Reconstruct.rel_row list) =
   let by_type = group_by (fun (r : Reconstruct.rel_row) -> sanitize_ident r.entity_type) rows in
-  let header =
-    csv_row
-      [ "key"; "stream"; "epoch"; "rev"; "lsn"; "valid_from_ms"; "valid_to_ms";
-        "kind"; "schema"; "author"; "payload" ]
+  let base_hdr =
+    [ "key"; "stream"; "epoch"; "rev"; "lsn"; "valid_from_ms"; "valid_to_ms";
+      "kind"; "schema"; "author"; "payload" ]
   in
   let rec loop acc = function
     | [] -> Ok (List.rev acc)
     | (tbl_name, items) :: rest ->
-        let buf = Buffer.create (256 + List.length items * 96) in
-        Buffer.add_string buf header;
+        let extra_cols = Kuzu_schema.infer_columns items in
+        let buf = Buffer.create (256 + List.length items * 112) in
+        Buffer.add_string buf (csv_row (base_hdr @ List.map (fun (c : Kuzu_schema.col_spec) -> c.col_name) extra_cols));
         List.iter
           (fun (r : Reconstruct.rel_row) ->
             let vt = match r.valid_to_ms with None -> "" | Some v -> Int64.to_string v in
+            let pfields = Kuzu_schema.parse_payload_fields r.payload in
+            let extra_vals = List.map (fun c -> Kuzu_schema.extract_value c pfields) extra_cols in
             Buffer.add_string buf
               (csv_row
-                 [
-                   r.key; r.stream; Int64.to_string r.epoch; Int64.to_string r.rev;
-                   Int64.to_string r.lsn; Int64.to_string r.valid_from_ms; vt;
-                   kind_str r.kind; r.schema; r.author; r.payload;
-                 ]))
+                 ([
+                    r.key; r.stream; Int64.to_string r.epoch; Int64.to_string r.rev;
+                    Int64.to_string r.lsn; Int64.to_string r.valid_from_ms; vt;
+                    kind_str r.kind; r.schema; r.author; r.payload;
+                  ]
+                 @ extra_vals)))
           items;
         let fname = Printf.sprintf "nodes_%s.csv" tbl_name in
         let* () = write_file (Filename.concat out_dir fname) (Buffer.contents buf) in
-        loop ((tbl_name, fname) :: acc) rest
+        loop ((tbl_name, fname, extra_cols) :: acc) rest
   in
   loop [] by_type
 
@@ -210,10 +199,16 @@ let build_cypher ~out_dir ~node_files ~rel_files =
   Buffer.add_string b
     "CREATE NODE TABLE IF NOT EXISTS recollect_ref_observations (id STRING, source_type STRING, source_key STRING, source_rev INT64, edge_kind STRING, target_type STRING, target_key STRING, status STRING, detail STRING, PRIMARY KEY (id));\n";
   List.iter
-    (fun (tbl, _) ->
+    (fun (tbl, _, extra_cols) ->
+      let extra_ddl =
+        extra_cols
+        |> List.map (fun (c : Kuzu_schema.col_spec) ->
+               Printf.sprintf ", %s %s" c.col_name (Kuzu_schema.kuzu_type_name c.typ))
+        |> String.concat ""
+      in
       Printf.bprintf b
-        "CREATE NODE TABLE IF NOT EXISTS %s (key STRING, stream STRING, epoch INT64, rev INT64, lsn INT64, valid_from_ms INT64, valid_to_ms INT64, kind STRING, schema STRING, author STRING, payload STRING, PRIMARY KEY (key));\n"
-        tbl)
+        "CREATE NODE TABLE IF NOT EXISTS %s (key STRING, stream STRING, epoch INT64, rev INT64, lsn INT64, valid_from_ms INT64, valid_to_ms INT64, kind STRING, schema STRING, author STRING, payload STRING%s, PRIMARY KEY (key));\n"
+        tbl extra_ddl)
     node_files;
   let rels_by_kind = group_by (fun ((ek, _, _), _) -> ek) rel_files in
   List.iter
@@ -231,18 +226,13 @@ let build_cypher ~out_dir ~node_files ~rel_files =
   Printf.bprintf b "COPY recollect_snapshot_meta FROM '%s' (header=true);\n" (p "snapshot_meta.csv");
   Printf.bprintf b "COPY recollect_ref_observations FROM '%s' (header=true);\n" (p "observations.csv");
   List.iter
-    (fun (tbl, fname) ->
-      Printf.bprintf b "COPY %s FROM '%s' (header=true);\n" tbl (p fname))
+    (fun (tbl, fname, _) -> Printf.bprintf b "COPY %s FROM '%s' (header=true);\n" tbl (p fname))
     node_files;
   List.iter
     (fun ((ek, st, dt), fname) ->
-      let single =
-        match List.assoc_opt ek rels_by_kind with Some [ _ ] -> true | _ -> false
-      in
-      if single then
-        Printf.bprintf b "COPY %s FROM '%s' (header=true);\n" ek (p fname)
-      else
-        Printf.bprintf b "COPY %s FROM '%s' (from='%s', to='%s', header=true);\n" ek (p fname) st dt)
+      let single = match List.assoc_opt ek rels_by_kind with Some [ _ ] -> true | _ -> false in
+      if single then Printf.bprintf b "COPY %s FROM '%s' (header=true);\n" ek (p fname)
+      else Printf.bprintf b "COPY %s FROM '%s' (from='%s', to='%s', header=true);\n" ek (p fname) st dt)
     rel_files;
   Buffer.contents b
 
@@ -250,24 +240,19 @@ let export_snapshot ~out_dir (snap : Reconstruct.snapshot) : (export_summary, st
   let* () = Disk_io.mkdir_p out_dir in
   let* node_files = write_nodes ~out_dir snap.rows in
   let* rel_files, edge_count = write_rels ~out_dir snap in
-  let obs_count = List.length snap.ref_observations in
-  let node_count = List.length snap.rows in
+  let obs_count = List.length snap.ref_observations and node_count = List.length snap.rows in
   let* () = write_observations ~out_dir snap.ref_observations in
   let* () = write_meta ~out_dir snap ~node_count ~edge_count ~obs_count in
   let cypher_path = Filename.concat out_dir "load.cypher" in
   let* () = write_file cypher_path (build_cypher ~out_dir ~node_files ~rel_files) in
-  let node_tables = List.map fst node_files in
-  let rel_tables =
-    List.map (fun ((ek, _, _), _) -> ek) rel_files |> List.sort_uniq String.compare
-  in
+  let node_tables = List.map (fun (t, _, _) -> t) node_files in
+  let rel_tables = List.map (fun ((ek, _, _), _) -> ek) rel_files |> List.sort_uniq String.compare in
   let manifest_path = Filename.concat out_dir "manifest.json" in
   let manifest =
     JObject
       [
-        ("lineage", JString snap.lineage);
-        ("stream", JString snap.stream);
-        ("known_at", JInt snap.known_at);
-        ("valid_at", JInt snap.valid_at);
+        ("lineage", JString snap.lineage); ("stream", JString snap.stream);
+        ("known_at", JInt snap.known_at); ("valid_at", JInt snap.valid_at);
         ("projector_version", JString snap.projector_version);
         ("canonical_hash", JString snap.canonical_hash);
         ("node_tables", JArray (List.map (fun s -> JString s) node_tables));
@@ -281,17 +266,7 @@ let export_snapshot ~out_dir (snap : Reconstruct.snapshot) : (export_summary, st
   let* () = write_file manifest_path (json_to_string manifest ^ "\n") in
   Ok
     {
-      out_dir;
-      lineage = snap.lineage;
-      stream = snap.stream;
-      known_at = snap.known_at;
-      valid_at = snap.valid_at;
-      canonical_hash = snap.canonical_hash;
-      node_tables;
-      rel_tables;
-      node_count;
-      edge_count;
-      observation_count = obs_count;
-      cypher_path;
-      manifest_path;
+      out_dir; lineage = snap.lineage; stream = snap.stream; known_at = snap.known_at;
+      valid_at = snap.valid_at; canonical_hash = snap.canonical_hash; node_tables; rel_tables;
+      node_count; edge_count; observation_count = obs_count; cypher_path; manifest_path;
     }
