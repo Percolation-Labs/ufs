@@ -7,12 +7,12 @@ open Http_response
 
 let ( let* ) = Result.bind
 
-let handle_append backend store (req : request) =
-  let st = Disk_store.stats store in
+let handle_append backend _store (req : request) =
+  let st = backend.with_store Disk_store.stats in
   let now = now_ms () in
   let parsed =
     let* j = Json_parser.parse req.body in
-    parse_append_input ~default_stream:st.stream ~now j
+    parse_append_input ~require_request_id:backend.require_request_id ~default_stream:st.stream ~now j
   in
   match parsed with
   | Error msg -> bad_request msg
@@ -45,8 +45,8 @@ let handle_append backend store (req : request) =
                  ("reason", JString reason);
                ]))
 
-let handle_append_batch backend store (req : request) =
-  let st = Disk_store.stats store in
+let handle_append_batch backend _store (req : request) =
+  let st = backend.with_store Disk_store.stats in
   let now = now_ms () in
   let parsed =
     let* j = Json_parser.parse req.body in
@@ -63,7 +63,7 @@ let handle_append_batch backend store (req : request) =
     let rec parse_all idx acc = function
       | [] -> Ok (List.rev acc)
       | item :: rest -> (
-          match parse_append_input ~default_stream:st.stream ~now item with
+          match parse_append_input ~require_request_id:backend.require_request_id ~default_stream:st.stream ~now item with
           | Ok ev -> parse_all (idx + 1) (ev :: acc) rest
           | Error msg ->
               Error (Printf.sprintf "event[%d]: %s" idx msg))
@@ -88,7 +88,7 @@ let handle_append_batch backend store (req : request) =
           | Disk_store.Rejected _ -> incr rejected
           | Disk_store.Unresolved _ -> incr unresolved)
         outcomes;
-      let st_after = Disk_store.stats store in
+      let st_after = backend.with_store Disk_store.stats in
       json_response ~status:200 ~reason:"OK"
         (JObject
            [
@@ -114,5 +114,10 @@ let handle_verify backend =
              ("blake2b_256", JString blake2b_256);
            ])
   | Error msg ->
-      json_response ~status:500 ~reason:"Internal Server Error"
+      let status, reason =
+        if String.length msg >= 4 && String.sub msg 0 4 = "raft" then
+          (503, "Service Unavailable")
+        else (500, "Internal Server Error")
+      in
+      json_response ~status ~reason
         (JObject [ ("ok", JBool false); ("error", JString msg) ])

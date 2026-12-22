@@ -19,6 +19,9 @@ type backend = Http_types.backend = {
   append : Disk_store.append_input -> Disk_store.append_outcome;
   append_batch : Disk_store.append_input list -> Disk_store.append_outcome list;
   verify : unit -> (int * int64 * string, string) result;
+  read_barrier : unit -> (unit, string) result;
+  require_request_id : bool;
+  with_store : 'a. (Disk_store.t -> 'a) -> 'a;
 }
 
 open Http_response
@@ -26,11 +29,27 @@ open Http_read
 open Http_views
 open Http_write
 
+let is_stale_opt_in (req : request) =
+  match List.assoc_opt "stale" req.query with
+  | Some ("true" | "1") -> true
+  | _ -> false
+
+let guarded_read (backend : backend) req f =
+  if is_stale_opt_in req then backend.with_store f
+  else
+    match backend.read_barrier () with
+    | Ok () -> backend.with_store f
+    | Error reason ->
+        json_response ~status:503 ~reason:"Service Unavailable"
+          (Http_json.JObject
+             [ ("outcome", Http_json.JString "unresolved"); ("error", Http_json.JString reason) ])
+
 let handle_request ?backend ?index store (req : request) =
   let backend = Option.value backend ~default:(Http_types.local_backend store) in
-  let index = match index with
-    | Some index -> index
-    | None -> Secondary_index_live.create store
+  let with_index s =
+    match index with
+    | Some idx when s == store -> idx
+    | _ -> Secondary_index_live.create s
   in
   match (req.meth, req.path) with
   | "GET", "/" ->
@@ -40,18 +59,18 @@ let handle_request ?backend ?index store (req : request) =
         content_type = "text/html; charset=utf-8";
         body = Http_console.html;
       }
-  | "GET", "/health" -> handle_health store
+  | "GET", "/health" -> backend.with_store handle_health
   | "POST", "/v1/append" -> handle_append backend store req
   | "POST", "/v1/append-batch" -> handle_append_batch backend store req
-  | "GET", "/v1/entity" -> handle_entity store req
-  | "GET", "/v1/keys" -> handle_keys store req
-  | "GET", "/v1/index" -> handle_index index store req
-  | "GET", "/v1/graph" -> handle_graph store req
-  | "GET", "/v1/checkpoints" -> handle_checkpoints_list store
-  | "POST", "/v1/checkpoint" -> handle_checkpoint_save store req
-  | "GET", "/v1/history" -> handle_history store req
-  | "GET", "/v1/reconstruct" -> handle_reconstruct store req
-  | "GET", "/v1/replay" -> handle_replay store req
+  | "GET", "/v1/entity" -> guarded_read backend req (fun s -> handle_entity s req)
+  | "GET", "/v1/keys" -> guarded_read backend req (fun s -> handle_keys s req)
+  | "GET", "/v1/index" -> guarded_read backend req (fun s -> handle_index (with_index s) s req)
+  | "GET", "/v1/graph" -> guarded_read backend req (fun s -> handle_graph s req)
+  | "GET", "/v1/checkpoints" -> guarded_read backend req handle_checkpoints_list
+  | "POST", "/v1/checkpoint" -> guarded_read backend req (fun s -> handle_checkpoint_save s req)
+  | "GET", "/v1/history" -> guarded_read backend req (fun s -> handle_history s req)
+  | "GET", "/v1/reconstruct" -> guarded_read backend req (fun s -> handle_reconstruct s req)
+  | "GET", "/v1/replay" -> guarded_read backend req (fun s -> handle_replay s req)
   | "GET", "/v1/verify" -> handle_verify backend
   | _, ("/" | "/health" | "/v1/append" | "/v1/append-batch" | "/v1/entity" | "/v1/keys"
        | "/v1/index" | "/v1/graph" | "/v1/checkpoints" | "/v1/checkpoint"
@@ -84,7 +103,9 @@ let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ?backend ~port sto
           | _ :: _, _, _ -> (
               match Unix.accept server_fd with
               | client_fd, _ ->
-                  Http_io.handle_client dispatch client_fd;
+                  if backend <> None then
+                    ignore (Thread.create (fun () -> Http_io.handle_client dispatch client_fd) ())
+                  else Http_io.handle_client dispatch client_fd;
                   loop ()
               | exception
                   Unix.Unix_error

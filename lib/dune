@@ -6,7 +6,7 @@
   (names raft_rs_stubs))
  (foreign_archives raft_rs_ffi)
  (c_library_flags (:standard -lpthread -ldl))
- (libraries unix))
+ (libraries unix threads))
 
 (rule
  (targets libraft_rs_ffi.a dllraft_rs_ffi.so)

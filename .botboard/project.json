@@ -122,6 +122,12 @@
       "lib/raft_command.ml",
       "lib/raft_snapshot.mli",
       "lib/raft_snapshot.ml",
+      "lib/raft_transport_wire.ml",
+      "lib/raft_transport.mli",
+      "lib/raft_transport.ml",
+      "lib/raft_node_apply.ml",
+      "lib/raft_node.mli",
+      "lib/raft_node.ml",
       "raft-rs-ffi/Cargo.toml",
       "raft-rs-ffi/Cargo.lock",
       "raft-rs-ffi/src/lib.rs",
@@ -161,6 +167,7 @@
       "test/raft_sim.ml",
       "test/test_raft_core.ml",
       "test/test_raft_storage.ml",
+      "test/test_raft_cluster.ml",
       "test/test_source_limits.ml",
       "test/source_limits.txt"
     ]

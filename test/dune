@@ -72,6 +72,12 @@
  (libraries recollect unix))
 
 (test
+ (name test_raft_cluster)
+ (modules test_raft_cluster)
+ (libraries recollect unix)
+ (deps ../bin/recollectd.exe))
+
+(test
  (name test_source_limits)
  (modules test_source_limits)
  (deps
