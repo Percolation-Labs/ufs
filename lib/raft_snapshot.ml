@@ -191,7 +191,19 @@ let copy_prefix ~src ~dst ~bytes =
       if not (read_exact_fd sfd buf 0 bytes) then Error "short local segment copy"
       else (write_all dfd buf 0 bytes; fsync_fd dfd; Ok ()))
 
+let clear_stage stage =
+  if Sys.file_exists stage && Sys.is_directory stage then
+    Array.iter
+      (fun name -> try Unix.unlink (Filename.concat stage name) with Unix.Unix_error _ -> ())
+      (Sys.readdir stage)
+
 let swap_staged ~dir ~stage ~meta ~store ?max_bytes ?max_segment_bytes (m : manifest) =
+  let marker = Filename.concat stage ".commit-pending" in
+  let mfd = Unix.openfile marker [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC ] 0o644 in
+  Fun.protect ~finally:(fun () -> try Unix.close mfd with Unix.Unix_error _ -> ()) (fun () ->
+      write_all mfd (Bytes.of_string m.manifest_digest) 0 (String.length m.manifest_digest);
+      fsync_fd mfd);
+  fsync_dir stage;
   Disk_store.close store;
   List.iter
     (fun spec ->
@@ -207,6 +219,8 @@ let swap_staged ~dir ~stage ~meta ~store ?max_bytes ?max_segment_bytes (m : mani
   | Error e -> Error e
   | Ok () ->
       fsync_dir dir;
+      (try Unix.unlink marker with Unix.Unix_error _ -> ());
+      (try Unix.rmdir stage with Unix.Unix_error _ -> ());
       Disk_store.open_store ~dir ?max_bytes ~stream:m.stream ~lineage:m.lineage ?max_segment_bytes ()
 
 let install_from_chunks ~dir ?max_bytes ?max_segment_bytes ~store ~manifest ~chunk_size ~fetch_chunk () =
@@ -216,6 +230,7 @@ let install_from_chunks ~dir ?max_bytes ?max_segment_bytes ~store ~manifest ~chu
     match mkdir_p stage with
     | Error e -> Error e
     | Ok () ->
+        clear_stage stage;
         let fetched = ref 0 in
         let rec prepare = function
           | [] -> Ok ()

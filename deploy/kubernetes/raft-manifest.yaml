@@ -106,6 +106,12 @@ spec:
             - "7520"
             - "--raft-lineage"
             - "recollect-k8s-v1"
+            - "--raft-tick-ms"
+            - "100"
+            - "--raft-election-ticks"
+            - "15"
+            - "--raft-heartbeat-ticks"
+            - "3"
             - "--raft-peers"
             - "1@recollect-raft-0.recollect-raft-peers.recollect.svc.cluster.local:7520,2@recollect-raft-1.recollect-raft-peers.recollect.svc.cluster.local:7520,3@recollect-raft-2.recollect-raft-peers.recollect.svc.cluster.local:7520,4@recollect-raft-3.recollect-raft-peers.recollect.svc.cluster.local:7520,5@recollect-raft-4.recollect-raft-peers.recollect.svc.cluster.local:7520"
           ports:
@@ -130,7 +136,8 @@ spec:
             periodSeconds: 2
             failureThreshold: 60
           readinessProbe:
-            httpGet: {path: /health, port: http}
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 5
             timeoutSeconds: 5
           livenessProbe:
             httpGet: {path: /health, port: http}

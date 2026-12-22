@@ -12,3 +12,8 @@
  (name raft_adversary)
  (modules raft_adversary)
  (libraries recollect unix threads))
+
+(executable
+ (name recollect_raft)
+ (modules raft_ctl_http raft_ctl_local raft_ctl_kind recollect_raft)
+ (libraries recollect unix threads))

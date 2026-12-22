@@ -93,11 +93,15 @@ let check_raft_manifest path =
       "--raft-port";
       "7520";
       "--raft-lineage";
+      "--raft-tick-ms";
+      "--raft-election-ticks";
+      "--raft-heartbeat-ticks";
       "--raft-peers";
       "startupProbe";
       "readinessProbe";
       "livenessProbe";
       "/health";
+      "/ready";
       "volumeClaimTemplates";
     ]
   in

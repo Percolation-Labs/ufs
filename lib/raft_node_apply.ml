@@ -1,6 +1,7 @@
 (* Raft_node ready-processing, deterministic apply, snapshot install & compaction. *)
 
 open Raft_core
+open Raft_node_files
 
 type write_waiter = {
   mu : Mutex.t;
@@ -28,6 +29,9 @@ type t = {
   max_segment_bytes : int option;
   compact_after : int;
   fault_api_enabled : bool;
+  tick_s : float;
+  write_timeout_s : float;
+  read_timeout_s : float;
   store_mu : Mutex.t;
   mutable store : Disk_store.t;
   wal : Raft_wal.t;
@@ -36,13 +40,22 @@ type t = {
   mutable transport : Raft_transport.t option;
   mutable faults : Raft_transport.fault_config;
   inbox : message Queue.t;
-  write_waiters : (string, write_waiter) Hashtbl.t;
+  write_waiters : (string, write_waiter list) Hashtbl.t;
   read_waiters : (string, read_waiter) Hashtbl.t;
   conf_waiters : (int, conf_waiter) Hashtbl.t;
   mutable applied : index;
   mutable applied_term : term;
+  mutable last_leader : node_id option;
+  mutable leader_changes : int;
+  mutable proposals_ok : int;
+  mutable proposals_failed : int;
+  mutable reads_ok : int;
+  mutable reads_failed : int;
+  mutable snapshots_exported : int;
+  mutable snapshots_installed : int;
   mutable last_manifest : Raft_snapshot.manifest option;
   manifests : (string, Raft_snapshot.manifest) Hashtbl.t;
+  manifest_order : string Queue.t;
   mutable read_seq : int;
   mutable conf_seq : int;
   mutable stop_flag : bool;
@@ -52,33 +65,33 @@ let with_store t f =
   Mutex.lock t.store_mu;
   Fun.protect ~finally:(fun () -> Mutex.unlock t.store_mu) (fun () -> f t.store)
 
-let encode_peer_context ~host ~raft_port =
-  match (host, raft_port) with
-  | Some h, Some p when String.trim h <> "" && p > 0 && p <= 65535 ->
-      Printf.sprintf "%s:%d" (String.trim h) p
-  | _ -> ""
+let encode_peer_context = Raft_node_files.encode_peer_context
+let parse_peer_context = Raft_node_files.parse_peer_context
 
-let parse_peer_context ctx =
-  if ctx = "" then None
-  else
-    match String.rindex_opt ctx ':' with
-    | None -> None
-    | Some idx ->
-        let host = String.sub ctx 0 idx in
-        let port_s = String.sub ctx (idx + 1) (String.length ctx - idx - 1) in
-        (match int_of_string_opt port_s with
-        | Some port when host <> "" && port > 0 && port <= 65535 -> Some (host, port)
-        | _ -> None)
+let add_write_waiter t key w =
+  let existing = Option.value (Hashtbl.find_opt t.write_waiters key) ~default:[] in
+  Hashtbl.replace t.write_waiters key (w :: existing)
+
+let remove_write_waiter t key w =
+  match Hashtbl.find_opt t.write_waiters key with
+  | None -> ()
+  | Some ws ->
+      let rest = List.filter (fun x -> x != w) ws in
+      if rest = [] then Hashtbl.remove t.write_waiters key
+      else Hashtbl.replace t.write_waiters key rest
 
 let wake_write t key outcomes =
   match Hashtbl.find_opt t.write_waiters key with
   | None -> ()
-  | Some w ->
+  | Some ws ->
       Hashtbl.remove t.write_waiters key;
-      Mutex.lock w.mu;
-      w.result <- Some outcomes;
-      Condition.broadcast w.cond;
-      Mutex.unlock w.mu
+      List.iter
+        (fun w ->
+          Mutex.lock w.mu;
+          w.result <- Some outcomes;
+          Condition.broadcast w.cond;
+          Mutex.unlock w.mu)
+        ws
 
 let wake_conf_waiters t res =
   Hashtbl.iter
@@ -91,12 +104,15 @@ let wake_conf_waiters t res =
 
 let fail_all_waiters t reason =
   Hashtbl.iter
-    (fun req_id w ->
-      Mutex.lock w.mu;
-      if w.result = None then (
-        w.result <- Some [ Disk_store.Unresolved { request_id = req_id; reason } ];
-        Condition.broadcast w.cond);
-      Mutex.unlock w.mu)
+    (fun req_id ws ->
+      List.iter
+        (fun w ->
+          Mutex.lock w.mu;
+          if w.result = None then (
+            w.result <- Some [ Disk_store.Unresolved { request_id = req_id; reason } ];
+            Condition.broadcast w.cond);
+          Mutex.unlock w.mu)
+        ws)
     t.write_waiters;
   Hashtbl.clear t.write_waiters;
   Hashtbl.iter
@@ -120,34 +136,6 @@ let check_read_waiters t =
     t.read_waiters;
   List.iter (Hashtbl.remove t.read_waiters) !done_keys
 
-let save_manifest_file dir (m : Raft_snapshot.manifest) =
-  let path = Filename.concat (Filename.concat dir "raft") "snapshot_manifest.rcl" in
-  let tmp = path ^ ".tmp" in
-  let raw = Raft_snapshot.encode_manifest m in
-  try
-    let fd = Unix.openfile tmp [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC ] 0o644 in
-    Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
-        Disk_io.write_all fd (Bytes.unsafe_of_string raw) 0 (String.length raw);
-        Disk_io.fsync_fd fd);
-    Unix.rename tmp path;
-    Disk_io.fsync_dir (Filename.concat dir "raft")
-  with Unix.Unix_error _ -> (try Unix.unlink tmp with Unix.Unix_error _ -> ())
-
-let load_manifest_file dir =
-  let path = Filename.concat (Filename.concat dir "raft") "snapshot_manifest.rcl" in
-  if not (Sys.file_exists path) then None
-  else
-    try
-      let fd = Unix.openfile path [ Unix.O_RDONLY ] 0 in
-      let raw =
-        Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
-            let sz = (Unix.fstat fd).Unix.st_size in
-            let b = Bytes.create sz in
-            if Disk_io.read_exact_fd fd b 0 sz then Bytes.unsafe_to_string b else "")
-      in
-      match Raft_snapshot.decode_manifest raw with Ok m -> Some m | Error _ -> None
-    with Unix.Unix_error _ -> None
-
 let export_and_compact t =
   let cs = Raft_wal.conf_state t.wal in
   match
@@ -159,7 +147,8 @@ let export_and_compact t =
   | Ok (manifest, meta) ->
       save_manifest_file t.dir manifest;
       t.last_manifest <- Some manifest;
-      Hashtbl.replace t.manifests manifest.manifest_digest manifest;
+      remember_manifest ~manifests:t.manifests ~order:t.manifest_order manifest;
+      t.snapshots_exported <- t.snapshots_exported + 1;
       Result.map (fun () -> meta) (Raft_wal.compact t.wal ~snapshot:meta)
 
 let maybe_compact t =
@@ -189,10 +178,11 @@ let install_snapshot t (meta : snapshot_meta) leader_opt =
               | Ok (reopened, _) ->
                   save_manifest_file t.dir manifest;
                   t.last_manifest <- Some manifest;
-                  Hashtbl.replace t.manifests manifest.manifest_digest manifest;
+                  remember_manifest ~manifests:t.manifests ~order:t.manifest_order manifest;
                   t.store <- reopened;
                   t.applied <- meta.index;
                   t.applied_term <- meta.term;
+                  t.snapshots_installed <- t.snapshots_installed + 1;
                   true))
   | _ -> false
 
@@ -206,7 +196,8 @@ let apply_transport_conf_change t (cc : conf_change) =
           | Add_learner id | Add_voter id ->
               Option.iter (fun (host, port) -> Raft_transport.add_peer tr { id; host; port }) ep
           | Remove_node id -> Raft_transport.remove_peer tr id)
-        cc.changes
+        cc.changes;
+      save_peers_file t.dir (Raft_transport.list_peers tr)
 
 let apply_entry t (e : entry) =
   if e.index > t.applied then
@@ -257,6 +248,11 @@ let process_ready t =
   let rec loop () =
     if Raft_rs.has_ready t.engine then (
       let rd = Raft_rs.ready t.engine in
+      (match rd.soft_state with
+      | Some ss when ss.leader <> t.last_leader ->
+          t.last_leader <- ss.leader;
+          if ss.leader <> None then t.leader_changes <- t.leader_changes + 1
+      | _ -> ());
       send_all t rd.messages;
       let snap_ok =
         match rd.snapshot with

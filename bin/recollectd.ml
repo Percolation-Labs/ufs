@@ -69,7 +69,9 @@ let serve ~host ~port ~dir store backend close =
       Http_server.serve ~host ~stop ~on_ready ?backend ~port store)
 
 let start ~dir ~host ~port ~stream ~max_bytes ~max_segment_bytes ~peers ~qa ~epoch
-    ~raft_id ~raft_port ~raft_peers ~raft_lineage ~raft_compact_after ~raft_fault_api =
+    ~raft_id ~raft_port ~raft_peers ~raft_lineage ~raft_compact_after ~raft_fault_api
+    ~raft_tick_ms ~raft_election_ticks ~raft_heartbeat_ticks
+    ~raft_write_timeout_ms ~raft_read_timeout_ms =
   match (raft_id, peers) with
   | Some node_id, [] -> (
       if raft_peers = [] then fail "--raft-id requires --raft-peers";
@@ -81,7 +83,10 @@ let start ~dir ~host ~port ~stream ~max_bytes ~max_segment_bytes ~peers ~qa ~epo
       match
         Raft_node.start ~node_id ~lineage ~stream ~dir ~host ~raft_port ~peers:raft_peers
           ?max_bytes ?max_segment_bytes ?compact_after:raft_compact_after
-          ~fault_api_enabled:raft_fault_api ()
+          ~fault_api_enabled:raft_fault_api
+          ?tick_ms:raft_tick_ms ?election_ticks:raft_election_ticks
+          ?heartbeat_ticks:raft_heartbeat_ticks
+          ?write_timeout_ms:raft_write_timeout_ms ?read_timeout_ms:raft_read_timeout_ms ()
       with
       | Error e -> fail e
       | Ok node ->
@@ -121,6 +126,8 @@ let () =
   let peers = ref [] and qa = ref None and epoch = ref 1L in
   let raft_id = ref None and raft_port = ref 7520 and raft_peers = ref [] in
   let raft_lineage = ref None and raft_compact_after = ref None and raft_fault_api = ref false in
+  let raft_tick_ms = ref None and raft_election_ticks = ref None and raft_heartbeat_ticks = ref None in
+  let raft_write_timeout_ms = ref None and raft_read_timeout_ms = ref None in
   let specs =
     [
       ("--host", Arg.Set_string host, "ADDRESS Listen address (default: 127.0.0.1)");
@@ -134,6 +141,11 @@ let () =
       ("--raft-lineage", Arg.String (fun s -> raft_lineage := Some s), "LINEAGE Cluster-wide shared UFS lineage");
       ("--raft-peers", Arg.String (fun s -> raft_peers := List.map raft_peer (String.split_on_char ',' s)), "ENSEMBLE Raft peers id@host:port,...");
       ("--raft-compact-after", Arg.Int (fun n -> raft_compact_after := Some n), "N Compact Raft WAL after N applied entries");
+      ("--raft-tick-ms", Arg.Int (fun n -> raft_tick_ms := Some n), "MS Raft logical tick interval in ms (default: 50)");
+      ("--raft-election-ticks", Arg.Int (fun n -> raft_election_ticks := Some n), "N Election timeout in Raft ticks (default: 10)");
+      ("--raft-heartbeat-ticks", Arg.Int (fun n -> raft_heartbeat_ticks := Some n), "N Leader heartbeat interval in Raft ticks (default: 2)");
+      ("--raft-write-timeout-ms", Arg.Int (fun n -> raft_write_timeout_ms := Some n), "MS Proposal/conf-change commit timeout in ms (default: 3000)");
+      ("--raft-read-timeout-ms", Arg.Int (fun n -> raft_read_timeout_ms := Some n), "MS Linearizable ReadIndex timeout in ms (default: 2000)");
       ("--raft-fault-api", Arg.Set raft_fault_api, "Enable live Raft fault injection HTTP endpoint");
       ("--peers", Arg.String (fun s -> peers := List.map peer (String.split_on_char ',' s)), "ENSEMBLE Legacy fixed-coordinator peers");
       ("--quorum", Arg.Int (fun n -> qa := Some n), "N Legacy quorum");
@@ -150,4 +162,6 @@ let () =
     ~max_segment_bytes:!max_segment_bytes ~peers:!peers ~qa:!qa ~epoch:!epoch
     ~raft_id:!raft_id ~raft_port:!raft_port ~raft_peers:!raft_peers
     ~raft_lineage:!raft_lineage ~raft_compact_after:!raft_compact_after
-    ~raft_fault_api:!raft_fault_api
+    ~raft_fault_api:!raft_fault_api ~raft_tick_ms:!raft_tick_ms
+    ~raft_election_ticks:!raft_election_ticks ~raft_heartbeat_ticks:!raft_heartbeat_ticks
+    ~raft_write_timeout_ms:!raft_write_timeout_ms ~raft_read_timeout_ms:!raft_read_timeout_ms

@@ -45,13 +45,8 @@ let guarded_read (backend : backend) req f =
           (Http_json.JObject
              [ ("outcome", Http_json.JString "unresolved"); ("error", Http_json.JString reason) ])
 
-let handle_request ?backend ?index store (req : request) =
+let handle_request_with ?backend ~index_for store (req : request) =
   let backend = Option.value backend ~default:(Http_types.local_backend store) in
-  let with_index s =
-    match index with
-    | Some idx when s == store -> idx
-    | _ -> Secondary_index_live.create s
-  in
   if String.starts_with ~prefix:"/v1/raft/" req.path then
     match backend.raft_admin req with
     | Some resp -> resp
@@ -66,11 +61,19 @@ let handle_request ?backend ?index store (req : request) =
         body = Http_console.html;
       }
   | "GET", "/health" -> backend.with_store handle_health
+  | "GET", "/ready" -> (
+      match backend.raft_admin req with
+      | Some resp -> resp
+      | None -> backend.with_store Http_raft_metrics.single_node_ready)
+  | "GET", "/metrics" -> (
+      match backend.raft_admin req with
+      | Some resp -> resp
+      | None -> backend.with_store Http_raft_metrics.single_node_metrics)
   | "POST", "/v1/append" -> handle_append backend store req
   | "POST", "/v1/append-batch" -> handle_append_batch backend store req
   | "GET", "/v1/entity" -> guarded_read backend req (fun s -> handle_entity s req)
   | "GET", "/v1/keys" -> guarded_read backend req (fun s -> handle_keys s req)
-  | "GET", "/v1/index" -> guarded_read backend req (fun s -> handle_index (with_index s) s req)
+  | "GET", "/v1/index" -> guarded_read backend req (fun s -> handle_index (index_for s) s req)
   | "GET", "/v1/graph" -> guarded_read backend req (fun s -> handle_graph s req)
   | "GET", "/v1/checkpoints" -> guarded_read backend req handle_checkpoints_list
   | "POST", "/v1/checkpoint" -> guarded_read backend req (fun s -> handle_checkpoint_save s req)
@@ -78,15 +81,36 @@ let handle_request ?backend ?index store (req : request) =
   | "GET", "/v1/reconstruct" -> guarded_read backend req (fun s -> handle_reconstruct s req)
   | "GET", "/v1/replay" -> guarded_read backend req (fun s -> handle_replay s req)
   | "GET", "/v1/verify" -> handle_verify backend
-  | _, ("/" | "/health" | "/v1/append" | "/v1/append-batch" | "/v1/entity" | "/v1/keys"
-       | "/v1/index" | "/v1/graph" | "/v1/checkpoints" | "/v1/checkpoint"
+  | _, ("/" | "/health" | "/ready" | "/metrics" | "/v1/append" | "/v1/append-batch" | "/v1/entity"
+       | "/v1/keys" | "/v1/index" | "/v1/graph" | "/v1/checkpoints" | "/v1/checkpoint"
        | "/v1/history" | "/v1/reconstruct" | "/v1/replay" | "/v1/verify") ->
       method_not_allowed ()
   | _ -> not_found ()
 
+let handle_request ?backend ?index store (req : request) =
+  let index_for s =
+    match index with
+    | Some idx when s == store -> idx
+    | _ -> Secondary_index_live.create s
+  in
+  handle_request_with ?backend ~index_for store req
+
 let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ?backend ~port store =
-  let index = Secondary_index_live.create store in
-  let dispatch = handle_request ?backend ~index store in
+  let idx_mu = Mutex.create () in
+  let idx_cache = ref (store, Secondary_index_live.create store) in
+  let index_for s =
+    Mutex.lock idx_mu;
+    Fun.protect
+      ~finally:(fun () -> Mutex.unlock idx_mu)
+      (fun () ->
+        let cur_store, cur_idx = !idx_cache in
+        if s == cur_store then cur_idx
+        else (
+          let next = Secondary_index_live.create s in
+          idx_cache := (s, next);
+          next))
+  in
+  let dispatch = handle_request_with ?backend ~index_for store in
   let addr = Unix.inet_addr_of_string host in
   let server_fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
   Fun.protect

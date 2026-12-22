@@ -79,6 +79,9 @@ agents start from [AGENTS.md](AGENTS.md) and the [engineering culture](docs/cult
 
 ## Design and work
 
+- [How to test distributed Recollect](docs/testing-distributed-recollect.md):
+  testing ideas, observability (`/ready`, `/metrics`, `/v1/raft/status`), and
+  copy-paste `recollect_raft` CLI guides for local and `kind` 5-node clusters.
 - [Architecture monograph](docs/recollect-architecture.html): scope, boundaries,
   illustrative temporal trace and delivery gates.
 - [System elements and contracts](docs/system-elements.md): responsibility boundaries,

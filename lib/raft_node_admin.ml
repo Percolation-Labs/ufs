@@ -29,6 +29,7 @@ let full_status t : Http_raft.full_status =
       let cs = Raft_wal.conf_state t.wal in
       let snap_idx = match Raft_wal.snapshot_meta t.wal with Some s -> s.index | None -> 0L in
       let ds = with_store t Disk_store.stats in
+      let peers = match t.transport with Some tr -> Raft_transport.list_peers tr | None -> [] in
       {
         Http_raft.node_id = st.id;
         role = st.role;
@@ -40,9 +41,19 @@ let full_status t : Http_raft.full_status =
         wal_last_index = Raft_wal.last_index t.wal;
         voters = cs.voters;
         learners = cs.learners;
+        peers;
         lineage = ds.lineage;
         committed_lsn = ds.committed_lsn;
+        record_count = ds.record_count;
+        disk_bytes = ds.disk_bytes;
         snapshot_index = snap_idx;
+        leader_changes = t.leader_changes;
+        proposals_ok = t.proposals_ok;
+        proposals_failed = t.proposals_failed;
+        reads_ok = t.reads_ok;
+        reads_failed = t.reads_failed;
+        snapshots_exported = t.snapshots_exported;
+        snapshots_installed = t.snapshots_installed;
         fault_api_enabled = t.fault_api_enabled;
         faults = t.faults;
       })
@@ -107,7 +118,7 @@ let propose_conf_change t ~action ~node_id ~host ~raft_port =
     match prop_res with
     | Error e -> Error e
     | Ok () ->
-        let deadline = Unix.gettimeofday () +. 3.0 in
+        let deadline = Unix.gettimeofday () +. t.write_timeout_s in
         let rec wait () =
           Mutex.lock w.cmu;
           let r = w.cresult in
@@ -125,10 +136,11 @@ let propose_conf_change t ~action ~node_id ~host ~raft_port =
         in
         wait ()
 
-let admin_handler t =
+let admin_handler ~ready_check t =
   let ops : Http_raft.ops =
     {
       full_status = (fun () -> full_status t);
+      ready_check;
       transfer_leader = transfer_leader t;
       trigger_snapshot = (fun () -> trigger_snapshot t);
       propose_conf_change = propose_conf_change t;

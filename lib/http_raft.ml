@@ -4,7 +4,7 @@ open Http_types
 open Http_json
 open Http_response
 
-type full_status = {
+type full_status = Http_raft_types.full_status = {
   node_id : Raft_core.node_id;
   role : Raft_core.role;
   leader : Raft_core.node_id option;
@@ -15,15 +15,26 @@ type full_status = {
   wal_last_index : Raft_core.index;
   voters : Raft_core.node_id list;
   learners : Raft_core.node_id list;
+  peers : Raft_transport.peer list;
   lineage : string;
   committed_lsn : int64;
+  record_count : int;
+  disk_bytes : int;
   snapshot_index : Raft_core.index;
+  leader_changes : int;
+  proposals_ok : int;
+  proposals_failed : int;
+  reads_ok : int;
+  reads_failed : int;
+  snapshots_exported : int;
+  snapshots_installed : int;
   fault_api_enabled : bool;
   faults : Raft_transport.fault_config;
 }
 
 type ops = {
   full_status : unit -> full_status;
+  ready_check : unit -> (unit, string) result;
   transfer_leader : target_id:Raft_core.node_id -> (unit, string) result;
   trigger_snapshot : unit -> (Raft_core.snapshot_meta, string) result;
   propose_conf_change :
@@ -46,6 +57,10 @@ let role_to_string = function
   | Raft_core.Pre_candidate -> "pre_candidate"
 
 let int64_list_json xs = JArray (List.map (fun n -> JInt n) xs)
+
+let peers_to_json ps =
+  JArray (List.map (fun (p : Raft_transport.peer) ->
+      JObject [ ("id", JInt p.id); ("host", JString p.host); ("port", JInt (Int64.of_int p.port)) ]) ps)
 
 let faults_to_json (f : Raft_transport.fault_config) =
   JObject
@@ -126,9 +141,19 @@ let handle_status ops =
          ("wal_last_index", JInt st.wal_last_index);
          ("voters", int64_list_json st.voters);
          ("learners", int64_list_json st.learners);
+         ("peers", peers_to_json st.peers);
          ("lineage", JString st.lineage);
          ("committed_lsn", JInt st.committed_lsn);
+         ("record_count", JInt (Int64.of_int st.record_count));
+         ("disk_bytes", JInt (Int64.of_int st.disk_bytes));
          ("snapshot_index", JInt st.snapshot_index);
+         ("leader_changes", JInt (Int64.of_int st.leader_changes));
+         ("proposals_ok", JInt (Int64.of_int st.proposals_ok));
+         ("proposals_failed", JInt (Int64.of_int st.proposals_failed));
+         ("reads_ok", JInt (Int64.of_int st.reads_ok));
+         ("reads_failed", JInt (Int64.of_int st.reads_failed));
+         ("snapshots_exported", JInt (Int64.of_int st.snapshots_exported));
+         ("snapshots_installed", JInt (Int64.of_int st.snapshots_installed));
          ("fault_api_enabled", JBool st.fault_api_enabled);
          ("faults", faults_to_json st.faults);
        ])
@@ -241,12 +266,16 @@ let handle_faults ops (req : request) =
 
 let handle ops (req : request) =
   match (req.meth, req.path) with
+  | "GET", "/ready" ->
+      let ready_res = ops.ready_check () in
+      Some (Http_raft_metrics.raft_ready ~ready_res ~status:(ops.full_status ()))
+  | "GET", "/metrics" -> Some (Http_raft_metrics.raft_metrics (ops.full_status ()))
   | "GET", "/v1/raft/status" -> Some (handle_status ops)
   | "POST", "/v1/raft/transfer-leader" -> Some (handle_transfer_leader ops req)
   | "POST", "/v1/raft/snapshot" -> Some (handle_snapshot ops req)
   | "POST", "/v1/raft/conf-change" -> Some (handle_conf_change ops req)
   | "POST", "/v1/raft/faults" -> Some (handle_faults ops req)
-  | _, ("/v1/raft/status" | "/v1/raft/transfer-leader" | "/v1/raft/snapshot"
-       | "/v1/raft/conf-change" | "/v1/raft/faults") ->
+  | _, ("/ready" | "/metrics" | "/v1/raft/status" | "/v1/raft/transfer-leader"
+       | "/v1/raft/snapshot" | "/v1/raft/conf-change" | "/v1/raft/faults") ->
       Some (method_not_allowed ())
   | _ -> None

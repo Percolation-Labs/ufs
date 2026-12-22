@@ -20,6 +20,11 @@ Requirements for local `kind` recipes: Docker, `kind`, `kubectl`, `curl`, and
 `jq`. Run from the repository root with a new cluster name and a dedicated
 `KUBECONFIG`; never reuse an existing cluster.
 
+For the guided walkthrough using the unified `recollect_raft` CLI (covering both
+local 5-node topologies and `kind`, live `watch` observability, `/ready`,
+`/metrics`, and running both smoke and adversarial chaos suites), see
+[How to test distributed Recollect](../../docs/testing-distributed-recollect.md).
+
 ## Single-node StatefulSet (local kind)
 
 ```sh

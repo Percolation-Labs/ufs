@@ -7,7 +7,10 @@ ENV RUSTUP_HOME=/usr/local/rustup \
 COPY --from=rust-toolchain /usr/local/rustup /usr/local/rustup
 COPY --from=rust-toolchain /usr/local/cargo /usr/local/cargo
 WORKDIR /home/opam/recollect
-RUN opam install --yes dune.3.20.2
+RUN sudo apt-get update \
+    && sudo apt-get install -y --no-install-recommends protobuf-compiler \
+    && sudo rm -rf /var/lib/apt/lists/* \
+    && opam install --yes dune.3.20.2
 COPY --chown=opam:opam dune dune-project ./
 COPY --chown=opam:opam raft-rs-ffi ./raft-rs-ffi
 COPY --chown=opam:opam tools ./tools

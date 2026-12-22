@@ -39,6 +39,7 @@ val start :
   (t, string) result
 
 val bound_port : t -> int
+val list_peers : t -> peer list
 val add_peer : t -> peer -> unit
 val remove_peer : t -> Raft_core.node_id -> unit
 val set_faults : t -> fault_config -> unit

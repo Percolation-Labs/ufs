@@ -19,9 +19,19 @@ type full_status = Http_raft.full_status = {
   wal_last_index : Raft_core.index;
   voters : Raft_core.node_id list;
   learners : Raft_core.node_id list;
+  peers : Raft_transport.peer list;
   lineage : string;
   committed_lsn : int64;
+  record_count : int;
+  disk_bytes : int;
   snapshot_index : Raft_core.index;
+  leader_changes : int;
+  proposals_ok : int;
+  proposals_failed : int;
+  reads_ok : int;
+  reads_failed : int;
+  snapshots_exported : int;
+  snapshots_installed : int;
   fault_api_enabled : bool;
   faults : Raft_transport.fault_config;
 }
@@ -38,6 +48,11 @@ val start :
   ?max_segment_bytes:int ->
   ?compact_after:int ->
   ?fault_api_enabled:bool ->
+  ?tick_ms:int ->
+  ?election_ticks:int ->
+  ?heartbeat_ticks:int ->
+  ?write_timeout_ms:int ->
+  ?read_timeout_ms:int ->
   unit ->
   (t, string) result
 

@@ -28,6 +28,8 @@ type peer_sender = {
   cond : Condition.t;
   queue : string Queue.t;
   mutable fd : Unix.file_descr option;
+  mutable connected_ip : Unix.inet_addr option;
+  mutable reset_conn : bool;
   mutable removed : bool;
 }
 
@@ -45,38 +47,54 @@ type t = {
 
 let close_quiet fd = try Unix.close fd with Unix.Unix_error _ -> ()
 
+let resolve_ipv4 host port =
+  try Ok (Unix.inet_addr_of_string host)
+  with Failure _ -> (
+    match Unix.getaddrinfo host (string_of_int port) [ Unix.AI_FAMILY Unix.PF_INET; Unix.AI_SOCKTYPE Unix.SOCK_STREAM ] with
+    | { Unix.ai_addr = Unix.ADDR_INET (ip, _); _ } :: _ -> Ok ip
+    | _ -> Error ("cannot resolve " ^ host))
+
 let connect_peer ~timeout_s (p : peer) =
-  let fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
-  try
-    Unix.setsockopt fd Unix.TCP_NODELAY true;
-    Unix.setsockopt_float fd Unix.SO_RCVTIMEO timeout_s;
-    Unix.setsockopt_float fd Unix.SO_SNDTIMEO timeout_s;
-    let addr =
-      try Unix.inet_addr_of_string p.host
-      with Failure _ -> (Unix.gethostbyname p.host).Unix.h_addr_list.(0)
-    in
-    Unix.connect fd (Unix.ADDR_INET (addr, p.port));
-    Ok fd
-  with exn ->
-    close_quiet fd;
-    Error (Printexc.to_string exn)
+  match resolve_ipv4 p.host p.port with
+  | Error e -> Error e
+  | Ok addr ->
+      let fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+      try
+        Unix.setsockopt fd Unix.TCP_NODELAY true;
+        Unix.setsockopt fd Unix.SO_KEEPALIVE true;
+        Unix.setsockopt_float fd Unix.SO_RCVTIMEO timeout_s;
+        Unix.setsockopt_float fd Unix.SO_SNDTIMEO timeout_s;
+        Unix.connect fd (Unix.ADDR_INET (addr, p.port));
+        Ok (fd, addr)
+      with exn -> close_quiet fd; Error (Printexc.to_string exn)
 
 let drop_sender_fd s =
   match s.fd with
   | None -> ()
-  | Some fd -> close_quiet fd; s.fd <- None
+  | Some fd -> close_quiet fd; s.fd <- None; s.connected_ip <- None
 
-let send_raw_to_peer s payload =
+let fd_is_closed fd =
+  match Unix.select [ fd ] [] [] 0.0 with _ :: _, _, _ -> true | _ -> false | exception _ -> true
+
+let send_raw_to_peer (s : peer_sender) payload =
+  Mutex.lock s.mu;
+  let need_reset = s.reset_conn in
+  if need_reset then s.reset_conn <- false;
+  Mutex.unlock s.mu;
+  if need_reset then drop_sender_fd s;
   let try_write fd =
-    try write_frame fd ~tag:tag_raft_msg payload; true
-    with _ -> drop_sender_fd s; false
+    if fd_is_closed fd then (drop_sender_fd s; false)
+    else try write_frame fd ~tag:tag_raft_msg payload; true with _ -> drop_sender_fd s; false
   in
   match s.fd with
   | Some fd when try_write fd -> ()
   | _ -> (
       match connect_peer ~timeout_s:0.35 s.peer with
       | Error _ -> ()
-      | Ok fd -> s.fd <- Some fd; ignore (try_write fd))
+      | Ok (fd, ip) ->
+          s.fd <- Some fd;
+          Mutex.lock s.mu; s.connected_ip <- Some ip; Mutex.unlock s.mu;
+          ignore (try_write fd))
 
 let sender_loop stop_flag get_faults s =
   while (not !stop_flag) && not s.removed do
@@ -98,7 +116,8 @@ let sender_loop stop_flag get_faults s =
   done;
   drop_sender_fd s
 
-let handle_inbound get_faults handlers fd =
+let handle_inbound get_faults on_peer_ip handlers fd peer_addr =
+  let remote_ip = match peer_addr with Unix.ADDR_INET (ip, _) -> Some ip | _ -> None in
   Fun.protect ~finally:(fun () -> close_quiet fd) (fun () ->
       (try
          Unix.setsockopt fd Unix.TCP_NODELAY true;
@@ -112,6 +131,7 @@ let handle_inbound get_faults handlers fd =
         | Ok (tag, payload) when tag = tag_raft_msg ->
             (match Raft_core_wire.decode_message payload with
             | Ok m when not (List.mem m.from_node (get_faults ()).blocked_peers) ->
+                Option.iter (on_peer_ip m.from_node) remote_ip;
                 handlers.on_message m
             | _ -> ());
             loop ()
@@ -133,13 +153,13 @@ let handle_inbound get_faults handlers fd =
       in
       loop ())
 
-let accept_loop stop_flag get_faults listen_fd handlers =
+let accept_loop stop_flag get_faults on_peer_ip listen_fd handlers =
   while not !stop_flag do
     match Unix.select [ listen_fd ] [] [] 0.1 with
     | [], _, _ -> ()
     | _ :: _, _, _ -> (
         match Unix.accept listen_fd with
-        | fd, _ -> ignore (Thread.create (fun () -> handle_inbound get_faults handlers fd) ())
+        | fd, addr -> ignore (Thread.create (fun () -> handle_inbound get_faults on_peer_ip handlers fd addr) ())
         | exception Unix.Unix_error _ -> ())
     | exception Unix.Unix_error _ -> ()
   done
@@ -150,10 +170,7 @@ let get_faults t =
   Mutex.unlock t.mu;
   f
 
-let set_faults t cfg =
-  Mutex.lock t.mu;
-  t.faults <- cfg;
-  Mutex.unlock t.mu
+let set_faults t cfg = Mutex.lock t.mu; t.faults <- cfg; Mutex.unlock t.mu
 
 let add_peer_locked t p =
   Hashtbl.replace t.peers p.id p;
@@ -161,35 +178,24 @@ let add_peer_locked t p =
     match Hashtbl.find_opt t.senders p.id with
     | Some s ->
         if s.peer.host <> p.host || s.peer.port <> p.port then (
-          Mutex.lock s.mu;
-          s.peer <- p;
-          drop_sender_fd s;
-          Mutex.unlock s.mu)
+          Mutex.lock s.mu; s.peer <- p; s.reset_conn <- true; Mutex.unlock s.mu)
     | None ->
-        let s =
-          { peer = p; mu = Mutex.create (); cond = Condition.create ();
-            queue = Queue.create (); fd = None; removed = false }
-        in
+        let s = { peer = p; mu = Mutex.create (); cond = Condition.create ();
+                  queue = Queue.create (); fd = None; connected_ip = None; reset_conn = false; removed = false } in
         Hashtbl.replace t.senders p.id s;
         ignore (Thread.create (fun () -> sender_loop t.stop_flag (fun () -> get_faults t) s) ())
 
-let add_peer t p =
-  Mutex.lock t.mu;
-  Fun.protect ~finally:(fun () -> Mutex.unlock t.mu) (fun () -> add_peer_locked t p)
+let notify_peer_ip t id ip =
+  Mutex.lock t.mu; let sender_opt = Hashtbl.find_opt t.senders id in Mutex.unlock t.mu;
+  Option.iter (fun (s : peer_sender) -> Mutex.lock s.mu; if s.connected_ip <> Some ip then s.reset_conn <- true; Mutex.unlock s.mu) sender_opt
+
+let add_peer t p = Mutex.lock t.mu; Fun.protect ~finally:(fun () -> Mutex.unlock t.mu) (fun () -> add_peer_locked t p)
 
 let remove_peer t id =
-  Mutex.lock t.mu;
-  Hashtbl.remove t.peers id;
-  let sender_opt = Hashtbl.find_opt t.senders id in
-  Hashtbl.remove t.senders id;
+  Mutex.lock t.mu; Hashtbl.remove t.peers id;
+  let sender_opt = Hashtbl.find_opt t.senders id in Hashtbl.remove t.senders id;
   Mutex.unlock t.mu;
-  match sender_opt with
-  | None -> ()
-  | Some s ->
-      Mutex.lock s.mu;
-      s.removed <- true;
-      Condition.broadcast s.cond;
-      Mutex.unlock s.mu
+  Option.iter (fun (s : peer_sender) -> Mutex.lock s.mu; s.removed <- true; Condition.broadcast s.cond; Mutex.unlock s.mu) sender_opt
 
 let start ~self_id ~host ~port ~peers ~handlers =
   try
@@ -204,13 +210,19 @@ let start ~self_id ~host ~port ~peers ~handlers =
         faults = default_faults; rng = Random.State.make_self_init (); stop_flag = ref false }
     in
     List.iter (add_peer t) peers;
-    ignore (Thread.create (fun () -> accept_loop t.stop_flag (fun () -> get_faults t) fd handlers) ());
+    ignore (Thread.create (fun () -> accept_loop t.stop_flag (fun () -> get_faults t) (notify_peer_ip t) fd handlers) ());
     Ok t
   with
   | Failure msg -> Error msg
   | Unix.Unix_error (e, fn, _) -> Error (fn ^ ": " ^ Unix.error_message e)
 
 let bound_port t = t.bound_port
+
+let list_peers t =
+  Mutex.lock t.mu;
+  let ps = Hashtbl.fold (fun _ p acc -> p :: acc) t.peers [] in
+  Mutex.unlock t.mu;
+  List.sort (fun (a : peer) (b : peer) -> Int64.compare a.id b.id) ps
 
 let send_message t (m : Raft_core.message) =
   Mutex.lock t.mu;
@@ -242,7 +254,7 @@ let rpc_call t ~peer_id ~timeout_s ~req_tag ~resp_tag payload =
     | Some p -> (
         match connect_peer ~timeout_s p with
         | Error e -> Error e
-        | Ok fd ->
+        | Ok (fd, _) ->
             Fun.protect ~finally:(fun () -> close_quiet fd) (fun () ->
                 try
                   write_frame fd ~tag:req_tag payload;

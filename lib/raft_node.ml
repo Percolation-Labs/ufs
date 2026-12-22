@@ -15,9 +15,19 @@ type full_status = Http_raft.full_status = {
   wal_last_index : Raft_core.index;
   voters : Raft_core.node_id list;
   learners : Raft_core.node_id list;
+  peers : Raft_transport.peer list;
   lineage : string;
   committed_lsn : int64;
+  record_count : int;
+  disk_bytes : int;
   snapshot_index : Raft_core.index;
+  leader_changes : int;
+  proposals_ok : int;
+  proposals_failed : int;
+  reads_ok : int;
+  reads_failed : int;
+  snapshots_exported : int;
+  snapshots_installed : int;
   fault_api_enabled : bool;
   faults : Raft_transport.fault_config;
 }
@@ -43,7 +53,7 @@ let run_loop t =
       Thread.delay 0.01)
     else
       let now = Unix.gettimeofday () in
-      if Queue.is_empty t.inbox && now -. !last_tick < 0.05 && not t.stop_flag then (
+      if Queue.is_empty t.inbox && now -. !last_tick < t.tick_s && not t.stop_flag then (
         Mutex.unlock t.raft_mu;
         Thread.delay 0.005)
       else (
@@ -51,7 +61,7 @@ let run_loop t =
           ignore (Raft_rs.step t.engine (Queue.pop t.inbox))
         done;
         let now2 = Unix.gettimeofday () in
-        if now2 -. !last_tick >= 0.05 then (
+        if now2 -. !last_tick >= t.tick_s then (
           last_tick := now2;
           Raft_rs.tick t.engine);
         process_ready t;
@@ -73,35 +83,42 @@ let propose_local t (inputs : Disk_store.append_input list) =
       | Ok payload ->
           let w = { mu = Mutex.create (); cond = Condition.create (); result = None } in
           Mutex.lock t.raft_mu;
-          Hashtbl.replace t.write_waiters first.request_id w;
+          add_write_waiter t first.request_id w;
           let prop_res =
             if t.faults.paused then Error (Proposal_dropped "node paused")
             else Raft_rs.propose t.engine payload
           in
           (match prop_res with
           | Ok () -> process_ready t
-          | Error _ -> Hashtbl.remove t.write_waiters first.request_id);
+          | Error _ -> remove_write_waiter t first.request_id w);
           Mutex.unlock t.raft_mu;
+          let bump_prop ok =
+            Mutex.lock t.raft_mu;
+            if ok then t.proposals_ok <- t.proposals_ok + 1
+            else t.proposals_failed <- t.proposals_failed + 1;
+            Mutex.unlock t.raft_mu
+          in
           (match prop_res with
           | Error (Not_leader { leader_hint = Some lid }) when lid <> t.node_id -> (
               match t.transport with
               | Some tr -> (
                   match Raft_transport.forward_append tr ~peer_id:lid inputs with
-                  | Ok outcomes -> outcomes
-                  | Error reason -> unresolved_all inputs reason)
-              | None -> unresolved_all inputs "no transport")
-          | Error _ -> unresolved_all inputs "no leader elected"
+                  | Ok outcomes -> bump_prop true; outcomes
+                  | Error reason -> bump_prop false; unresolved_all inputs reason)
+              | None -> bump_prop false; unresolved_all inputs "no transport")
+          | Error _ -> bump_prop false; unresolved_all inputs "no leader elected"
           | Ok () ->
-              let deadline = Unix.gettimeofday () +. 3.0 in
+              let deadline = Unix.gettimeofday () +. t.write_timeout_s in
               let rec wait () =
                 Mutex.lock w.mu;
                 let res = w.result in
                 Mutex.unlock w.mu;
                 match res with
-                | Some r -> r
+                | Some r -> bump_prop true; r
                 | None when Unix.gettimeofday () >= deadline ->
                     Mutex.lock t.raft_mu;
-                    Hashtbl.remove t.write_waiters first.request_id;
+                    remove_write_waiter t first.request_id w;
+                    t.proposals_failed <- t.proposals_failed + 1;
                     Mutex.unlock t.raft_mu;
                     unresolved_all inputs "raft commit timeout"
                 | None ->
@@ -129,27 +146,33 @@ let read_barrier t =
   in
   (match res with Ok () -> process_ready t | Error _ -> Hashtbl.remove t.read_waiters ctx);
   Mutex.unlock t.raft_mu;
+  let bump_read ok =
+    Mutex.lock t.raft_mu;
+    if ok then t.reads_ok <- t.reads_ok + 1 else t.reads_failed <- t.reads_failed + 1;
+    Mutex.unlock t.raft_mu
+  in
   match res with
-  | Error _ -> Error "raft read barrier unavailable"
+  | Error _ -> bump_read false; Error "raft read barrier unavailable"
   | Ok () ->
-      let deadline = Unix.gettimeofday () +. 2.0 in
+      let deadline = Unix.gettimeofday () +. t.read_timeout_s in
       let rec wait () =
         Mutex.lock w.rmu;
         let state = (w.read_idx, w.rerr) in
         Mutex.unlock w.rmu;
         match state with
-        | _, Some e -> Error e
+        | _, Some e -> bump_read false; Error e
         | Some idx, None ->
             Mutex.lock t.raft_mu;
             let ok = t.applied >= idx in
             Mutex.unlock t.raft_mu;
-            if ok then Ok ()
-            else if Unix.gettimeofday () >= deadline then Error "raft read apply timeout"
+            if ok then (bump_read true; Ok ())
+            else if Unix.gettimeofday () >= deadline then (bump_read false; Error "raft read apply timeout")
             else (Thread.delay 0.005; wait ())
         | None, None ->
             if Unix.gettimeofday () >= deadline then (
               Mutex.lock t.raft_mu;
               Hashtbl.remove t.read_waiters ctx;
+              t.reads_failed <- t.reads_failed + 1;
               Mutex.unlock t.raft_mu;
               Error "raft quorum unavailable for linearizable read")
             else (Thread.delay 0.005; wait ())
@@ -168,15 +191,23 @@ let status t =
 let raft_port t = match t.transport with Some tr -> Raft_transport.bound_port tr | None -> 0
 
 let start ~node_id ~lineage ~stream ~dir ~host ~raft_port ~peers ?max_bytes
-    ?max_segment_bytes ?(compact_after = 1000) ?(fault_api_enabled = false) () =
+    ?max_segment_bytes ?(compact_after = 1000) ?(fault_api_enabled = false)
+    ?(tick_ms = 50) ?(election_ticks = 10) ?(heartbeat_ticks = 2)
+    ?(write_timeout_ms = 3000) ?(read_timeout_ms = 2000) () =
+  if tick_ms <= 0 || election_ticks <= heartbeat_ticks || heartbeat_ticks <= 0 then
+    Error "invalid raft timing parameters (require tick_ms > 0 and election_ticks > heartbeat_ticks > 0)"
+  else
   let voters = List.map (fun (p : Raft_transport.peer) -> p.id) peers in
   let* st = Disk_store.open_store ~dir ?max_bytes ~stream ~lineage ?max_segment_bytes () in
   let applied, applied_term = Disk_store.applied_raft_cursor st in
   match Raft_wal.open_wal ~dir:(Filename.concat dir "raft") ~initial_voters:voters () with
   | Error e -> Disk_store.close st; Error e
   | Ok wal ->
+      let merged_peers =
+        Raft_node_files.merge_startup_peers ~dir ~cli_peers:peers ~conf_state:(Raft_wal.conf_state wal)
+      in
       let cfg : config =
-        { id = node_id; election_tick = 10; heartbeat_tick = 2; applied;
+        { id = node_id; election_tick = election_ticks; heartbeat_tick = heartbeat_ticks; applied;
           max_size_per_msg = 1024 * 1024; max_inflight_msgs = 256;
           pre_vote = true; check_quorum = true; read_only = Safe }
       in
@@ -185,14 +216,22 @@ let start ~node_id ~lineage ~stream ~dir ~host ~raft_port ~peers ?max_bytes
       | Ok engine ->
           let t =
             { node_id; dir; max_bytes; max_segment_bytes; compact_after; fault_api_enabled;
+              tick_s = float_of_int tick_ms /. 1000.0;
+              write_timeout_s = float_of_int (max 200 write_timeout_ms) /. 1000.0;
+              read_timeout_s = float_of_int (max 200 read_timeout_ms) /. 1000.0;
               store_mu = Mutex.create (); store = st; wal; raft_mu = Mutex.create (); engine;
               transport = None; faults = Raft_transport.default_faults; inbox = Queue.create ();
               write_waiters = Hashtbl.create 32; read_waiters = Hashtbl.create 32;
               conf_waiters = Hashtbl.create 8; applied; applied_term;
-              last_manifest = load_manifest_file dir; manifests = Hashtbl.create 16;
+              last_leader = None; leader_changes = 0; proposals_ok = 0; proposals_failed = 0;
+              reads_ok = 0; reads_failed = 0; snapshots_exported = 0; snapshots_installed = 0;
+              last_manifest = Raft_node_files.load_manifest_file dir;
+              manifests = Hashtbl.create 16; manifest_order = Queue.create ();
               read_seq = 0; conf_seq = 0; stop_flag = false }
           in
-          Option.iter (fun (m : Raft_snapshot.manifest) -> Hashtbl.replace t.manifests m.manifest_digest m) t.last_manifest;
+          Option.iter
+            (Raft_node_files.remember_manifest ~manifests:t.manifests ~order:t.manifest_order)
+            t.last_manifest;
           let handlers : Raft_transport.handlers =
             {
               on_message = (fun m -> Mutex.lock t.raft_mu; Queue.push m t.inbox; Mutex.unlock t.raft_mu);
@@ -215,7 +254,7 @@ let start ~node_id ~lineage ~stream ~dir ~host ~raft_port ~peers ?max_bytes
               on_forward_append = (fun inputs -> append_batch t inputs);
             }
           in
-          (match Raft_transport.start ~self_id:node_id ~host ~port:raft_port ~peers ~handlers with
+          (match Raft_transport.start ~self_id:node_id ~host ~port:raft_port ~peers:merged_peers ~handlers with
           | Error e -> Raft_wal.close wal; Disk_store.close st; Error e
           | Ok tr ->
               t.transport <- Some tr;
@@ -237,5 +276,5 @@ let backend t : Http_types.backend =
     read_barrier = (fun () -> read_barrier t);
     require_request_id = true;
     with_store = (fun f -> with_store t f);
-    raft_admin = Raft_node_admin.admin_handler t;
+    raft_admin = Raft_node_admin.admin_handler ~ready_check:(fun () -> read_barrier t) t;
   }
