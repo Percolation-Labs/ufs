@@ -212,8 +212,10 @@ let start ~node_id ~lineage ~stream ~dir ~host ~raft_port ~peers ?max_bytes
       let merged_peers =
         Raft_node_files.merge_startup_peers ~dir ~cli_peers:peers ~conf_state:(Raft_wal.conf_state wal)
       in
+      let wal_commit = min (Raft_wal.hard_state wal).commit (Raft_wal.last_index wal) in
+      let safe_applied = min applied (max 0L wal_commit) in
       let cfg : config =
-        { id = node_id; election_tick = election_ticks; heartbeat_tick = heartbeat_ticks; applied;
+        { id = node_id; election_tick = election_ticks; heartbeat_tick = heartbeat_ticks; applied = safe_applied;
           max_size_per_msg = 1024 * 1024; max_inflight_msgs = 256;
           pre_vote = true; check_quorum = true; read_only = Safe }
       in

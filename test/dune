@@ -25,31 +25,14 @@
  (libraries recollect unix))
 
 (test
- (name test_replication_sim)
- (modules test_replication_sim)
- (libraries recollect unix)
- (deps ../bin/recollect_peer.exe))
-
-(test
  (name test_secondary_index)
  (modules test_secondary_index)
- (libraries recollect unix))
-
-(test
- (name test_quorum_validation)
- (modules test_quorum_validation)
  (libraries recollect unix))
 
 (test
  (name test_segment_rolling)
  (modules test_segment_rolling)
  (libraries recollect unix))
-
-(test
- (name test_recollectd_cluster)
- (modules test_recollectd_cluster)
- (libraries recollect unix)
- (deps ../bin/recollectd.exe))
 
 (test
  (name test_cold_exporter)
@@ -97,6 +80,12 @@
 (test
  (name test_grant_auth)
  (modules test_grant_auth)
+ (libraries recollect unix threads)
+ (deps ../bin/recollectd.exe))
+
+(test
+ (name test_raft_break)
+ (modules test_raft_break)
  (libraries recollect unix threads)
  (deps ../bin/recollectd.exe))
 

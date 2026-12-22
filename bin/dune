@@ -1,6 +1,6 @@
 (executables
- (names recollectd recollect_peer recollect_project recollect_export uf_event_demo)
- (modules recollectd recollect_peer recollect_project recollect_export uf_event_demo)
+ (names recollectd recollect_project recollect_export uf_event_demo)
+ (modules recollectd recollect_project recollect_export uf_event_demo)
  (libraries recollect unix))
 
 (executable

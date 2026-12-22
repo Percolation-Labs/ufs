@@ -114,12 +114,21 @@ let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ?backend ?auth ?su
   let max_conns = max 1 max_connections in
   let reject_busy client_fd =
     Fun.protect ~finally:(fun () -> try Unix.close client_fd with Unix.Unix_error _ -> ()) (fun () ->
+        (try
+           Unix.setsockopt_float client_fd Unix.SO_RCVTIMEO 0.05;
+           Unix.setsockopt_float client_fd Unix.SO_SNDTIMEO 1.0;
+           let sink = Bytes.create 4096 in
+           match Unix.select [ client_fd ] [] [] 0.05 with
+           | _ :: _, _, _ -> ignore (Unix.read client_fd sink 0 4096)
+           | _ -> ()
+         with Unix.Unix_error _ -> ());
         let resp =
           json_response ~status:503 ~reason:"Service Unavailable"
             (Http_json.JObject
                [ ("outcome", Http_json.JString "unresolved"); ("error", Http_json.JString "connection limit reached") ])
         in
-        try Http_io.send_response client_fd resp with Unix.Unix_error _ -> ())
+        (try Http_io.send_response client_fd resp with Unix.Unix_error _ -> ());
+        try Unix.shutdown client_fd Unix.SHUTDOWN_SEND with Unix.Unix_error _ -> ())
   in
   let index_for s =
     Mutex.lock idx_mu;
