@@ -153,14 +153,21 @@ Read the registered project map, pinned policy and [editable language policy](..
 - Do not stage, reset or overwrite another worker's changes.
 - Use standard Git for source commits and transport.
 - Commit every completed change before finishing its card; do not wait for a
-  separate commit request. Commit only your own files. Push every trusted
-  completed commit to `origin` promptly without waiting for a separate push
-  request. A trusted commit has clear ownership, no secrets or unresolved
-  destructive conflict, and its required checks have run against that commit.
-  Failed or unknown checks stay local until resolved. If a normal push is
-  rejected, fetch and reconcile; do not force-push to erase drift. This project
-  accepts the risk of a trusted imperfect change and expects prompt checked
-  follow-up fixes.
+  separate commit request. Commit only your own files.
+- **Aggressive rebase CI (`CI-REBASE-1`):** Do not ask the user before merging
+  verified work. Rebase cleanly onto `origin/main`, rerun checks on the exact
+  rebased commit, and rebase-merge into `main` (`gh pr merge --rebase`) so
+  `main` stays linear and continuously tested.
+- **Record every CI/rebase break (`CI-BREAK-1`):** If a rebase conflicts, a
+  post-rebase check fails, `main` breaks, a check flakes, or a purge is blocked,
+  emit `bb message send PROJECT AGENT all 'ci.break.v1 KIND CARD COMMIT DETAIL'`
+  immediately so the team learns where aggressive CI breaks.
+- **Purge superseded code automatically (`PURGE-1`):** Whenever your delivery
+  replaces an earlier implementation, CLI flag, or test suite, delete the
+  superseded files, flags, tests, and `source_limits.txt` exceptions in the same
+  delivery without waiting to be asked.
+- Failed or unknown checks stay local until resolved (and emit `ci.break.v1` if
+  they occurred during rebase/integration). Never force-push `main` to hide a break.
 - Run `bb guard PROJECT AGENT` against staged changes before committing. This
   checks ownership and the staged Studio schematic; use the documented Git hook
   when the project wants it on every commit.
