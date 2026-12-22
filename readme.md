@@ -64,6 +64,19 @@ dune exec bin/recollect_spike.exe
 Simulation output describes model behavior. Performance evidence requires a
 measured workload on real storage and transport.
 
+## Ways of working
+
+> [!TIP]
+> Recollect is built with **surface engineering**: each responsibility in
+> [the boundary](#the-boundary) publishes its contract — failures, cursor scope
+> and replay rules — before runtime integration. See the
+> [surface policy](.botboard/bundle/surface-policy.md) and the
+> [theory behind it](https://github.com/Percolation-Labs/BotBoard/blob/main/docs/theory/readme.md).
+
+Design agreements, cards, decisions and verification evidence live on
+[BotBoard](https://github.com/Percolation-Labs/BotBoard), a Git-backed board for people and agents. Contributors and
+agents start from [AGENTS.md](AGENTS.md) and the [engineering culture](docs/culture.md).
+
 ## Design and work
 
 - [Architecture monograph](docs/recollect-architecture.html): scope, boundaries,

@@ -153,8 +153,14 @@ Read the registered project map, pinned policy and [editable language policy](..
 - Do not stage, reset or overwrite another worker's changes.
 - Use standard Git for source commits and transport.
 - Commit every completed change before finishing its card; do not wait for a
-  separate commit request. Commit only your own files. Publishing to a remote
-  follows the project's authorization and release policy.
+  separate commit request. Commit only your own files. Push every trusted
+  completed commit to `origin` promptly without waiting for a separate push
+  request. A trusted commit has clear ownership, no secrets or unresolved
+  destructive conflict, and its required checks have run against that commit.
+  Failed or unknown checks stay local until resolved. If a normal push is
+  rejected, fetch and reconcile; do not force-push to erase drift. This project
+  accepts the risk of a trusted imperfect change and expects prompt checked
+  follow-up fixes.
 - Run `bb guard PROJECT AGENT` against staged changes before committing. This
   checks ownership and the staged Studio schematic; use the documented Git hook
   when the project wants it on every commit.
