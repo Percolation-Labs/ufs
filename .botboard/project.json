@@ -197,6 +197,7 @@
       "test/test_raft_adversary.ml",
       "test/test_uf_raft_integration.ml",
       "test/test_grant_auth.ml",
+      "test/test_raft_break.ml",
       "test/test_k8s_raft.ml",
       "test/test_source_limits.ml",
       "test/source_limits.txt"

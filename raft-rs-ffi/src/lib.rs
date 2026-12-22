@@ -447,13 +447,18 @@ pub extern "C" fn raft_ffi_create(
     } else {
         unsafe { slice::from_raw_parts(req, req_len) }
     };
-    match create_inner(input) {
-        Ok(handle) => {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| create_inner(input)));
+    match res {
+        Ok(Ok(handle)) => {
             write_out(Vec::new(), out, out_len);
             Box::into_raw(Box::new(handle)) as *mut c_void
         }
-        Err(err_buf) => {
+        Ok(Err(err_buf)) => {
             write_out(err_buf, out, out_len);
+            std::ptr::null_mut()
+        }
+        Err(_) => {
+            write_out(encode_err(5, "raft-rs panicked in create"), out, out_len);
             std::ptr::null_mut()
         }
     }
@@ -462,9 +467,9 @@ pub extern "C" fn raft_ffi_create(
 #[no_mangle]
 pub extern "C" fn raft_ffi_destroy(handle: *mut c_void) {
     if !handle.is_null() {
-        unsafe {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             drop(Box::from_raw(handle as *mut RaftHandle));
-        }
+        }));
     }
 }
 
@@ -487,13 +492,18 @@ pub extern "C" fn raft_ffi_call(
     } else {
         unsafe { slice::from_raw_parts(req, req_len) }
     };
-    match call_inner(h, op, input) {
-        Ok(buf) => {
+    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call_inner(h, op, input)));
+    match res {
+        Ok(Ok(buf)) => {
             write_out(buf, out, out_len);
             0
         }
-        Err(err_buf) => {
+        Ok(Err(err_buf)) => {
             write_out(err_buf, out, out_len);
+            1
+        }
+        Err(_) => {
+            write_out(encode_err(5, "raft-rs panicked in call"), out, out_len);
             1
         }
     }

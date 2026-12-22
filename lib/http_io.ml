@@ -39,21 +39,27 @@ let find_header_end s =
   in
   loop 0
 
-let rec read_once fd buf off len =
-  match Unix.read fd buf off len with
-  | n -> n
-  | exception Unix.Unix_error (Unix.EINTR, _, _) -> read_once fd buf off len
+let rec read_until ~deadline fd buf off len =
+  let rem = deadline -. Unix.gettimeofday () in
+  if rem <= 0.0 then Error `Timeout
+  else
+    match Unix.select [ fd ] [] [] (min rem 0.5) with
+    | [], _, _ -> read_until ~deadline fd buf off len
+    | _ :: _, _, _ -> (
+        match Unix.read fd buf off len with
+        | n -> Ok n
+        | exception Unix.Unix_error (Unix.EINTR, _, _) -> read_until ~deadline fd buf off len)
+    | exception Unix.Unix_error (Unix.EINTR, _, _) -> read_until ~deadline fd buf off len
 
-let read_exact fd dst start_off total_len =
+let read_exact ~deadline fd dst start_off total_len =
   let pos = ref start_off in
   let rec loop () =
     if !pos >= total_len then Ok ()
     else
-      let n = read_once fd dst !pos (total_len - !pos) in
-      if n = 0 then Error "truncated HTTP request body"
-      else (
-        pos := !pos + n;
-        loop ())
+      match read_until ~deadline fd dst !pos (total_len - !pos) with
+      | Error `Timeout -> Error (408, "Request Timeout", "HTTP request body timed out")
+      | Ok 0 -> Error (400, "Bad Request", "truncated HTTP request body")
+      | Ok n -> pos := !pos + n; loop ()
   in
   loop ()
 
@@ -107,6 +113,7 @@ type read_result =
   | Protocol_error of int * string * string
 
 let read_http_request fd =
+  let hdr_deadline = Unix.gettimeofday () +. 4.0 in
   let hdr_buf = Buffer.create 4096 in
   let chunk = Bytes.create 8192 in
   let rec read_headers () =
@@ -117,13 +124,15 @@ let read_http_request fd =
         if Buffer.length hdr_buf > max_header_bytes then
           Error (431, "Request Header Fields Too Large", "HTTP headers too large")
         else
-          let n = read_once fd chunk 0 (Bytes.length chunk) in
-          if n = 0 then
-            if Buffer.length hdr_buf = 0 then Error (0, "", "")
-            else Error (400, "Bad Request", "incomplete HTTP request headers")
-          else (
-            Buffer.add_subbytes hdr_buf chunk 0 n;
-            read_headers ())
+          match read_until ~deadline:hdr_deadline fd chunk 0 (Bytes.length chunk) with
+          | Error `Timeout ->
+              Error (408, "Request Timeout", "HTTP request headers timed out")
+          | Ok 0 ->
+              if Buffer.length hdr_buf = 0 then Error (0, "", "")
+              else Error (400, "Bad Request", "incomplete HTTP request headers")
+          | Ok n ->
+              Buffer.add_subbytes hdr_buf chunk 0 n;
+              read_headers ()
   in
   match read_headers () with
   | Error (0, _, _) -> Empty_eof
@@ -172,12 +181,12 @@ let read_http_request fd =
                       let body_bytes = Bytes.create content_length in
                       Bytes.blit_string raw body_prefix_off body_bytes 0
                         body_prefix_len;
-                      match read_exact fd body_bytes body_prefix_len content_length with
+                      match read_exact ~deadline:(Unix.gettimeofday () +. 25.0) fd body_bytes body_prefix_len content_length with
                       | Ok () -> Ok (Bytes.unsafe_to_string body_bytes)
                       | Error msg -> Error msg
                   in
                   match body_result with
-                  | Error msg -> Protocol_error (400, "Bad Request", msg)
+                  | Error (code, reason, msg) -> Protocol_error (code, reason, msg)
                   | Ok body ->
                       let raw_path, raw_query =
                         match String.index_opt target '?' with

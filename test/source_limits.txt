@@ -2,7 +2,6 @@
 # path ceiling owner reason-and-planned-split. Ceilings may only fall.
 # The compensating check is test_source_limits: no file grows past its ceiling.
 lib/secondary_index.ml 555 storage extraction, update and query of one index kept together; split by field extraction vs query
-lib/net_peer.ml 1157 peer peer wire codec, server and client in one module; split codec, server and client
 lib/frame.ml 464 storage canonical codec for v1 and v2 frames; split reader/writer primitives from frame layout
 lib/reconstruct.ml 538 reconstruct three-pass fold, ordering and hashing; split ordering/hash from the fold
 lib/checkpoint.ml 968 storage checkpoint codec, storage and accelerated fold; split codec and accelerated fold
@@ -14,5 +13,4 @@ bin/recollect_project.ml 909 spike projector CLI with its own JSON decoder; reus
 bin/uf_event_demo.ml 1050 spike demo application script; split scenario steps
 test/test_recollect.ml 881 spike model suite; split by contract
 test/test_crash_recovery.ml 599 spike real process crash suite; split by scenario
-test/test_replication_sim.ml 1575 spike replication simulation suite; split by scenario
 test/test_fast_follows.ml 570 spike index, checkpoint and projector suite; split by component
