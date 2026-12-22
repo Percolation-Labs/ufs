@@ -1,1 +1,1 @@
-{"format":0,"event_kind":"card.claimed","operation_id":"b383d97f224bc067368265846c91d4e4","expected_board":"86807b27ac6eae47b9aeb480a5118f71feda5fe4","observed_at":1797971364,"request":{"args":["claim","ufs","onboarding-docs-and-single-node","gemini"],"attached":[]}}
+{"format":0,"event_kind":"card.claimed","operation_id":"46724c86fea3a5471807a2bfafd30580","expected_board":"1e0ba6748468016da1a77b25f783b1ca3c41216c","observed_at":1797971364,"request":{"args":["claim","ufs","console-bearer-auth","gemini"],"attached":[]}}
