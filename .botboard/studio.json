@@ -61,8 +61,8 @@
     {
       "id": "cluster",
       "module": "cluster",
-      "name": "Replication & Ownership",
-      "summary": "Owns ensemble agreement, persisted fencing, partial-tail recovery and authoritative repair.",
+      "name": "Replication & Consensus",
+      "summary": "Owns the sans-I/O Raft consensus seam (tikv/raft-rs RawNode), linearizable read barriers, streaming snapshots and safe membership transitions.",
       "files": [
         "lib/model/cluster.mli",
         "lib/model/cluster.ml"
@@ -113,7 +113,7 @@
       "id": "cluster-peer",
       "from": "cluster",
       "to": "peer",
-      "name": "Drives 6-RPC quorum & repair"
+      "name": "Drives Raft consensus, read barriers & snapshots"
     },
     {
       "id": "reconstruct-storage",
