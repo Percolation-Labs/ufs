@@ -197,24 +197,6 @@ let cmd_verify nodes =
     Printf.printf "\nPASS: %d/%d nodes have identical BLAKE2B-256 digests.\n%!" (List.length nodes) (List.length nodes)
   else fail "cluster /v1/verify parity check failed"
 
-let cmd_metrics nodes node_opt =
-  let targets =
-    match node_opt with
-    | None -> nodes
-    | Some id -> (
-        match List.find_opt (fun n -> n.id = id) nodes with
-        | Some n -> [ n ]
-        | None -> fail (Printf.sprintf "node %d not found" id))
-  in
-  List.iter
-    (fun n ->
-      Printf.printf "=== node %d (%s:%d) /metrics ===\n" n.id n.host n.http_port;
-      match http_req ~timeout:2.0 n ~meth:"GET" ~path:"/metrics" () with
-      | Ok (200, b) -> print_string b; flush stdout
-      | Ok (c, b) -> Printf.printf "HTTP %d: %s\n%!" c b
-      | Error e -> Printf.printf "ERROR: %s\n%!" e)
-    targets
-
 let pick_node nodes node_opt =
   match node_opt with
   | Some id -> (

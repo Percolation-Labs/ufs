@@ -12,7 +12,7 @@ let usage () =
 {|Usage: recollect_raft <command> [options]
 
 Local Topology:
-  local up      [--nodes 5] [--dir PATH] [--base-port 7421] [--raft-port 7521] [--fault-api]
+  local up      [--nodes 5] [--dir PATH] [--base-port 7421] [--raft-port 7521] [--fault-api] [--otel-endpoint URL]
   local down    [--dir PATH] [--clean]
   local kill    <node-id> [--dir PATH]
   local restart <node-id> [--dir PATH]
@@ -28,7 +28,7 @@ Kubernetes (kind) Topology:
 Observability & Control (targets --dir local by default, or pass --kind or --nodes id@host:port,...):
   status        Show live Raft role, leader, term, WAL, LSN, /ready & faults table
   watch         Live-refresh status dashboard [--interval 1.0]
-  metrics       Print Prometheus /metrics [--node ID]
+  otel          Inspect OpenTelemetry OTLP metrics or traces [--traces] [--raw] [--node ID]
   verify        Verify byte-for-byte BLAKE2B-256 parity across all nodes
   write         Append a durable record (--key K --payload P [--node ID] [--req-id R])
   read          Read an entity (--key K [--node ID] [--stale])
@@ -63,12 +63,14 @@ let parse_args argv specs =
 let run_local sub argv =
   let dir = ref default_dir and count = ref 5 and base_port = ref 7421 and raft_port = ref 7521 in
   let fault_api = ref false and clean = ref false and lines = ref 40 in
+  let otel_endpoint = ref (Sys.getenv_opt "OTEL_EXPORTER_OTLP_ENDPOINT") in
   let suite = ref "all" and rounds = ref 40 and workers = ref 4 and seed = ref 42 in
   let stream = ref "uf.events" and lineage = ref "recollect-local-v1" in
   let specs = [
     ("--dir", Arg.Set_string dir, ""); ("--nodes", Arg.Set_int count, "");
     ("--base-port", Arg.Set_int base_port, ""); ("--raft-port", Arg.Set_int raft_port, "");
-    ("--fault-api", Arg.Set fault_api, ""); ("--clean", Arg.Set clean, "");
+    ("--fault-api", Arg.Set fault_api, ""); ("--otel-endpoint", Arg.String (fun s -> otel_endpoint := Some s), "");
+    ("--clean", Arg.Set clean, "");
     ("--lines", Arg.Set_int lines, ""); ("--suite", Arg.Set_string suite, "");
     ("--rounds", Arg.Set_int rounds, ""); ("--workers", Arg.Set_int workers, "");
     ("--seed", Arg.Set_int seed, ""); ("--stream", Arg.Set_string stream, "");
@@ -78,7 +80,7 @@ let run_local sub argv =
   match sub with
   | "up" ->
       Raft_ctl_local.local_up ~dir:!dir ~count:!count ~base_port:!base_port ~raft_base:!raft_port
-        ~fault_api:!fault_api ~stream:!stream ~lineage:!lineage
+        ~fault_api:!fault_api ~otel_endpoint:!otel_endpoint ~stream:!stream ~lineage:!lineage
   | "down" -> Raft_ctl_local.local_down ~dir:!dir ~clean:!clean
   | "kill" -> (
       match pos with
@@ -128,12 +130,13 @@ let run_ctl cmd argv =
   let interval = ref 1.0 and key = ref "" and payload = ref "" and req_id = ref None in
   let entity_type = ref "kv" and stale = ref false and target_id = ref 0 in
   let side_a = ref "" and side_b = ref "" and drop = ref None and dup = ref None in
-  let delay = ref None and pause = ref None in
+  let delay = ref None and pause = ref None and show_traces = ref false and raw = ref false in
   let specs = [
     ("--kind", Arg.Set use_kind, ""); ("--dir", Arg.Set_string dir, "");
     ("--cluster", Arg.Set_string cluster, ""); ("--kubeconfig", Arg.Set_string kubeconfig, "");
     ("--nodes", Arg.String (fun s -> nodes_opt := Some s), "");
     ("--node", Arg.Int (fun n -> node_opt := Some n), "");
+    ("--traces", Arg.Set show_traces, ""); ("--raw", Arg.Set raw, "");
     ("--interval", Arg.Set_float interval, ""); ("--key", Arg.Set_string key, "");
     ("--payload", Arg.Set_string payload, ""); ("--req-id", Arg.String (fun s -> req_id := Some s), "");
     ("--type", Arg.Set_string entity_type, ""); ("--stale", Arg.Set stale, "");
@@ -149,7 +152,7 @@ let run_ctl cmd argv =
       match cmd with
       | "status" -> print_status_table ~label nodes
       | "watch" -> cmd_watch ~label ~interval_s:!interval nodes
-      | "metrics" -> cmd_metrics nodes !node_opt
+      | "otel" -> Raft_ctl_otel.cmd_otel nodes ~node_opt:!node_opt ~show_traces:!show_traces ~raw:!raw
       | "verify" -> cmd_verify nodes
       | "write" ->
           if !key = "" || !payload = "" then fail "write requires --key K --payload P";

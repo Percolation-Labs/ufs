@@ -35,6 +35,7 @@ type full_status = Http_raft_types.full_status = {
 type ops = {
   full_status : unit -> full_status;
   ready_check : unit -> (unit, string) result;
+  otel_traces : unit -> Http_json.json;
   transfer_leader : target_id:Raft_core.node_id -> (unit, string) result;
   trigger_snapshot : unit -> (Raft_core.snapshot_meta, string) result;
   propose_conf_change :
@@ -268,14 +269,16 @@ let handle ops (req : request) =
   match (req.meth, req.path) with
   | "GET", "/ready" ->
       let ready_res = ops.ready_check () in
-      Some (Http_raft_metrics.raft_ready ~ready_res ~status:(ops.full_status ()))
-  | "GET", "/metrics" -> Some (Http_raft_metrics.raft_metrics (ops.full_status ()))
+      Some (Http_raft_otel.raft_ready ~ready_res ~status:(ops.full_status ()))
+  | "GET", "/v1/otel/metrics" -> Some (Http_raft_otel.raft_metrics_response (ops.full_status ()))
+  | "GET", "/v1/otel/traces" -> Some (json_response (ops.otel_traces ()))
   | "GET", "/v1/raft/status" -> Some (handle_status ops)
   | "POST", "/v1/raft/transfer-leader" -> Some (handle_transfer_leader ops req)
   | "POST", "/v1/raft/snapshot" -> Some (handle_snapshot ops req)
   | "POST", "/v1/raft/conf-change" -> Some (handle_conf_change ops req)
   | "POST", "/v1/raft/faults" -> Some (handle_faults ops req)
-  | _, ("/ready" | "/metrics" | "/v1/raft/status" | "/v1/raft/transfer-leader"
-       | "/v1/raft/snapshot" | "/v1/raft/conf-change" | "/v1/raft/faults") ->
+  | _, ("/ready" | "/v1/otel/metrics" | "/v1/otel/traces" | "/v1/raft/status"
+       | "/v1/raft/transfer-leader" | "/v1/raft/snapshot" | "/v1/raft/conf-change"
+       | "/v1/raft/faults") ->
       Some (method_not_allowed ())
   | _ -> None

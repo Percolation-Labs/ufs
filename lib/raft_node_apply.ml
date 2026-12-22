@@ -59,6 +59,8 @@ type t = {
   mutable read_seq : int;
   mutable conf_seq : int;
   mutable stop_flag : bool;
+  tracer : Otel.tracer;
+  mutable otel_exporter : Otel.exporter option;
 }
 
 let with_store t f =
@@ -69,29 +71,20 @@ let encode_peer_context = Raft_node_files.encode_peer_context
 let parse_peer_context = Raft_node_files.parse_peer_context
 
 let add_write_waiter t key w =
-  let existing = Option.value (Hashtbl.find_opt t.write_waiters key) ~default:[] in
-  Hashtbl.replace t.write_waiters key (w :: existing)
+  Hashtbl.replace t.write_waiters key (w :: Option.value (Hashtbl.find_opt t.write_waiters key) ~default:[])
 
 let remove_write_waiter t key w =
   match Hashtbl.find_opt t.write_waiters key with
   | None -> ()
   | Some ws ->
-      let rest = List.filter (fun x -> x != w) ws in
-      if rest = [] then Hashtbl.remove t.write_waiters key
-      else Hashtbl.replace t.write_waiters key rest
+      match List.filter (fun x -> x != w) ws with
+      | [] -> Hashtbl.remove t.write_waiters key | rest -> Hashtbl.replace t.write_waiters key rest
 
 let wake_write t key outcomes =
-  match Hashtbl.find_opt t.write_waiters key with
-  | None -> ()
-  | Some ws ->
+  Option.iter (fun ws ->
       Hashtbl.remove t.write_waiters key;
-      List.iter
-        (fun w ->
-          Mutex.lock w.mu;
-          w.result <- Some outcomes;
-          Condition.broadcast w.cond;
-          Mutex.unlock w.mu)
-        ws
+      List.iter (fun w -> Mutex.lock w.mu; w.result <- Some outcomes; Condition.broadcast w.cond; Mutex.unlock w.mu) ws)
+    (Hashtbl.find_opt t.write_waiters key)
 
 let wake_conf_waiters t res =
   Hashtbl.iter
@@ -157,6 +150,8 @@ let maybe_compact t =
     ignore (export_and_compact t)
 
 let install_snapshot t (meta : snapshot_meta) leader_opt =
+  let t0 = Otel.now_ns () in
+  let ok =
   match (t.transport, leader_opt) with
   | Some tr, Some peer_id ->
       let rec fetch n =
@@ -185,6 +180,10 @@ let install_snapshot t (meta : snapshot_meta) leader_opt =
                   t.snapshots_installed <- t.snapshots_installed + 1;
                   true))
   | _ -> false
+  in
+  Otel.record_span t.tracer ~name:"raft.install_snapshot" ~start_ns:t0 ~ok
+    ~attrs:[ ("raft.node_id", `Int t.node_id); ("raft.snapshot.index", `Int meta.index) ] ();
+  ok
 
 let apply_transport_conf_change t (cc : conf_change) =
   match t.transport with

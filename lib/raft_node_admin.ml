@@ -59,21 +59,29 @@ let full_status t : Http_raft.full_status =
       })
 
 let transfer_leader t ~target_id =
-  if target_id <= 0L then Error "target_id must be positive"
-  else (
-    Mutex.lock t.raft_mu;
-    let res =
-      if t.faults.paused then Error "node is paused"
-      else if (Raft_rs.status t.engine).role <> Leader then Error "not leader"
-      else (
-        Raft_rs.transfer_leader t.engine ~transferee:target_id;
-        process_ready t;
-        Ok ())
-    in
-    Mutex.unlock t.raft_mu;
-    res)
+  let t0 = Otel.now_ns () in
+  let res =
+    if target_id <= 0L then Error "target_id must be positive"
+    else (
+      Mutex.lock t.raft_mu;
+      let r =
+        if t.faults.paused then Error "node is paused"
+        else if (Raft_rs.status t.engine).role <> Leader then Error "not leader"
+        else (
+          Raft_rs.transfer_leader t.engine ~transferee:target_id;
+          process_ready t;
+          Ok ())
+      in
+      Mutex.unlock t.raft_mu;
+      r)
+  in
+  Otel.record_span t.tracer ~name:"raft.transfer_leader" ~start_ns:t0 ~ok:(Result.is_ok res)
+    ~status_msg:(match res with Ok () -> "" | Error e -> e)
+    ~attrs:[ ("raft.node_id", `Int t.node_id); ("raft.target_id", `Int target_id) ] ();
+  res
 
 let trigger_snapshot t =
+  let t0 = Otel.now_ns () in
   Mutex.lock t.raft_mu;
   let res =
     match export_and_compact t with
@@ -85,6 +93,9 @@ let trigger_snapshot t =
         Ok meta
   in
   Mutex.unlock t.raft_mu;
+  Otel.record_span t.tracer ~name:"raft.snapshot" ~start_ns:t0 ~ok:(Result.is_ok res)
+    ~status_msg:(match res with Ok _ -> "" | Error e -> e)
+    ~attrs:[ ("raft.node_id", `Int t.node_id) ] ();
   res
 
 let propose_conf_change t ~action ~node_id ~host ~raft_port =
@@ -141,6 +152,7 @@ let admin_handler ~ready_check t =
     {
       full_status = (fun () -> full_status t);
       ready_check;
+      otel_traces = (fun () -> Otel.recent_traces_json t.tracer);
       transfer_leader = transfer_leader t;
       trigger_snapshot = (fun () -> trigger_snapshot t);
       propose_conf_change = propose_conf_change t;

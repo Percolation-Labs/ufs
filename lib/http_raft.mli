@@ -1,5 +1,5 @@
-(** HTTP control, observability, and fault-injection endpoints under
-    [/v1/raft/*], [/ready], and [/metrics]. *)
+(** HTTP control, OpenTelemetry (OTLP JSON), and fault-injection endpoints
+    under [/v1/raft/*], [/v1/otel/*], and [/ready]. *)
 
 type full_status = Http_raft_types.full_status = {
   node_id : Raft_core.node_id;
@@ -32,6 +32,7 @@ type full_status = Http_raft_types.full_status = {
 type ops = {
   full_status : unit -> full_status;
   ready_check : unit -> (unit, string) result;
+  otel_traces : unit -> Http_json.json;
   transfer_leader : target_id:Raft_core.node_id -> (unit, string) result;
   trigger_snapshot : unit -> (Raft_core.snapshot_meta, string) result;
   propose_conf_change :
@@ -46,5 +47,6 @@ type ops = {
 }
 
 val handle : ops -> Http_types.request -> Http_types.response option
-(** Dispatch [/ready], [/metrics], [/v1/raft/status], [/v1/raft/transfer-leader],
-    [/v1/raft/snapshot], [/v1/raft/conf-change], and [/v1/raft/faults]. *)
+(** Dispatch [/ready], [/v1/otel/metrics], [/v1/otel/traces], [/v1/raft/status],
+    [/v1/raft/transfer-leader], [/v1/raft/snapshot], [/v1/raft/conf-change],
+    and [/v1/raft/faults]. *)

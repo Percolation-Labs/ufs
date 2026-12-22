@@ -22,7 +22,8 @@ Requirements for local `kind` recipes: Docker, `kind`, `kubectl`, `curl`, and
 
 For the guided walkthrough using the unified `recollect_raft` CLI (covering both
 local 5-node topologies and `kind`, live `watch` observability, `/ready`,
-`/metrics`, and running both smoke and adversarial chaos suites), see
+OpenTelemetry OTLP metrics/traces, and running both smoke and adversarial chaos
+suites), see
 [How to test distributed Recollect](../../docs/testing-distributed-recollect.md).
 
 ## Single-node StatefulSet (local kind)

@@ -46,6 +46,7 @@ let guarded_read (backend : backend) req f =
              [ ("outcome", Http_json.JString "unresolved"); ("error", Http_json.JString reason) ])
 
 let handle_request_with ?backend ~index_for store (req : request) =
+  Otel.with_request_headers req.headers (fun () ->
   let backend = Option.value backend ~default:(Http_types.local_backend store) in
   if String.starts_with ~prefix:"/v1/raft/" req.path then
     match backend.raft_admin req with
@@ -64,11 +65,18 @@ let handle_request_with ?backend ~index_for store (req : request) =
   | "GET", "/ready" -> (
       match backend.raft_admin req with
       | Some resp -> resp
-      | None -> backend.with_store Http_raft_metrics.single_node_ready)
-  | "GET", "/metrics" -> (
+      | None -> backend.with_store Http_raft_otel.single_node_ready)
+  | "GET", "/v1/otel/metrics" -> (
       match backend.raft_admin req with
       | Some resp -> resp
-      | None -> backend.with_store Http_raft_metrics.single_node_metrics)
+      | None -> backend.with_store Http_raft_otel.single_node_metrics_response)
+  | "GET", "/v1/otel/traces" -> (
+      match backend.raft_admin req with
+      | Some resp -> resp
+      | None ->
+          backend.with_store (fun s ->
+              let tr = Otel.create_tracer ~resource_attrs:(Http_raft_otel.single_resource_attrs (Disk_store.stats s)) in
+              Http_raft_otel.raft_traces_response tr))
   | "POST", "/v1/append" -> handle_append backend store req
   | "POST", "/v1/append-batch" -> handle_append_batch backend store req
   | "GET", "/v1/entity" -> guarded_read backend req (fun s -> handle_entity s req)
@@ -81,11 +89,12 @@ let handle_request_with ?backend ~index_for store (req : request) =
   | "GET", "/v1/reconstruct" -> guarded_read backend req (fun s -> handle_reconstruct s req)
   | "GET", "/v1/replay" -> guarded_read backend req (fun s -> handle_replay s req)
   | "GET", "/v1/verify" -> handle_verify backend
-  | _, ("/" | "/health" | "/ready" | "/metrics" | "/v1/append" | "/v1/append-batch" | "/v1/entity"
+  | _, ("/" | "/health" | "/ready" | "/v1/otel/metrics" | "/v1/otel/traces"
+       | "/v1/append" | "/v1/append-batch" | "/v1/entity"
        | "/v1/keys" | "/v1/index" | "/v1/graph" | "/v1/checkpoints" | "/v1/checkpoint"
        | "/v1/history" | "/v1/reconstruct" | "/v1/replay" | "/v1/verify") ->
       method_not_allowed ()
-  | _ -> not_found ()
+  | _ -> not_found ())
 
 let handle_request ?backend ?index store (req : request) =
   let index_for s =

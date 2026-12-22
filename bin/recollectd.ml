@@ -71,7 +71,7 @@ let serve ~host ~port ~dir store backend close =
 let start ~dir ~host ~port ~stream ~max_bytes ~max_segment_bytes ~peers ~qa ~epoch
     ~raft_id ~raft_port ~raft_peers ~raft_lineage ~raft_compact_after ~raft_fault_api
     ~raft_tick_ms ~raft_election_ticks ~raft_heartbeat_ticks
-    ~raft_write_timeout_ms ~raft_read_timeout_ms =
+    ~raft_write_timeout_ms ~raft_read_timeout_ms ~otel_endpoint ~otel_interval_ms =
   match (raft_id, peers) with
   | Some node_id, [] -> (
       if raft_peers = [] then fail "--raft-id requires --raft-peers";
@@ -86,7 +86,8 @@ let start ~dir ~host ~port ~stream ~max_bytes ~max_segment_bytes ~peers ~qa ~epo
           ~fault_api_enabled:raft_fault_api
           ?tick_ms:raft_tick_ms ?election_ticks:raft_election_ticks
           ?heartbeat_ticks:raft_heartbeat_ticks
-          ?write_timeout_ms:raft_write_timeout_ms ?read_timeout_ms:raft_read_timeout_ms ()
+          ?write_timeout_ms:raft_write_timeout_ms ?read_timeout_ms:raft_read_timeout_ms
+          ?otel_endpoint ~otel_interval_ms ()
       with
       | Error e -> fail e
       | Ok node ->
@@ -96,7 +97,17 @@ let start ~dir ~host ~port ~stream ~max_bytes ~max_segment_bytes ~peers ~qa ~epo
   | None, [] -> (
       match Disk_store.open_store ~dir ?max_bytes ?max_segment_bytes ~stream () with
       | Error e -> fail e
-      | Ok store -> serve ~host ~port ~dir store None (fun () -> Disk_store.close store))
+      | Ok store ->
+          let exp =
+            match otel_endpoint with
+            | Some ep when String.trim ep <> "" ->
+                let tr = Otel.create_tracer ~resource_attrs:(Http_raft_otel.single_resource_attrs (Disk_store.stats store)) in
+                (match Otel.start_exporter ~endpoint:ep ~interval_ms:otel_interval_ms ~tracer:tr
+                         ~metrics_fn:(fun () -> Http_raft_otel.single_node_metrics_json store) with
+                | Ok e -> Some e | Error msg -> fail msg)
+            | _ -> None
+          in
+          serve ~host ~port ~dir store None (fun () -> Option.iter Otel.stop_exporter exp; Disk_store.close store))
   | None, peers -> (
       if max_bytes <> None || max_segment_bytes <> None then
         fail "cluster mode configures storage capacity on peers; local size flags are unsupported";
@@ -128,6 +139,7 @@ let () =
   let raft_lineage = ref None and raft_compact_after = ref None and raft_fault_api = ref false in
   let raft_tick_ms = ref None and raft_election_ticks = ref None and raft_heartbeat_ticks = ref None in
   let raft_write_timeout_ms = ref None and raft_read_timeout_ms = ref None in
+  let otel_endpoint = ref (Sys.getenv_opt "OTEL_EXPORTER_OTLP_ENDPOINT") and otel_interval_ms = ref 5000 in
   let specs =
     [
       ("--host", Arg.Set_string host, "ADDRESS Listen address (default: 127.0.0.1)");
@@ -147,6 +159,8 @@ let () =
       ("--raft-write-timeout-ms", Arg.Int (fun n -> raft_write_timeout_ms := Some n), "MS Proposal/conf-change commit timeout in ms (default: 3000)");
       ("--raft-read-timeout-ms", Arg.Int (fun n -> raft_read_timeout_ms := Some n), "MS Linearizable ReadIndex timeout in ms (default: 2000)");
       ("--raft-fault-api", Arg.Set raft_fault_api, "Enable live Raft fault injection HTTP endpoint");
+      ("--otel-endpoint", Arg.String (fun s -> otel_endpoint := Some s), "URL OpenTelemetry OTLP/HTTP endpoint (or OTEL_EXPORTER_OTLP_ENDPOINT)");
+      ("--otel-interval-ms", Arg.Set_int otel_interval_ms, "MS OTLP push export interval in ms (default: 5000)");
       ("--peers", Arg.String (fun s -> peers := List.map peer (String.split_on_char ',' s)), "ENSEMBLE Legacy fixed-coordinator peers");
       ("--quorum", Arg.Int (fun n -> qa := Some n), "N Legacy quorum");
       ("--epoch", Arg.String (fun s -> epoch := Int64.of_string s), "N Legacy fixed epoch");
@@ -165,3 +179,4 @@ let () =
     ~raft_fault_api:!raft_fault_api ~raft_tick_ms:!raft_tick_ms
     ~raft_election_ticks:!raft_election_ticks ~raft_heartbeat_ticks:!raft_heartbeat_ticks
     ~raft_write_timeout_ms:!raft_write_timeout_ms ~raft_read_timeout_ms:!raft_read_timeout_ms
+    ~otel_endpoint:!otel_endpoint ~otel_interval_ms:!otel_interval_ms

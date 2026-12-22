@@ -53,6 +53,8 @@ val start :
   ?heartbeat_ticks:int ->
   ?write_timeout_ms:int ->
   ?read_timeout_ms:int ->
+  ?otel_endpoint:string ->
+  ?otel_interval_ms:int ->
   unit ->
   (t, string) result
 

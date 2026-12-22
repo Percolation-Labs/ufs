@@ -9,6 +9,7 @@ type local_cluster = {
   lineage : string;
   stream : string;
   fault_api : bool;
+  otel_endpoint : string option;
   nodes : (node * int) list;
 }
 
@@ -48,6 +49,7 @@ let save_cluster c =
         ("lineage", JString c.lineage);
         ("stream", JString c.stream);
         ("fault_api", JBool c.fault_api);
+        ("otel_endpoint", match c.otel_endpoint with Some ep -> JString ep | None -> JNull);
         ( "nodes",
           JArray
             (List.map
@@ -75,7 +77,8 @@ let load_cluster ~dir =
   | Some j ->
       let lineage = Option.value (jstr "lineage" j) ~default:"recollect-local-v1"
       and stream = Option.value (jstr "stream" j) ~default:"uf.events"
-      and fault_api = Option.value (jbool "fault_api" j) ~default:false in
+      and fault_api = Option.value (jbool "fault_api" j) ~default:false
+      and otel_endpoint = jstr "otel_endpoint" j in
       let parse_item nj =
         match (jint "id" nj, jstr "host" nj, jint "http_port" nj, jint "raft_port" nj, jint "pid" nj) with
         | Some id, Some host, Some http_port, Some raft_port, Some pid ->
@@ -83,9 +86,9 @@ let load_cluster ~dir =
         | _ -> None
       in
       let nodes = jlist "nodes" j |> List.filter_map parse_item in
-      { dir; lineage; stream; fault_api; nodes }
+      { dir; lineage; stream; fault_api; otel_endpoint; nodes }
 
-let spawn_node ~dir ~lineage ~stream ~fault_api ~peers (n : node) =
+let spawn_node ~dir ~lineage ~stream ~fault_api ~otel_endpoint ~peers (n : node) =
   let exe = find_bin "recollectd.exe" in
   let ndir = Filename.concat dir (Printf.sprintf "node-%d" n.id) in
   mkdir_p ndir;
@@ -110,6 +113,7 @@ let spawn_node ~dir ~lineage ~stream ~fault_api ~peers (n : node) =
       "--raft-compact-after"; "32";
     ]
     @ (if fault_api then [ "--raft-fault-api" ] else [])
+    @ (match otel_endpoint with Some ep when String.trim ep <> "" -> [ "--otel-endpoint"; ep ] | _ -> [])
   in
   let pid = Unix.create_process exe (Array.of_list args) Unix.stdin log_fd log_fd in
   Unix.close log_fd;
@@ -147,7 +151,7 @@ let local_down ~dir ~clean =
     rm_rf dir;
     Printf.printf "Removed %s\n%!" dir)
 
-let local_up ~dir ~count ~base_port ~raft_base ~fault_api ~stream ~lineage =
+let local_up ~dir ~count ~base_port ~raft_base ~fault_api ~otel_endpoint ~stream ~lineage =
   if count < 1 || count > 9 then fail "--nodes must be between 1 and 9";
   if Sys.file_exists (state_path dir) then local_down ~dir ~clean:false;
   mkdir_p dir;
@@ -156,9 +160,9 @@ let local_up ~dir ~count ~base_port ~raft_base ~fault_api ~stream ~lineage =
         { id = i + 1; host = "127.0.0.1"; http_port = base_port + i; raft_port = raft_base + i })
   in
   let spawned =
-    List.map (fun n -> (n, spawn_node ~dir ~lineage ~stream ~fault_api ~peers:nodes n)) nodes
+    List.map (fun n -> (n, spawn_node ~dir ~lineage ~stream ~fault_api ~otel_endpoint ~peers:nodes n)) nodes
   in
-  save_cluster { dir; lineage; stream; fault_api; nodes = spawned };
+  save_cluster { dir; lineage; stream; fault_api; otel_endpoint; nodes = spawned };
   wait_cluster_ready nodes;
   print_status_table ~label:(Printf.sprintf "Local Raft Cluster (%s)" dir) nodes;
   Printf.printf "\nNext commands:\n";
@@ -188,7 +192,8 @@ let local_restart ~dir ~node_id =
           stop_pid Sys.sigterm pid;
           Unix.sleepf 0.15;
           let new_pid =
-            spawn_node ~dir:c.dir ~lineage:c.lineage ~stream:c.stream ~fault_api:c.fault_api ~peers n
+            spawn_node ~dir:c.dir ~lineage:c.lineage ~stream:c.stream ~fault_api:c.fault_api
+              ~otel_endpoint:c.otel_endpoint ~peers n
           in
           Printf.printf "Restarted local node %d (pid %d)\n%!" node_id new_pid;
           (n, new_pid)))

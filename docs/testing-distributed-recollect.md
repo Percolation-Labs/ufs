@@ -31,7 +31,8 @@ to real 5-pod Kubernetes clusters:
    Exercises the real CRC32C Raft WAL (`lib/raft_wal.ml`), atomic `Disk_meta`
    v4 cursors, torn-tail truncation vs. fail-closed committed corruption,
    streaming sealed-segment snapshots, persistent dynamic peer endpoints,
-   `/ready`, `/metrics`, and concurrent identical-`request_id` waiters.
+   `/ready`, OpenTelemetry OTLP metrics/traces, and concurrent
+   identical-`request_id` waiters.
 3. **Live multi-process local cluster (`recollect_raft local`, `test_raft_cluster`, `test_raft_adversary`):**
    Runs five real `recollectd` OS processes over real TCP sockets and real disk
    directories, testing `SIGKILL` crashes, restarts, follower forwarding,
@@ -89,8 +90,15 @@ out of the box:
   or partitioned from quorum). Used by Kubernetes `readinessProbe`.
 - `GET /health` — Process liveness check (`200 OK` once HTTP is bound). Used by
   Kubernetes `startupProbe` and `livenessProbe`.
-- `GET /metrics` — Prometheus text exposition format (`recollect_raft_*` and
-  `recollect_store_*` gauges and counters).
+- `GET /v1/otel/metrics` — OpenTelemetry OTLP/HTTP JSON (`resourceMetrics`)
+  for all `recollect.raft.*` and `recollect.store.*` gauges and monotonic sums.
+- `GET /v1/otel/traces` — OpenTelemetry OTLP/HTTP JSON (`resourceSpans`) for
+  recent Raft spans (`raft.append`, `raft.forward_append`, `raft.read_barrier`,
+  `raft.transfer_leader`, `raft.snapshot`, `raft.install_snapshot`) with W3C
+  `traceparent` propagation.
+- **OTLP push export:** pass `--otel-endpoint http://127.0.0.1:4318` (or set
+  `OTEL_EXPORTER_OTLP_ENDPOINT`) to push OTLP/HTTP JSON batches to any
+  OpenTelemetry Collector (`/v1/metrics` and `/v1/traces`).
 - `GET /v1/verify` — Full on-disk chain verification returning
   `(records, last_lsn, blake2b_256)`.
 - `POST /v1/raft/{transfer-leader,snapshot,conf-change,faults}` — Operator
@@ -138,8 +146,16 @@ Or run one-shot inspections:
 
 ```sh
 dune exec bin/recollect_raft.exe -- status
-dune exec bin/recollect_raft.exe -- metrics --node 1
+dune exec bin/recollect_raft.exe -- otel --node 1            # OpenTelemetry OTLP metrics
+dune exec bin/recollect_raft.exe -- otel --traces --node 1   # OpenTelemetry OTLP traces
 dune exec bin/recollect_raft.exe -- verify
+```
+
+To push live metrics and traces to a local OpenTelemetry Collector (for example
+Jaeger or Grafana `otel-lgtm` on `http://127.0.0.1:4318`):
+
+```sh
+dune exec bin/recollect_raft.exe -- local up --fault-api --otel-endpoint http://127.0.0.1:4318
 ```
 
 ### Experiment interactively (writes, reads, failover, partitions, kills)
@@ -216,7 +232,8 @@ temporary per-pod port-forwards automatically and cleans them up on exit:
 ```sh
 dune exec bin/recollect_raft.exe -- status --kind
 dune exec bin/recollect_raft.exe -- watch --kind
-dune exec bin/recollect_raft.exe -- metrics --kind --node 1
+dune exec bin/recollect_raft.exe -- otel --kind --node 1
+dune exec bin/recollect_raft.exe -- otel --kind --traces --node 1
 dune exec bin/recollect_raft.exe -- write --kind --node 4 --key k8s-key --payload durable-v1
 dune exec bin/recollect_raft.exe -- read --kind --node 2 --key k8s-key
 dune exec bin/recollect_raft.exe -- verify --kind
