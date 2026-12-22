@@ -1,0 +1,134 @@
+(* UF-compatible grants authorization middleware for Recollect HTTP servers. *)
+
+open Http_types
+open Http_json
+open Http_response
+
+type exposure = Public | Http | Internal
+type surface = All | Data | Admin
+
+type actor = Grant_jwt.actor = {
+  subject : string;
+  scopes : string list;
+  expires : int64;
+}
+
+type verifier = string -> (actor, string) result
+
+type mode =
+  | Off
+  | Hs256 of { secret : string; issuer : string; audience : string; scope_claim : string }
+  | Custom of verifier
+
+type config = {
+  mode : mode;
+  stream_grant : string option;
+}
+
+let off = { mode = Off; stream_grant = None }
+
+let valid_grant s =
+  s <> "" && String.for_all (fun c -> c >= '!' && c <= '~' && c <> '"' && c <> '\\') s
+
+let hs256_config ~secret ?(issuer = "uf-local") ?(audience = "recollect")
+    ?(scope_claim = "scope") ?stream_grant () =
+  if String.length secret < 32 then Error "HS256 auth requires secret >= 32 bytes"
+  else
+    match stream_grant with
+    | Some g when not (valid_grant g) -> Error ("invalid stream grant: " ^ g)
+    | _ -> Ok { mode = Hs256 { secret; issuer; audience; scope_claim }; stream_grant }
+
+let is_admin_path path =
+  String.starts_with ~prefix:"/v1/raft/" path
+  || String.starts_with ~prefix:"/v1/otel/" path
+  || path = "/v1/verify"
+
+let with_stream_grant stream_grant grants =
+  match stream_grant with
+  | Some g when g <> "" -> List.sort_uniq String.compare (g :: grants)
+  | _ -> grants
+
+let required_grants ?stream_grant ~meth ~path () =
+  match (meth, path) with
+  | "GET", ("/health" | "/ready") -> Some (Public, [])
+  | "GET", "/" -> Some (Http, [ "recollect:read" ])
+  | "POST", ("/v1/append" | "/v1/append-batch") ->
+      Some (Http, with_stream_grant stream_grant [ "recollect:write" ])
+  | "POST", "/v1/checkpoint" ->
+      Some (Http, with_stream_grant stream_grant [ "recollect:checkpoint"; "recollect:write" ])
+  | "GET", ("/v1/entity" | "/v1/keys" | "/v1/index" | "/v1/graph"
+           | "/v1/checkpoints" | "/v1/history" | "/v1/reconstruct" | "/v1/replay") ->
+      Some (Http, with_stream_grant stream_grant [ "recollect:read" ])
+  | "GET", "/v1/verify" -> Some (Internal, [ "recollect:verify" ])
+  | "GET", ("/v1/otel/metrics" | "/v1/otel/traces") -> Some (Internal, [ "recollect:otel:read" ])
+  | "GET", "/v1/raft/status" -> Some (Internal, [ "recollect:admin:read" ])
+  | "POST", ("/v1/raft/transfer-leader" | "/v1/raft/snapshot") ->
+      Some (Internal, [ "recollect:admin:operate" ])
+  | "POST", "/v1/raft/conf-change" -> Some (Internal, [ "recollect:admin:membership" ])
+  | "POST", "/v1/raft/faults" -> Some (Internal, [ "recollect:admin:faults" ])
+  | _ -> None
+
+let unauthorized msg =
+  json_response ~status:401 ~reason:"Unauthorized"
+    (JObject [ ("error", JString msg) ])
+
+let forbidden msg =
+  json_response ~status:403 ~reason:"Forbidden"
+    (JObject [ ("error", JString msg) ])
+
+let extract_bearer headers =
+  match
+    List.find_map
+      (fun (k, v) -> if String.lowercase_ascii (String.trim k) = "authorization" then Some (String.trim v) else None)
+      headers
+  with
+  | None -> Error "missing Authorization bearer token"
+  | Some v ->
+      if String.length v > 7 && String.lowercase_ascii (String.sub v 0 7) = "bearer " then
+        let tok = String.trim (String.sub v 7 (String.length v - 7)) in
+        if tok = "" || String.contains tok ' ' then Error "malformed bearer token" else Ok tok
+      else Error "Authorization header must use Bearer scheme"
+
+let verify_token mode tok =
+  match mode with
+  | Off -> Ok { subject = "anonymous"; scopes = []; expires = Int64.max_int }
+  | Hs256 { secret; issuer; audience; scope_claim } ->
+      Grant_jwt.verify_hs256 ~secret ~issuer ~audience ~scope_claim tok
+  | Custom fn -> fn tok
+
+let surface_allows ~surface ~path =
+  match surface with
+  | All -> true
+  | Data -> not (is_admin_path path)
+  | Admin -> path = "/health" || path = "/ready" || is_admin_path path
+
+let authorize cfg ~surface (req : request) =
+  if not (surface_allows ~surface ~path:req.path) then Error (not_found ())
+  else
+    match cfg.mode with
+    | Off -> Ok None
+    | Hs256 _ | Custom _ -> (
+        match required_grants ?stream_grant:cfg.stream_grant ~meth:req.meth ~path:req.path () with
+        | Some (Public, []) -> Ok None
+        | None -> (
+            (* Unknown paths/methods still require a valid token so unauthenticated
+               callers cannot probe internal endpoints. *)
+            match extract_bearer req.headers with
+            | Error msg -> Error (unauthorized msg)
+            | Ok tok -> (
+                match verify_token cfg.mode tok with
+                | Error msg -> Error (unauthorized msg)
+                | Ok actor -> Ok (Some actor)))
+        | Some (_, needed) -> (
+            match extract_bearer req.headers with
+            | Error msg -> Error (unauthorized msg)
+            | Ok tok -> (
+                match verify_token cfg.mode tok with
+                | Error msg -> Error (unauthorized msg)
+                | Ok actor ->
+                    let missing = List.filter (fun g -> not (List.mem g actor.scopes)) needed in
+                    if missing = [] then Ok (Some actor)
+                    else
+                      Error
+                        (forbidden
+                           (Printf.sprintf "missing required grant(s): %s" (String.concat ", " missing))))))

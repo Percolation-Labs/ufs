@@ -130,16 +130,20 @@ replication (`:7520`) is a distinct cluster-internal boundary:
 
 ## 6. Phased Fast-Follow Implementation Plan
 
-1. **Phase 1 — JWT/OIDC & Grants on `:7420`:**
-   Add `lib/grant_auth.{mli,ml}` (supporting OIDC JWKS `RS256` and dev `HS256`
-   matching `uf/runtime/auth.ml`), enforce the grant table above behind
-   `--auth-mode off|dev-hs256|oidc`, and add `--admin-port` to separate
-   `/v1/raft/*` and `/v1/otel/*` from data-plane `:7420`.
-2. **Phase 2 — Live Revocation & UF Sink End-to-End:**
-   Wire `Grant_verifier.S` revocation checks, verify `UF_RECOLLECT_TOKEN`
-   end-to-end with UF's `test/recollect.ml` suite against a 5-node Raft
-   cluster, and assert revoked-grant parking behavior.
-3. **Phase 3 — Peer & Client TLS/mTLS:**
-   Enable TLS on `:7420` and mTLS with SAN-to-`node_id` verification on `:7520`,
-   and add cert-manager / K8s Secret mounts + `NetworkPolicy` to
-   `deploy/kubernetes/raft-manifest.yaml`.
+1. **Phase 1 — Grants Middleware, Dev HS256 & `--admin-port` (Implemented on `feat/grants-auth-phase1`):**
+   Added pure-OCaml zero-dependency `lib/grant_jwt.ml` (RFC-verified SHA-256 /
+   HMAC-SHA256 / Base64url / HS256 JWT matching `uf/runtime/auth.ml`) and
+   `lib/grant_auth.{mli,ml}` enforcing the grant table above behind
+   `--auth-mode off|dev-hs256`, monotonic `--auth-stream-grant`, `--admin-port`
+   surface separation, `recollect_raft token` / `--token`, and adversarial
+   break-tests in `test/test_grant_auth.ml`. OIDC `RS256` JWKS verification
+   plugs directly into `Grant_auth.Custom` without changing `Http_server` or
+   the grant table.
+2. **Phase 2 — OIDC `RS256` JWKS & Live Revocation:**
+   Plug OIDC `RS256` JWKS + `Grant_verifier.S` live revocation into
+   `Grant_auth.Custom`, and verify `UF_RECOLLECT_TOKEN` end-to-end with UF's
+   `test/recollect.ml` suite against a 5-node Raft cluster.
+3. **Phase 3 — Infrastructure or In-Binary TLS/mTLS:**
+   Use Kubernetes service mesh / encrypted CNI (Cilium WireGuard / Linkerd) and
+   encrypted volumes (EBS KMS / GCP CMEK) for most deployments, or optionally
+   wrap `:7420` / `:7520` sockets with `ocaml-tls` SAN-to-`node_id` checks.

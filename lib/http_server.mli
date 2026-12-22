@@ -29,6 +29,7 @@ type backend = Http_types.backend = {
 
 val handle_request :
   ?backend:backend -> ?index:Secondary_index_live.t ->
+  ?auth:Grant_auth.config -> ?surface:Grant_auth.surface ->
   Disk_store.t -> request -> response
 (** Pure in-process HTTP request dispatcher for [GET /], [GET /health],
     [POST /v1/append], [POST /v1/append-batch], [GET /v1/entity],
@@ -42,6 +43,8 @@ val serve :
   ?stop:bool ref ->
   ?on_ready:(int -> unit) ->
   ?backend:backend ->
+  ?auth:Grant_auth.config ->
+  ?surface:Grant_auth.surface ->
   ?max_connections:int ->
   port:int ->
   Disk_store.t ->

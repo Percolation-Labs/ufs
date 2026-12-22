@@ -54,7 +54,7 @@ let parse_raft_id raw =
     | Some id when id > 0L -> id
     | _ -> raise (Arg.Bad "--raft-id requires a positive integer or 'auto'")
 
-let serve ~host ~port ~max_connections ~dir store backend close =
+let serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir store backend close =
   let stop = ref false in
   List.iter
     (fun signal -> Sys.set_signal signal (Sys.Signal_handle (fun _ -> stop := true)))
@@ -65,10 +65,43 @@ let serve ~host ~port ~max_connections ~dir store backend close =
       "recollectd listening on http://%s:%d dir=%s stream=%s lineage=%s committed_lsn=%Ld records=%d\n%!"
       host bound_port dir st.stream st.lineage st.committed_lsn st.record_count
   in
-  Fun.protect ~finally:close (fun () ->
-      Http_server.serve ~host ~stop ~on_ready ?backend ~max_connections ~port store)
+  let surface, admin_thread =
+    match admin_port with
+    | None -> (Grant_auth.All, None)
+    | Some ap ->
+        let on_admin_ready bp = Printf.printf "recollectd admin listening on http://%s:%d\n%!" admin_host bp in
+        let th =
+          Thread.create
+            (fun () ->
+              Http_server.serve ~host:admin_host ~stop ~on_ready:on_admin_ready ?backend ~auth
+                ~surface:Grant_auth.Admin ~max_connections ~port:ap store)
+            ()
+        in
+        (Grant_auth.Data, Some th)
+  in
+  Fun.protect
+    ~finally:(fun () ->
+      stop := true;
+      Option.iter (fun th -> try Thread.join th with _ -> ()) admin_thread;
+      close ())
+    (fun () ->
+      Http_server.serve ~host ~stop ~on_ready ?backend ~auth ~surface ~max_connections ~port store)
 
-let start ~dir ~host ~port ~max_connections ~stream ~max_bytes ~max_segment_bytes ~max_retry_entries ~peers ~qa ~epoch
+let build_auth ~mode ~secret ~issuer ~audience ~stream_grant =
+  match String.lowercase_ascii (String.trim mode) with
+  | "off" | "" -> Grant_auth.off
+  | "dev-hs256" | "hs256" ->
+      let sec =
+        match secret with
+        | Some s when s <> "" -> s
+        | _ -> ( match Sys.getenv_opt "UF_SECRET" with Some s when s <> "" -> s | _ -> fail "--auth-mode dev-hs256 requires --auth-secret or UF_SECRET (>= 32 bytes)" )
+      in
+      (match Grant_auth.hs256_config ~secret:sec ~issuer ~audience ?stream_grant () with
+      | Ok cfg -> cfg | Error e -> fail e)
+  | other -> fail ("unsupported --auth-mode (use off or dev-hs256): " ^ other)
+
+let start ~dir ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~stream ~max_bytes
+    ~max_segment_bytes ~max_retry_entries ~peers ~qa ~epoch
     ~raft_id ~raft_port ~raft_peers ~raft_lineage ~raft_compact_after ~raft_fault_api
     ~raft_tick_ms ~raft_election_ticks ~raft_heartbeat_ticks
     ~raft_write_timeout_ms ~raft_read_timeout_ms ~otel_endpoint ~otel_interval_ms =
@@ -91,8 +124,8 @@ let start ~dir ~host ~port ~max_connections ~stream ~max_bytes ~max_segment_byte
       with
       | Error e -> fail e
       | Ok node ->
-          serve ~host ~port ~max_connections ~dir (Raft_node.store node) (Some (Raft_node.backend node))
-            (fun () -> Raft_node.stop node))
+          serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir (Raft_node.store node)
+            (Some (Raft_node.backend node)) (fun () -> Raft_node.stop node))
   | Some _, _ :: _ -> fail "--raft-id cannot be combined with legacy --peers"
   | None, [] -> (
       match Disk_store.open_store ~dir ?max_bytes ?max_segment_bytes ?max_retry_entries ~stream () with
@@ -107,7 +140,8 @@ let start ~dir ~host ~port ~max_connections ~stream ~max_bytes ~max_segment_byte
                 | Ok e -> Some e | Error msg -> fail msg)
             | _ -> None
           in
-          serve ~host ~port ~max_connections ~dir store None (fun () -> Option.iter Otel.stop_exporter exp; Disk_store.close store))
+          serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir store None
+            (fun () -> Option.iter Otel.stop_exporter exp; Disk_store.close store))
   | None, peers -> (
       if max_bytes <> None || max_segment_bytes <> None then
         fail "cluster mode configures storage capacity on peers; local size flags are unsupported";
@@ -128,11 +162,15 @@ let start ~dir ~host ~port ~max_connections ~stream ~max_bytes ~max_segment_byte
               raft_admin = (fun _ -> None);
             }
           in
-          serve ~host ~port ~max_connections ~dir st (Some backend) (fun () -> Cluster_client.close client))
+          serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir st (Some backend)
+            (fun () -> Cluster_client.close client))
 
 let () =
   let dir = ref "./recollect-data" and host = ref "127.0.0.1" in
-  let port = ref 7420 and stream = ref "uf.events" and max_connections = ref 128 in
+  let port = ref 7420 and admin_host = ref "127.0.0.1" and admin_port = ref None in
+  let auth_mode = ref "off" and auth_secret = ref None and auth_issuer = ref "uf-local" in
+  let auth_audience = ref "recollect" and auth_stream_grant = ref None in
+  let stream = ref "uf.events" and max_connections = ref 128 in
   let max_bytes = ref None and max_segment_bytes = ref None and max_retry_entries = ref (Some 100_000) in
   let peers = ref [] and qa = ref None and epoch = ref 1L in
   let raft_id = ref None and raft_port = ref 7520 and raft_peers = ref [] in
@@ -145,6 +183,13 @@ let () =
       ("--host", Arg.Set_string host, "ADDRESS Listen address (default: 127.0.0.1)");
       ("--dir", Arg.Set_string dir, "PATH Store directory");
       ("--port", Arg.Set_int port, "PORT HTTP listen port (default: 7420)");
+      ("--admin-host", Arg.Set_string admin_host, "ADDRESS Separate admin listener host (default: 127.0.0.1)");
+      ("--admin-port", Arg.Int (fun n -> admin_port := Some n), "PORT Separate listener for /v1/raft/*, /v1/otel/*, /v1/verify");
+      ("--auth-mode", Arg.Set_string auth_mode, "MODE Grant auth mode: off | dev-hs256 (default: off)");
+      ("--auth-secret", Arg.String (fun s -> auth_secret := Some s), "SECRET HS256 signing secret >= 32 bytes (or UF_SECRET)");
+      ("--auth-issuer", Arg.Set_string auth_issuer, "ISS Expected JWT issuer (default: uf-local)");
+      ("--auth-audience", Arg.Set_string auth_audience, "AUD Expected JWT audience (default: recollect)");
+      ("--auth-stream-grant", Arg.String (fun s -> auth_stream_grant := Some s), "GRANT Optional extra stream grant required on data routes");
       ("--max-connections", Arg.Set_int max_connections, "N Max concurrent HTTP connections before 503 backpressure (default: 128)");
       ("--stream", Arg.Set_string stream, "NAME Stream identifier (default: uf.events)");
       ("--max-bytes", Arg.Int (fun n -> max_bytes := Some n), "BYTES Store capacity");
@@ -173,8 +218,11 @@ let () =
     "recollectd [--dir PATH] [--port PORT] [--raft-id ID --raft-port PORT --raft-lineage L --raft-peers ...]";
   if !peers = [] && (!qa <> None || !epoch <> 1L) then
     fail "--quorum/--epoch require --peers";
+  let auth = build_auth ~mode:!auth_mode ~secret:!auth_secret ~issuer:!auth_issuer
+    ~audience:!auth_audience ~stream_grant:!auth_stream_grant in
   Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
-  start ~dir:!dir ~host:!host ~port:!port ~max_connections:!max_connections ~stream:!stream ~max_bytes:!max_bytes
+  start ~dir:!dir ~host:!host ~port:!port ~admin_host:!admin_host ~admin_port:!admin_port ~auth
+    ~max_connections:!max_connections ~stream:!stream ~max_bytes:!max_bytes
     ~max_segment_bytes:!max_segment_bytes ~max_retry_entries:!max_retry_entries ~peers:!peers ~qa:!qa ~epoch:!epoch
     ~raft_id:!raft_id ~raft_port:!raft_port ~raft_peers:!raft_peers
     ~raft_lineage:!raft_lineage ~raft_compact_after:!raft_compact_after

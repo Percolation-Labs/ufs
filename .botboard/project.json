@@ -115,6 +115,9 @@
       "lib/http_raft_otel.ml",
       "lib/otel.mli",
       "lib/otel.ml",
+      "lib/grant_jwt.ml",
+      "lib/grant_auth.mli",
+      "lib/grant_auth.ml",
       "lib/http_io.mli",
       "lib/http_io.ml",
       "lib/net_peer.mli",
@@ -193,6 +196,7 @@
       "test/test_raft_cluster.ml",
       "test/test_raft_adversary.ml",
       "test/test_uf_raft_integration.ml",
+      "test/test_grant_auth.ml",
       "test/test_k8s_raft.ml",
       "test/test_source_limits.ml",
       "test/source_limits.txt"

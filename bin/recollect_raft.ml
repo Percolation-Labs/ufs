@@ -38,6 +38,7 @@ Observability & Control (targets --dir local by default, or pass --kind or --nod
   partition     Isolate two groups (--a 1,2 --b 3,4,5) [requires --fault-api]
   fault         Inject node faults (--node ID [--drop N] [--dup N] [--delay MS] [--pause|--unpause])
   heal          Clear all injected faults across the cluster
+  token         Mint a dev HS256 grant JWT (--sub S --grants "g1 g2" [--secret K | UF_SECRET] [--ttl 3600])
 |}
 
 let parse_int_csv s =
@@ -137,6 +138,7 @@ let run_ctl cmd argv =
     ("--kind", Arg.Set use_kind, ""); ("--dir", Arg.Set_string dir, "");
     ("--cluster", Arg.Set_string cluster, ""); ("--kubeconfig", Arg.Set_string kubeconfig, "");
     ("--nodes", Arg.String (fun s -> nodes_opt := Some s), "");
+    ("--token", Arg.String (fun s -> bearer_token := Some s), "");
     ("--node", Arg.Int (fun n -> node_opt := Some n), "");
     ("--traces", Arg.Set show_traces, ""); ("--raw", Arg.Set raw, "");
     ("--duration", Arg.Set_int duration, ""); ("--workers", Arg.Set_int workers, "");
@@ -184,6 +186,21 @@ let run_ctl cmd argv =
       | "heal" -> cmd_heal nodes
       | other -> fail ("unknown command: " ^ other))
 
+let run_token argv =
+  let sub = ref "dev-operator" and grants = ref "recollect:read recollect:write recollect:admin:read" in
+  let secret = ref (Sys.getenv_opt "UF_SECRET") and issuer = ref "uf-local" and audience = ref "recollect" and ttl = ref 3600 in
+  let specs = [
+    ("--sub", Arg.Set_string sub, ""); ("--grants", Arg.Set_string grants, "");
+    ("--secret", Arg.String (fun s -> secret := Some s), ""); ("--issuer", Arg.Set_string issuer, "");
+    ("--audience", Arg.Set_string audience, ""); ("--ttl", Arg.Set_int ttl, "");
+  ] in
+  ignore (parse_args argv specs);
+  let sec = match !secret with Some s when s <> "" -> s | _ -> fail "token requires --secret or UF_SECRET (>= 32 bytes)" in
+  let scopes = String.split_on_char ' ' !grants |> List.filter (fun s -> String.trim s <> "") in
+  match Recollect.Grant_jwt.sign_hs256 ~secret:sec ~issuer:!issuer ~audience:!audience ~subject:!sub ~scopes ~ttl_s:!ttl () with
+  | Ok tok -> print_endline tok
+  | Error e -> fail e
+
 let () =
   Random.self_init ();
   Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
@@ -192,6 +209,7 @@ let () =
     usage ();
     exit 0);
   match Sys.argv.(1) with
+  | "token" -> run_token (Array.concat [ [| "recollect_raft token" |]; Array.sub Sys.argv 2 (argc - 2) ])
   | "local" when argc >= 3 ->
       run_local Sys.argv.(2) (Array.concat [ [| "recollect_raft local" |]; Array.sub Sys.argv 3 (argc - 3) ])
   | "kind" when argc >= 3 ->
