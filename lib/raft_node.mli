@@ -46,6 +46,7 @@ val start :
   peers:Raft_transport.peer list ->
   ?max_bytes:int ->
   ?max_segment_bytes:int ->
+  ?max_retry_entries:int ->
   ?compact_after:int ->
   ?fault_api_enabled:bool ->
   ?tick_ms:int ->

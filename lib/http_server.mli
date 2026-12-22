@@ -42,6 +42,7 @@ val serve :
   ?stop:bool ref ->
   ?on_ready:(int -> unit) ->
   ?backend:backend ->
+  ?max_connections:int ->
   port:int ->
   Disk_store.t ->
   unit

@@ -81,7 +81,10 @@ agents start from [AGENTS.md](AGENTS.md) and the [engineering culture](docs/cult
 
 - [How to test distributed Recollect](docs/testing-distributed-recollect.md):
   testing ideas, OpenTelemetry observability (`/ready`, `/v1/otel/*`, OTLP push),
-  and copy-paste `recollect_raft` CLI guides for local and `kind` 5-node clusters.
+  soak benchmarks, and copy-paste `recollect_raft` CLI guides for local and `kind`
+  5-node clusters.
+- [Grants-based security design (fast follow)](docs/raft-security-grants-design.md):
+  UF grants model mapped onto Recollect HTTP endpoints and Raft peer mTLS.
 - [Architecture monograph](docs/recollect-architecture.html): scope, boundaries,
   illustrative temporal trace and delivery gates.
 - [System elements and contracts](docs/system-elements.md): responsibility boundaries,

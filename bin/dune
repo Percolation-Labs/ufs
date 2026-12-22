@@ -15,5 +15,5 @@
 
 (executable
  (name recollect_raft)
- (modules raft_ctl_http raft_ctl_otel raft_ctl_local raft_ctl_kind recollect_raft)
+ (modules raft_ctl_http raft_ctl_otel raft_ctl_soak raft_ctl_local raft_ctl_kind recollect_raft)
  (libraries recollect unix threads))

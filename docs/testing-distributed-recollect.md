@@ -5,9 +5,10 @@ single CLI (`recollect_raft`) to launch, observe, control, and test a 5-node
 Raft topology both **locally on your laptop** and **in Kubernetes (`kind`)**.
 
 > **Operational focus:** Right now the cluster focuses on durability, consensus
-> correctness, observability, and operator control. Transport TLS and HTTP
-> authentication are intentionally postponed to a later milestone, so run these
-> topologies on loopback or isolated `kind` clusters only.
+> correctness, observability, and operator control. Transport TLS and
+> grants-based HTTP authentication are designed as a fast follow in
+> [raft-security-grants-design.md](raft-security-grants-design.md); run these
+> topologies on loopback or isolated `kind` clusters until that lands.
 
 ---
 
@@ -196,6 +197,9 @@ dune exec bin/recollect_raft.exe -- local test --suite adversary --rounds 40 --w
 
 # Run BOTH smoke + adversary back-to-back
 dune exec bin/recollect_raft.exe -- local test --suite all
+
+# Run a sustained throughput/latency soak benchmark (with optional background faults)
+dune exec bin/recollect_raft.exe -- soak --duration 15 --workers 4 --faults
 ```
 
 ### Clean teardown

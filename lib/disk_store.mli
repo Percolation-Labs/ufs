@@ -71,6 +71,7 @@ val open_store :
   ?stream:string ->
   ?lineage:string ->
   ?max_segment_bytes:int ->
+  ?max_retry_entries:int ->
   unit ->
   (t, string) result
 (** Open or initialize a durable store under [dir]. Creates [dir] if missing,

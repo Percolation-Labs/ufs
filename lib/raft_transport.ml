@@ -153,22 +153,28 @@ let handle_inbound get_faults on_peer_ip handlers fd peer_addr =
       in
       loop ())
 
+let max_inbound_conns = 64
+
 let accept_loop stop_flag get_faults on_peer_ip listen_fd handlers =
+  let in_mu = Mutex.create () and active = ref 0 in
   while not !stop_flag do
     match Unix.select [ listen_fd ] [] [] 0.1 with
     | [], _, _ -> ()
     | _ :: _, _, _ -> (
         match Unix.accept listen_fd with
-        | fd, addr -> ignore (Thread.create (fun () -> handle_inbound get_faults on_peer_ip handlers fd addr) ())
+        | fd, addr ->
+            Mutex.lock in_mu;
+            let ok = if !active < max_inbound_conns then (incr active; true) else false in
+            Mutex.unlock in_mu;
+            if not ok then close_quiet fd
+            else ignore (Thread.create (fun () ->
+                Fun.protect ~finally:(fun () -> Mutex.lock in_mu; decr active; Mutex.unlock in_mu)
+                  (fun () -> handle_inbound get_faults on_peer_ip handlers fd addr)) ())
         | exception Unix.Unix_error _ -> ())
     | exception Unix.Unix_error _ -> ()
   done
 
-let get_faults t =
-  Mutex.lock t.mu;
-  let f = t.faults in
-  Mutex.unlock t.mu;
-  f
+let get_faults t = Mutex.lock t.mu; let f = t.faults in Mutex.unlock t.mu; f
 
 let set_faults t cfg = Mutex.lock t.mu; t.faults <- cfg; Mutex.unlock t.mu
 

@@ -82,6 +82,8 @@ type t = {
   lsn_index : (int64, Frame.t) Hashtbl.t;
   retracts_by_target : (int64, Frame.t list) Hashtbl.t;
   retry_table : (string, string * receipt) Hashtbl.t;
+  retry_order : string Queue.t;
+  max_retry_entries : int option;
 }
 
 (* --- Low-level EINTR-safe POSIX I/O helpers --- *)
@@ -141,7 +143,7 @@ let receipt_of_frame (f : Frame.t) : receipt =
   }
 
 let index_committed_frame ~stream ~frames ~keydir ~lsn_index ~retracts_by_target
-    ~retry_table (f : Frame.t) (pdigest : string) (rcpt : receipt) : unit =
+    ~retry_table ~retry_order ~max_retry_entries (f : Frame.t) (pdigest : string) (rcpt : receipt) : unit =
   Dynarray.add_last frames f;
   let ckey =
     Frame.composite_key ~stream ~entity_type:f.Frame.entity_type
@@ -158,8 +160,16 @@ let index_committed_frame ~stream ~frames ~keydir ~lsn_index ~retracts_by_target
       in
       Hashtbl.replace retracts_by_target target_lsn (f :: existing)
   | Frame.Live | Frame.Tombstone | Frame.Omitted _ -> ());
-  if f.Frame.request_id <> "" then
-    Hashtbl.replace retry_table f.Frame.request_id (pdigest, rcpt)
+  if f.Frame.request_id <> "" then (
+    if not (Hashtbl.mem retry_table f.Frame.request_id) then
+      Queue.push f.Frame.request_id retry_order;
+    Hashtbl.replace retry_table f.Frame.request_id (pdigest, rcpt);
+    match max_retry_entries with
+    | Some cap when cap > 0 ->
+        while Hashtbl.length retry_table > cap && not (Queue.is_empty retry_order) do
+          Hashtbl.remove retry_table (Queue.pop retry_order)
+        done
+    | _ -> ())
 
 (* --- Store open & crash / torn-tail recovery --- *)
 
@@ -200,7 +210,7 @@ let recovered_report (r : Disk_recovery.recovered) =
     valid_end_offset = r.end_offset;
   }
 
-let recovered_handle lock segments (m : Disk_meta.t)
+let recovered_handle lock segments ~max_retry_entries (m : Disk_meta.t)
     (r : Disk_recovery.recovered) =
   {
     lineage = m.lineage;
@@ -220,6 +230,8 @@ let recovered_handle lock segments (m : Disk_meta.t)
     keydir = Hashtbl.create 256;
     lsn_index = Hashtbl.create 256;
     retry_table = Hashtbl.create 256;
+    retry_order = Queue.create ();
+    max_retry_entries;
     retracts_by_target = Hashtbl.create 256;
   }
 
@@ -227,21 +239,23 @@ let restore_index (t : t) frames =
   List.iter
     (fun f ->
       index_committed_frame ~stream:t.stream ~frames:t.frames ~keydir:t.keydir
-        ~lsn_index:t.lsn_index ~retry_table:t.retry_table
+        ~lsn_index:t.lsn_index ~retry_table:t.retry_table ~retry_order:t.retry_order
+        ~max_retry_entries:t.max_retry_entries
         ~retracts_by_target:t.retracts_by_target f
         (payload_digest_of_frame f)
         (receipt_of_frame f))
     frames
 
-let initialize dir ?max_bytes ?stream ?lineage ~max_segment_bytes lock =
+let initialize dir ?max_bytes ?stream ?lineage ~max_segment_bytes ~max_retry_entries lock =
   let m, existing = metadata_for_open dir ?max_bytes ?stream ?lineage () in
   let segments, r = Disk_segments.open_files ~dir ~max_segment_bytes ~existing m in
   let m = { m with committed_lsn = r.last_lsn; committed_bytes = Some r.end_offset } in
-  let t = recovered_handle lock segments m r in
+  let t = recovered_handle lock segments ~max_retry_entries m r in
   restore_index t r.frames;
   t
 
-let open_store ~dir ?max_bytes ?stream ?lineage ?(max_segment_bytes = 64 * 1024 * 1024) () =
+let open_store ~dir ?max_bytes ?stream ?lineage ?(max_segment_bytes = 64 * 1024 * 1024)
+    ?max_retry_entries () =
   if max_segment_bytes < 8 then Error "max_segment_bytes must be at least 8"
   else
     match max_bytes with
@@ -253,7 +267,7 @@ let open_store ~dir ?max_bytes ?stream ?lineage ?(max_segment_bytes = 64 * 1024 
             match Store_lock.acquire ~dir with
             | Error e -> Error e
             | Ok lock -> (
-                try Ok (initialize dir ?max_bytes ?stream ?lineage ~max_segment_bytes lock)
+                try Ok (initialize dir ?max_bytes ?stream ?lineage ~max_segment_bytes ~max_retry_entries lock)
                 with
                 | (Failure _ | Unix.Unix_error _) as e ->
                     Store_lock.release lock;
@@ -406,7 +420,7 @@ let append_batch_internal ?raft_cursor (t : t) (inputs : append_input list) : ap
                     (fun entry ->
                       t.committed_lsn <- entry.frame.Frame.lsn;
                       t.last_chain_crc <- entry.frame.Frame.chain_crc;
-                      index_committed_frame ~stream:t.stream ~frames:t.frames ~keydir:t.keydir ~lsn_index:t.lsn_index ~retracts_by_target:t.retracts_by_target ~retry_table:t.retry_table entry.frame entry.pdigest entry.receipt)
+                      index_committed_frame ~stream:t.stream ~frames:t.frames ~keydir:t.keydir ~lsn_index:t.lsn_index ~retracts_by_target:t.retracts_by_target ~retry_table:t.retry_table ~retry_order:t.retry_order ~max_retry_entries:t.max_retry_entries entry.frame entry.pdigest entry.receipt)
                     staged;
                   t.disk_bytes <- Disk_segments.bytes t.segments;
                   List.map (function Existing_dedup r | Staged_new { receipt = r; _ } | Staged_dedup { receipt = r; _ } -> Committed r | Fixed_reject msg -> Rejected msg) planned))

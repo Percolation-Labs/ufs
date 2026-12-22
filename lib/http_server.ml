@@ -104,9 +104,20 @@ let handle_request ?backend ?index store (req : request) =
   in
   handle_request_with ?backend ~index_for store req
 
-let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ?backend ~port store =
+let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ?backend ?(max_connections = 128) ~port store =
   let idx_mu = Mutex.create () in
   let idx_cache = ref (store, Secondary_index_live.create store) in
+  let conn_mu = Mutex.create () and active_conns = ref 0 in
+  let max_conns = max 1 max_connections in
+  let reject_busy client_fd =
+    Fun.protect ~finally:(fun () -> try Unix.close client_fd with Unix.Unix_error _ -> ()) (fun () ->
+        let resp =
+          json_response ~status:503 ~reason:"Service Unavailable"
+            (Http_json.JObject
+               [ ("outcome", Http_json.JString "unresolved"); ("error", Http_json.JString "connection limit reached") ])
+        in
+        try Http_io.send_response client_fd resp with Unix.Unix_error _ -> ())
+  in
   let index_for s =
     Mutex.lock idx_mu;
     Fun.protect
@@ -142,8 +153,22 @@ let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ?backend ~port sto
           | _ :: _, _, _ -> (
               match Unix.accept server_fd with
               | client_fd, _ ->
-                  if backend <> None then
-                    ignore (Thread.create (fun () -> Http_io.handle_client dispatch client_fd) ())
+                  if backend <> None then (
+                    Mutex.lock conn_mu;
+                    let admitted =
+                      if !active_conns < max_conns then (incr active_conns; true) else false
+                    in
+                    Mutex.unlock conn_mu;
+                    if not admitted then reject_busy client_fd
+                    else
+                      ignore
+                        (Thread.create
+                           (fun () ->
+                             Fun.protect
+                               ~finally:(fun () ->
+                                 Mutex.lock conn_mu; decr active_conns; Mutex.unlock conn_mu)
+                               (fun () -> Http_io.handle_client dispatch client_fd))
+                           ()))
                   else Http_io.handle_client dispatch client_fd;
                   loop ()
               | exception

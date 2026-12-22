@@ -89,6 +89,12 @@
  (deps ../bin/recollectd.exe ../bin/raft_adversary.exe))
 
 (test
+ (name test_uf_raft_integration)
+ (modules test_uf_raft_integration)
+ (libraries recollect unix threads)
+ (deps ../bin/recollectd.exe))
+
+(test
  (name test_k8s_raft)
  (modules test_k8s_raft)
  (deps (glob_files ../deploy/kubernetes/*)))

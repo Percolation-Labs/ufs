@@ -35,6 +35,7 @@
       "docs/recollect-architecture.html",
       "docs/system-elements.md",
       "docs/testing-distributed-recollect.md",
+      "docs/raft-security-grants-design.md",
       "docs/culture.md",
       "applications/redis/readme.md",
       "applications/postgres/readme.md",
@@ -172,6 +173,7 @@
       "bin/raft_adversary.ml",
       "bin/raft_ctl_http.ml",
       "bin/raft_ctl_otel.ml",
+      "bin/raft_ctl_soak.ml",
       "bin/raft_ctl_local.ml",
       "bin/raft_ctl_kind.ml",
       "bin/recollect_raft.ml",
@@ -190,6 +192,7 @@
       "test/test_raft_ops.ml",
       "test/test_raft_cluster.ml",
       "test/test_raft_adversary.ml",
+      "test/test_uf_raft_integration.ml",
       "test/test_k8s_raft.ml",
       "test/test_source_limits.ml",
       "test/source_limits.txt"

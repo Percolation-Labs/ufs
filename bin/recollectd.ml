@@ -54,7 +54,7 @@ let parse_raft_id raw =
     | Some id when id > 0L -> id
     | _ -> raise (Arg.Bad "--raft-id requires a positive integer or 'auto'")
 
-let serve ~host ~port ~dir store backend close =
+let serve ~host ~port ~max_connections ~dir store backend close =
   let stop = ref false in
   List.iter
     (fun signal -> Sys.set_signal signal (Sys.Signal_handle (fun _ -> stop := true)))
@@ -66,9 +66,9 @@ let serve ~host ~port ~dir store backend close =
       host bound_port dir st.stream st.lineage st.committed_lsn st.record_count
   in
   Fun.protect ~finally:close (fun () ->
-      Http_server.serve ~host ~stop ~on_ready ?backend ~port store)
+      Http_server.serve ~host ~stop ~on_ready ?backend ~max_connections ~port store)
 
-let start ~dir ~host ~port ~stream ~max_bytes ~max_segment_bytes ~peers ~qa ~epoch
+let start ~dir ~host ~port ~max_connections ~stream ~max_bytes ~max_segment_bytes ~max_retry_entries ~peers ~qa ~epoch
     ~raft_id ~raft_port ~raft_peers ~raft_lineage ~raft_compact_after ~raft_fault_api
     ~raft_tick_ms ~raft_election_ticks ~raft_heartbeat_ticks
     ~raft_write_timeout_ms ~raft_read_timeout_ms ~otel_endpoint ~otel_interval_ms =
@@ -82,7 +82,7 @@ let start ~dir ~host ~port ~stream ~max_bytes ~max_segment_bytes ~peers ~qa ~epo
       in
       match
         Raft_node.start ~node_id ~lineage ~stream ~dir ~host ~raft_port ~peers:raft_peers
-          ?max_bytes ?max_segment_bytes ?compact_after:raft_compact_after
+          ?max_bytes ?max_segment_bytes ?max_retry_entries ?compact_after:raft_compact_after
           ~fault_api_enabled:raft_fault_api
           ?tick_ms:raft_tick_ms ?election_ticks:raft_election_ticks
           ?heartbeat_ticks:raft_heartbeat_ticks
@@ -91,11 +91,11 @@ let start ~dir ~host ~port ~stream ~max_bytes ~max_segment_bytes ~peers ~qa ~epo
       with
       | Error e -> fail e
       | Ok node ->
-          serve ~host ~port ~dir (Raft_node.store node) (Some (Raft_node.backend node))
+          serve ~host ~port ~max_connections ~dir (Raft_node.store node) (Some (Raft_node.backend node))
             (fun () -> Raft_node.stop node))
   | Some _, _ :: _ -> fail "--raft-id cannot be combined with legacy --peers"
   | None, [] -> (
-      match Disk_store.open_store ~dir ?max_bytes ?max_segment_bytes ~stream () with
+      match Disk_store.open_store ~dir ?max_bytes ?max_segment_bytes ?max_retry_entries ~stream () with
       | Error e -> fail e
       | Ok store ->
           let exp =
@@ -107,7 +107,7 @@ let start ~dir ~host ~port ~stream ~max_bytes ~max_segment_bytes ~peers ~qa ~epo
                 | Ok e -> Some e | Error msg -> fail msg)
             | _ -> None
           in
-          serve ~host ~port ~dir store None (fun () -> Option.iter Otel.stop_exporter exp; Disk_store.close store))
+          serve ~host ~port ~max_connections ~dir store None (fun () -> Option.iter Otel.stop_exporter exp; Disk_store.close store))
   | None, peers -> (
       if max_bytes <> None || max_segment_bytes <> None then
         fail "cluster mode configures storage capacity on peers; local size flags are unsupported";
@@ -128,12 +128,12 @@ let start ~dir ~host ~port ~stream ~max_bytes ~max_segment_bytes ~peers ~qa ~epo
               raft_admin = (fun _ -> None);
             }
           in
-          serve ~host ~port ~dir st (Some backend) (fun () -> Cluster_client.close client))
+          serve ~host ~port ~max_connections ~dir st (Some backend) (fun () -> Cluster_client.close client))
 
 let () =
   let dir = ref "./recollect-data" and host = ref "127.0.0.1" in
-  let port = ref 7420 and stream = ref "uf.events" in
-  let max_bytes = ref None and max_segment_bytes = ref None in
+  let port = ref 7420 and stream = ref "uf.events" and max_connections = ref 128 in
+  let max_bytes = ref None and max_segment_bytes = ref None and max_retry_entries = ref (Some 100_000) in
   let peers = ref [] and qa = ref None and epoch = ref 1L in
   let raft_id = ref None and raft_port = ref 7520 and raft_peers = ref [] in
   let raft_lineage = ref None and raft_compact_after = ref None and raft_fault_api = ref false in
@@ -145,9 +145,11 @@ let () =
       ("--host", Arg.Set_string host, "ADDRESS Listen address (default: 127.0.0.1)");
       ("--dir", Arg.Set_string dir, "PATH Store directory");
       ("--port", Arg.Set_int port, "PORT HTTP listen port (default: 7420)");
+      ("--max-connections", Arg.Set_int max_connections, "N Max concurrent HTTP connections before 503 backpressure (default: 128)");
       ("--stream", Arg.Set_string stream, "NAME Stream identifier (default: uf.events)");
       ("--max-bytes", Arg.Int (fun n -> max_bytes := Some n), "BYTES Store capacity");
       ("--max-segment-bytes", Arg.Int (fun n -> max_segment_bytes := Some n), "BYTES Segment rolling threshold");
+      ("--max-retry-entries", Arg.Int (fun n -> max_retry_entries := if n <= 0 then None else Some n), "N Max in-memory retry_table entries, 0=unlimited (default: 100000)");
       ("--raft-id", Arg.String (fun s -> raft_id := Some (parse_raft_id s)), "ID Raft node ID or 'auto' (enables UFS-RAFT-1 mode)");
       ("--raft-port", Arg.Set_int raft_port, "PORT Dedicated Raft peer TCP port (default: 7520)");
       ("--raft-lineage", Arg.String (fun s -> raft_lineage := Some s), "LINEAGE Cluster-wide shared UFS lineage");
@@ -172,8 +174,8 @@ let () =
   if !peers = [] && (!qa <> None || !epoch <> 1L) then
     fail "--quorum/--epoch require --peers";
   Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
-  start ~dir:!dir ~host:!host ~port:!port ~stream:!stream ~max_bytes:!max_bytes
-    ~max_segment_bytes:!max_segment_bytes ~peers:!peers ~qa:!qa ~epoch:!epoch
+  start ~dir:!dir ~host:!host ~port:!port ~max_connections:!max_connections ~stream:!stream ~max_bytes:!max_bytes
+    ~max_segment_bytes:!max_segment_bytes ~max_retry_entries:!max_retry_entries ~peers:!peers ~qa:!qa ~epoch:!epoch
     ~raft_id:!raft_id ~raft_port:!raft_port ~raft_peers:!raft_peers
     ~raft_lineage:!raft_lineage ~raft_compact_after:!raft_compact_after
     ~raft_fault_api:!raft_fault_api ~raft_tick_ms:!raft_tick_ms

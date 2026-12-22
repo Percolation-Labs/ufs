@@ -29,6 +29,7 @@ Observability & Control (targets --dir local by default, or pass --kind or --nod
   status        Show live Raft role, leader, term, WAL, LSN, /ready & faults table
   watch         Live-refresh status dashboard [--interval 1.0]
   otel          Inspect OpenTelemetry OTLP metrics or traces [--traces] [--raw] [--node ID]
+  soak          Run sustained throughput/latency soak benchmark [--duration 15] [--workers 4] [--faults]
   verify        Verify byte-for-byte BLAKE2B-256 parity across all nodes
   write         Append a durable record (--key K --payload P [--node ID] [--req-id R])
   read          Read an entity (--key K [--node ID] [--stale])
@@ -131,12 +132,15 @@ let run_ctl cmd argv =
   let entity_type = ref "kv" and stale = ref false and target_id = ref 0 in
   let side_a = ref "" and side_b = ref "" and drop = ref None and dup = ref None in
   let delay = ref None and pause = ref None and show_traces = ref false and raw = ref false in
+  let duration = ref 15 and workers = ref 4 and with_faults = ref false in
   let specs = [
     ("--kind", Arg.Set use_kind, ""); ("--dir", Arg.Set_string dir, "");
     ("--cluster", Arg.Set_string cluster, ""); ("--kubeconfig", Arg.Set_string kubeconfig, "");
     ("--nodes", Arg.String (fun s -> nodes_opt := Some s), "");
     ("--node", Arg.Int (fun n -> node_opt := Some n), "");
     ("--traces", Arg.Set show_traces, ""); ("--raw", Arg.Set raw, "");
+    ("--duration", Arg.Set_int duration, ""); ("--workers", Arg.Set_int workers, "");
+    ("--faults", Arg.Set with_faults, "");
     ("--interval", Arg.Set_float interval, ""); ("--key", Arg.Set_string key, "");
     ("--payload", Arg.Set_string payload, ""); ("--req-id", Arg.String (fun s -> req_id := Some s), "");
     ("--type", Arg.Set_string entity_type, ""); ("--stale", Arg.Set stale, "");
@@ -153,6 +157,7 @@ let run_ctl cmd argv =
       | "status" -> print_status_table ~label nodes
       | "watch" -> cmd_watch ~label ~interval_s:!interval nodes
       | "otel" -> Raft_ctl_otel.cmd_otel nodes ~node_opt:!node_opt ~show_traces:!show_traces ~raw:!raw
+      | "soak" -> Raft_ctl_soak.cmd_soak ~duration_s:!duration ~workers:!workers ~with_faults:!with_faults nodes
       | "verify" -> cmd_verify nodes
       | "write" ->
           if !key = "" || !payload = "" then fail "write requires --key K --payload P";
