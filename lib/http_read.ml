@@ -130,16 +130,35 @@ let handle_keys store (req : request) =
 let handle_history store (req : request) =
   match (query_nonempty req.query "type", query_nonempty req.query "key") with
   | Some entity_type, Some key -> (
-      match query_int_opt req.query "limit" with
+      let parsed =
+        let* limit_opt = query_int_opt req.query "limit" in
+        let* known_opt = query_int64_opt req.query "known_at" in
+        Ok (Option.value limit_opt ~default:100, known_opt)
+      in
+      match parsed with
       | Error msg -> bad_request msg
-      | Ok limit_opt ->
-          let limit = Option.value limit_opt ~default:100 in
-          let revs = Disk_store.history_walk store ~entity_type ~key ~limit in
+      | Ok (limit, known_opt) ->
+          let revs =
+            match known_opt with
+            | None -> Disk_store.history_walk store ~entity_type ~key ~limit
+            | Some known_at ->
+                let all =
+                  Disk_store.history_walk store ~entity_type ~key ~limit:max_int
+                  |> List.filter (fun (f : Frame.t) -> f.lsn <= known_at)
+                in
+                let rec take n acc = function
+                  | _ when n <= 0 -> List.rev acc
+                  | [] -> List.rev acc
+                  | x :: xs -> take (n - 1) (x :: acc) xs
+                in
+                take limit [] all
+          in
+          let known_field =
+            match known_opt with None -> [] | Some k -> [ ("known_at", JInt k) ]
+          in
           json_response ~status:200 ~reason:"OK"
             (JObject
-               [
-                 ("entity_type", JString entity_type);
-                 ("key", JString key);
-                 ("revisions", JArray (List.map frame_to_json revs));
-               ]))
+               ([ ("entity_type", JString entity_type); ("key", JString key) ]
+               @ known_field
+               @ [ ("revisions", JArray (List.map frame_to_json revs)) ])))
   | _ -> bad_request "query parameters 'type' and 'key' are required"

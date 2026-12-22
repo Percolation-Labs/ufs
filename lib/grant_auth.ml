@@ -55,7 +55,7 @@ let required_grants ?stream_grant ~meth ~path () =
       Some (Http, with_stream_grant stream_grant [ "recollect:write" ])
   | "POST", "/v1/checkpoint" ->
       Some (Http, with_stream_grant stream_grant [ "recollect:checkpoint"; "recollect:write" ])
-  | "GET", ("/v1/entity" | "/v1/keys" | "/v1/index" | "/v1/graph"
+  | "GET", ("/v1/entity" | "/v1/keys" | "/v1/catalog" | "/v1/index" | "/v1/graph"
            | "/v1/checkpoints" | "/v1/history" | "/v1/reconstruct" | "/v1/replay") ->
       Some (Http, with_stream_grant stream_grant [ "recollect:read" ])
   | "GET", "/v1/verify" -> Some (Internal, [ "recollect:verify" ])

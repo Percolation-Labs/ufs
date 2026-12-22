@@ -1,0 +1,15 @@
+(library
+ (name recollect_walk_lib)
+ (modules walk_scenario iter_walker)
+ (libraries recollect unix))
+
+(executable
+ (name recollect_walk)
+ (modules recollect_walk)
+ (libraries recollect recollect_walk_lib unix))
+
+(test
+ (name test_iter_walk)
+ (modules test_iter_walk)
+ (libraries recollect recollect_walk_lib unix)
+ (deps ../../bin/recollectd.exe recollect_walk.exe))
