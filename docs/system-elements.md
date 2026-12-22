@@ -391,6 +391,18 @@ behind a private C-ABI bridge into OCaml:
   clean path to swap in a pure-OCaml `Raft_core.S` port later, verified by the
   same conformance suite, with no caller, storage, or wire-format breakage.
 
+Higher-level engines such as OpenRaft in a separate Rust process over a local
+Unix socket were considered and rejected for this project: starting at the
+lower-level `raft-rs` `RawNode` exposes explicit transitions and ready batches
+while UFS keeps persistence order, transport, snapshots, and state-machine
+application in its own OCaml layers. Because UFS plans an eventual pure-OCaml
+port behind `Raft_core.S`, owning those OCaml layers up front produces zero
+throwaway adapter work and avoids adding a second process, local IPC protocol,
+Tokio runtime, and cross-process recovery handshake. This is an explicit
+tradeoff—requiring a small synchronous C-ABI shim and OCaml WAL/transport
+layers—and the adapter and conformance suite require real failure testing
+before production use.
+
 Peer Raft RPCs run on a dedicated TCP port separate from client HTTP, with
 CRC32C-checked framing, bounded message sizes, and non-blocking / concurrent
 per-peer I/O (via OCaml 5 domains/threads or an explicit event loop) so a
