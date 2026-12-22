@@ -1,0 +1,15 @@
+(library
+ (name graph_bench_lib)
+ (modules bench_http supply_chain graph_player)
+ (libraries recollect unix threads))
+
+(executable
+ (name recollect_graph_bench)
+ (modules recollect_graph_bench)
+ (libraries recollect graph_bench_lib unix threads))
+
+(test
+ (name test_graph_bench)
+ (modules test_graph_bench)
+ (libraries recollect graph_bench_lib unix threads)
+ (deps ../../bin/recollectd.exe))
