@@ -1,1 +1,1 @@
-{"format":0,"operation_id":"08fcf4ffdca094b529df65be8d819bda","expected_board":"d5c3d5cd78d60239f28ba547a21056c43ddc3d52","observed_at":1797941989,"request":{"args":["claim","ufs","raft-protocol-surfaces","gemini"],"attached":[]}}
+{"format":0,"operation_id":"fdd2c59a08b436852e2948d7f7d9a5c8","expected_board":"ce0e0e98028f02247d8e56ce469c07e5a287aecd","observed_at":1797941989,"request":{"args":["claim","ufs","raft-adversary-extension","gemini"],"attached":[]}}
