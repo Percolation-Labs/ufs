@@ -1,1 +1,1 @@
-{"format":0,"event_kind":"card.claimed","operation_id":"c383344040198bb959ca9006804e59ad","expected_board":"45a056b35464ee5e80514a47905d2daaee25ee78","observed_at":1797971363,"request":{"args":["claim","ufs","chaos-http-backpressure-and-hygiene","gemini"],"attached":[]}}
+{"format":0,"event_kind":"card.claimed","operation_id":"66c6f30d0fa54db8a62fdfa917c156e2","expected_board":"95d71b9b8c4d55af01640c153bc91ee3fcdd5037","observed_at":1797971363,"request":{"args":["claim","ufs","chaos-otel-span-nesting-and-restart","gemini"],"attached":[]}}
