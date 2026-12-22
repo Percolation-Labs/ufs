@@ -7,3 +7,8 @@
  (name recollect_spike)
  (modules recollect_spike)
  (libraries recollect recollect_model unix))
+
+(executable
+ (name raft_adversary)
+ (modules raft_adversary)
+ (libraries recollect unix threads))
