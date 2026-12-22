@@ -56,7 +56,8 @@ let cmd_otel nodes ~node_opt ~show_traces ~raw =
   in
   let path = if show_traces then "/v1/otel/traces" else "/v1/otel/metrics" in
   List.iter (fun n ->
-      Printf.printf "=== node %d (%s:%d) %s ===\n" n.id n.host n.http_port path;
+      let host, port = endpoint_for n path in
+      Printf.printf "=== node %d (%s:%d) %s ===\n" n.id host port path;
       match http_req ~timeout:2.0 n ~meth:"GET" ~path () with
       | Ok (200, b) ->
           if raw then (print_endline b; flush stdout)

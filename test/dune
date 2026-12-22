@@ -90,6 +90,12 @@
  (deps ../bin/recollectd.exe))
 
 (test
+ (name test_chaos_and_cli)
+ (modules test_chaos_and_cli)
+ (libraries recollect unix threads)
+ (deps ../bin/recollectd.exe ../bin/recollect_raft.exe ../bin/raft_adversary.exe))
+
+(test
  (name test_k8s_raft)
  (modules test_k8s_raft)
  (deps (glob_files ../deploy/kubernetes/*)))

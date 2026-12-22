@@ -1,8 +1,8 @@
-# Fast-Follow Security Design: UF Grants Model for Distributed Recollect
+# Security Design: UF Grants Model for Distributed Recollect
 
-This document defines the security model for distributed Recollect (`recollectd`)
-as a fast follow to the operational Raft milestone. Rather than inventing a
-second authorization vocabulary, **Recollect adopts UF's existing grants model**
+This document defines the security model and grants authentication surface for
+distributed Recollect (`recollectd`). Rather than inventing a second
+authorization vocabulary, **Recollect adopts UF's existing grants model**
 (`uf/runtime/security.ml`, `uf/runtime/auth.ml`, `uf/runtime/oidc.ml`, and
 `uf/docs/access.md`) for its HTTP API, paired with transport mTLS for node-to-node
 Raft replication.
@@ -49,7 +49,7 @@ Every grant uses UF's single-token, non-whitespace naming convention
 
 | Surface | Endpoint(s) | Exposure | Required Grant(s) | Notes |
 | --- | --- | --- | --- | --- |
-| Probes | `GET /health`, `GET /ready` | `Public` (probe-only) | *(none — status only, no record data)* | Required by K8s `livenessProbe` / `readinessProbe`. |
+| Probes & UI shell | `GET /health`, `GET /ready`, `GET /` | `Public` (status / static HTML shell only) | *(none — zero record data)* | K8s probes and the static Live Bitemporal Console shell (console API calls send `Authorization: Bearer`). |
 | Data write | `POST /v1/append`, `POST /v1/append-batch` | `Http` | `recollect:write` (+ optional `recollect:stream:<name>`) | Matches UF `Recollect.record` sending `UF_RECOLLECT_TOKEN`. |
 | Data read | `GET /v1/entity`, `/v1/keys`, `/v1/index`, `/v1/graph`, `/v1/history`, `/v1/reconstruct`, `/v1/replay`, `/v1/checkpoints` | `Http` | `recollect:read` (+ optional `recollect:stream:<name>`) | Linearizable by default; `?stale=true` requires no extra grant. |
 | Checkpoint write | `POST /v1/checkpoint` | `Http` | `recollect:write`, `recollect:checkpoint` | Persists materialized checkpoint snapshots. |
@@ -128,17 +128,27 @@ replication (`:7520`) is a distinct cluster-internal boundary:
 
 ---
 
-## 6. Phased Fast-Follow Implementation Plan
+## 6. Current Implementation & Extension Path
 
-1. **Phase 1 — Grants Middleware, Dev HS256 & `--admin-port` (Implemented on `feat/grants-auth-phase1`):**
-   Added pure-OCaml zero-dependency `lib/grant_jwt.ml` (RFC-verified SHA-256 /
+1. **Phase 1 — Grants Middleware, Dev HS256 & `--admin-port` (Shipped on `main`):**
+   Pure-OCaml zero-dependency `lib/grant_jwt.ml` (RFC-verified SHA-256 /
    HMAC-SHA256 / Base64url / HS256 JWT matching `uf/runtime/auth.ml`) and
-   `lib/grant_auth.{mli,ml}` enforcing the grant table above behind
+   `lib/grant_auth.{mli,ml}` enforce the grant table above behind
    `--auth-mode off|dev-hs256`, monotonic `--auth-stream-grant`, `--admin-port`
-   surface separation, `recollect_raft token` / `--token`, and adversarial
-   break-tests in `test/test_grant_auth.ml`. OIDC `RS256` JWKS verification
-   plugs directly into `Grant_auth.Custom` without changing `Http_server` or
-   the grant table.
+   / `--admin-base-port` surface separation, `recollect_raft token` / `--token`
+   / `--admin-nodes` (and `RECOLLECT_TOKEN`, `UF_RECOLLECT_TOKEN`, `UF_TOKEN`),
+   and adversarial break-tests in `test/test_grant_auth.ml`. OIDC `RS256` JWKS
+   verification plugs directly into `Grant_auth.Custom` without changing
+   `Http_server` or the grant table.
+
+   ```sh
+   export UF_SECRET='0123456789abcdef0123456789abcdef'
+   dune exec bin/recollect_raft.exe -- local up --admin-base-port 8421 --auth-mode dev-hs256
+   export RECOLLECT_TOKEN=$(dune exec bin/recollect_raft.exe -- token \
+     --sub dev-operator \
+     --grants 'recollect:read recollect:write recollect:verify recollect:otel:read recollect:admin:read')
+   dune exec bin/recollect_raft.exe -- status --token "$RECOLLECT_TOKEN"
+   ```
 2. **Phase 2 — OIDC `RS256` JWKS & Live Revocation:**
    Plug OIDC `RS256` JWKS + `Grant_verifier.S` live revocation into
    `Grant_auth.Custom`, and verify `UF_RECOLLECT_TOKEN` end-to-end with UF's

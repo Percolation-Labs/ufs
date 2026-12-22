@@ -3,7 +3,13 @@
 open Recollect
 open Http_json
 
-type node = { id : int; host : string; http_port : int; raft_port : int }
+type node = {
+  id : int;
+  host : string;
+  http_port : int;
+  admin : (string * int) option;
+  raft_port : int;
+}
 
 let fail msg =
   Printf.eprintf "recollect_raft: %s\n%!" msg;
@@ -16,63 +22,51 @@ let parse_node s =
     and host = String.sub s (at + 1) (col - at - 1)
     and http_port = int_of_string (String.sub s (col + 1) (String.length s - col - 1)) in
     if id <= 0 || host = "" || http_port < 1 || http_port > 65535 then raise Exit;
-    { id; host; http_port; raft_port = 0 }
+    { id; host; http_port; admin = None; raft_port = 0 }
   with _ -> fail ("invalid node spec (want id@host:port): " ^ s)
 
 let parse_nodes_csv s =
   String.split_on_char ',' s |> List.filter (fun x -> String.trim x <> "") |> List.map parse_node
 
+let merge_admin_nodes ~admin_nodes nodes =
+  match (nodes, admin_nodes) with
+  | _, [] -> nodes
+  | [], ans -> List.map (fun a -> { a with admin = Some (a.host, a.http_port) }) ans
+  | ns, ans ->
+      List.map
+        (fun n ->
+          match List.find_opt (fun a -> a.id = n.id) ans with
+          | Some a -> { n with admin = Some (a.host, a.http_port) }
+          | None -> n)
+        ns
+
 let nodes_csv nodes =
   String.concat "," (List.map (fun n -> Printf.sprintf "%d@%s:%d" n.id n.host n.http_port) nodes)
 
-let bearer_token : string option ref =
-  ref (match Sys.getenv_opt "RECOLLECT_TOKEN" with Some _ as t -> t | None -> Sys.getenv_opt "UF_TOKEN")
+let admin_nodes_csv nodes =
+  let items =
+    List.filter_map
+      (fun n -> Option.map (fun (h, p) -> Printf.sprintf "%d@%s:%d" n.id h p) n.admin)
+      nodes
+  in
+  if items = [] then None else Some (String.concat "," items)
+
+let is_admin_endpoint path =
+  String.starts_with ~prefix:"/v1/raft/" path
+  || String.starts_with ~prefix:"/v1/otel/" path
+  || path = "/v1/verify"
+  || path = "/ready"
+
+let endpoint_for n path =
+  if is_admin_endpoint path then
+    match n.admin with Some (h, p) -> (h, p) | None -> (n.host, n.http_port)
+  else (n.host, n.http_port)
+
+let bearer_token : string option ref = ref (Raft_http_client.first_token_env ())
 
 let http_req ?(timeout = 3.5) n ~meth ~path ?(body = "") () =
-  try
-    match Unix.getaddrinfo n.host (string_of_int n.http_port) [ Unix.AI_SOCKTYPE Unix.SOCK_STREAM ] with
-    | [] -> Error ("cannot resolve " ^ n.host)
-    | ai :: _ ->
-        let fd = Unix.socket ai.ai_family ai.ai_socktype ai.ai_protocol in
-        Fun.protect ~finally:(fun () -> try Unix.close fd with Unix.Unix_error _ -> ()) (fun () ->
-            Unix.setsockopt fd Unix.TCP_NODELAY true;
-            Unix.setsockopt_float fd Unix.SO_RCVTIMEO timeout;
-            Unix.setsockopt_float fd Unix.SO_SNDTIMEO timeout;
-            let rec conn () = try Unix.connect fd ai.ai_addr with Unix.Unix_error (Unix.EINTR, _, _) -> conn () in
-            conn ();
-            let auth_hdr = match !bearer_token with
-              | Some t when String.trim t <> "" -> Printf.sprintf "Authorization: Bearer %s\r\n" (String.trim t)
-              | _ -> ""
-            in
-            let req = Printf.sprintf
-              "%s %s HTTP/1.1\r\nHost: %s:%d\r\n%sContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
-              meth path n.host n.http_port auth_hdr (String.length body) body in
-            let rec send off =
-              if off < String.length req then
-                match Unix.write_substring fd req off (String.length req - off) with
-                | k -> send (off + k) | exception Unix.Unix_error (Unix.EINTR, _, _) -> send off
-            in
-            send 0;
-            let buf = Buffer.create 512 and tmp = Bytes.create 4096 in
-            let rec recv () =
-              match Unix.read fd tmp 0 4096 with
-              | 0 -> () | k -> Buffer.add_subbytes buf tmp 0 k; recv ()
-              | exception Unix.Unix_error (Unix.EINTR, _, _) -> recv ()
-            in
-            recv ();
-            let raw = Buffer.contents buf in
-            let rec find i =
-              if i + 3 >= String.length raw then None else if String.sub raw i 4 = "\r\n\r\n" then Some i else find (i + 1)
-            in
-            match find 0 with
-            | None -> Error "truncated HTTP response"
-            | Some idx -> (
-                let hdr = String.sub raw 0 idx and b = String.sub raw (idx + 4) (String.length raw - idx - 4) in
-                let line = List.hd (String.split_on_char '\r' hdr) in
-                match String.split_on_char ' ' line with
-                | _ :: code :: _ -> (match int_of_string_opt code with Some c -> Ok (c, b) | None -> Error ("bad HTTP status: " ^ line))
-                | _ -> Error ("malformed HTTP status: " ^ line)))
-  with Unix.Unix_error (e, fn, _) -> Error (Printf.sprintf "%s: %s" fn (Unix.error_message e))
+  let host, port = endpoint_for n path in
+  Raft_http_client.request ~timeout ?bearer_token:!bearer_token ~host ~port ~meth ~path ~body ()
 
 let jparse s = match Json_parser.parse s with Ok j -> Some j | Error _ -> None
 let jfield k = function JObject fs -> List.assoc_opt k fs | _ -> None

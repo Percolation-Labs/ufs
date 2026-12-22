@@ -51,8 +51,7 @@ let resolve_ipv4 host port =
   try Ok (Unix.inet_addr_of_string host)
   with Failure _ -> (
     match Unix.getaddrinfo host (string_of_int port) [ Unix.AI_FAMILY Unix.PF_INET; Unix.AI_SOCKTYPE Unix.SOCK_STREAM ] with
-    | { Unix.ai_addr = Unix.ADDR_INET (ip, _); _ } :: _ -> Ok ip
-    | _ -> Error ("cannot resolve " ^ host))
+    | { Unix.ai_addr = Unix.ADDR_INET (ip, _); _ } :: _ -> Ok ip | _ -> Error ("cannot resolve " ^ host))
 
 let connect_peer ~timeout_s (p : peer) =
   match resolve_ipv4 p.host p.port with
@@ -60,12 +59,9 @@ let connect_peer ~timeout_s (p : peer) =
   | Ok addr ->
       let fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
       try
-        Unix.setsockopt fd Unix.TCP_NODELAY true;
-        Unix.setsockopt fd Unix.SO_KEEPALIVE true;
-        Unix.setsockopt_float fd Unix.SO_RCVTIMEO timeout_s;
-        Unix.setsockopt_float fd Unix.SO_SNDTIMEO timeout_s;
-        Unix.connect fd (Unix.ADDR_INET (addr, p.port));
-        Ok (fd, addr)
+        Unix.setsockopt fd Unix.TCP_NODELAY true; Unix.setsockopt fd Unix.SO_KEEPALIVE true;
+        Unix.setsockopt_float fd Unix.SO_RCVTIMEO timeout_s; Unix.setsockopt_float fd Unix.SO_SNDTIMEO timeout_s;
+        Unix.connect fd (Unix.ADDR_INET (addr, p.port)); Ok (fd, addr)
       with exn -> close_quiet fd; Error (Printexc.to_string exn)
 
 let drop_sender_fd s =
@@ -97,61 +93,67 @@ let send_raw_to_peer (s : peer_sender) payload =
           ignore (try_write fd))
 
 let sender_loop stop_flag get_faults s =
-  while (not !stop_flag) && not s.removed do
-    Mutex.lock s.mu;
-    while Queue.is_empty s.queue && (not !stop_flag) && not s.removed do
-      Condition.wait s.cond s.mu
-    done;
-    let batch = ref [] in
-    while not (Queue.is_empty s.queue) do batch := Queue.pop s.queue :: !batch done;
-    Mutex.unlock s.mu;
-    List.iter
-      (fun payload ->
-        if (not !stop_flag) && not s.removed then (
-          let f = get_faults () in
-          if not (List.mem s.peer.id f.blocked_peers) then (
-            if f.delay_ms > 0 then Thread.delay (float_of_int f.delay_ms /. 1000.0);
-            if (not !stop_flag) && not s.removed then send_raw_to_peer s payload)))
-      (List.rev !batch)
-  done;
-  drop_sender_fd s
+  Fun.protect ~finally:(fun () -> drop_sender_fd s) (fun () ->
+    try
+      while (not !stop_flag) && not s.removed do
+        Mutex.lock s.mu;
+        while Queue.is_empty s.queue && (not !stop_flag) && not s.removed do
+          Condition.wait s.cond s.mu
+        done;
+        let batch = ref [] in
+        while not (Queue.is_empty s.queue) do batch := Queue.pop s.queue :: !batch done;
+        Mutex.unlock s.mu;
+        List.iter
+          (fun payload ->
+            if (not !stop_flag) && not s.removed then (
+              let f = get_faults () in
+              if not (List.mem s.peer.id f.blocked_peers) then (
+                if f.delay_ms > 0 then Thread.delay (float_of_int f.delay_ms /. 1000.0);
+                if (not !stop_flag) && not s.removed then send_raw_to_peer s payload)))
+          (List.rev !batch)
+      done
+    with Unix.Unix_error _ | Failure _ -> ())
 
-let handle_inbound get_faults on_peer_ip handlers fd peer_addr =
+let handle_inbound stop_flag get_faults on_peer_ip handlers fd peer_addr =
   let remote_ip = match peer_addr with Unix.ADDR_INET (ip, _) -> Some ip | _ -> None in
   Fun.protect ~finally:(fun () -> close_quiet fd) (fun () ->
-      (try
-         Unix.setsockopt fd Unix.TCP_NODELAY true;
-         Unix.setsockopt_float fd Unix.SO_RCVTIMEO 1.0;
-         Unix.setsockopt_float fd Unix.SO_SNDTIMEO 2.0
-       with Unix.Unix_error _ -> ());
-      let reply tag resp = try write_frame fd ~tag (encode_result_bytes resp) with _ -> () in
-      let rec loop () =
-        match read_frame fd with
-        | Error _ -> ()
-        | Ok (tag, payload) when tag = tag_raft_msg ->
-            (match Raft_core_wire.decode_message payload with
-            | Ok m when not (List.mem m.from_node (get_faults ()).blocked_peers) ->
-                Option.iter (on_peer_ip m.from_node) remote_ip;
-                handlers.on_message m
-            | _ -> ());
-            loop ()
-        | Ok (tag, payload) when tag = tag_snap_manifest_req ->
-            reply tag_snap_manifest_resp (Result.map Raft_snapshot.encode_manifest (handlers.on_manifest_req ~digest:payload))
-        | Ok (tag, payload) when tag = tag_snap_chunk_req ->
-            let resp =
-              Result.bind (decode_chunk_req payload) (fun (segment, offset, length) ->
-                  handlers.on_chunk_req ~segment ~offset ~length)
-            in
-            reply tag_snap_chunk_resp resp
-        | Ok (tag, payload) when tag = tag_forward_append_req ->
-            let resp =
-              Result.map (fun xs -> encode_outcomes (handlers.on_forward_append xs))
-                (Raft_command.decode_batch payload)
-            in
-            reply tag_forward_append_resp resp
-        | Ok _ -> ()
-      in
-      loop ())
+      try
+        (try
+           Unix.setsockopt fd Unix.TCP_NODELAY true;
+           Unix.setsockopt_float fd Unix.SO_RCVTIMEO 2.0;
+           Unix.setsockopt_float fd Unix.SO_SNDTIMEO 2.0
+         with Unix.Unix_error _ -> ());
+        let reply tag resp = try write_frame fd ~tag (encode_result_bytes resp) with _ -> () in
+        let rec loop () =
+          if not (wait_readable ~stop_flag fd) then ()
+          else
+            match read_frame fd with
+            | Error _ -> ()
+            | Ok (tag, payload) when tag = tag_raft_msg ->
+                (match Raft_core_wire.decode_message payload with
+                | Ok m when not (List.mem m.from_node (get_faults ()).blocked_peers) ->
+                    Option.iter (on_peer_ip m.from_node) remote_ip;
+                    handlers.on_message m
+                | _ -> ());
+                loop ()
+            | Ok (tag, payload) when tag = tag_snap_manifest_req ->
+                reply tag_snap_manifest_resp (Result.map Raft_snapshot.encode_manifest (handlers.on_manifest_req ~digest:payload))
+            | Ok (tag, payload) when tag = tag_snap_chunk_req ->
+                let resp =
+                  Result.bind (decode_chunk_req payload) (fun (segment, offset, length) ->
+                      handlers.on_chunk_req ~segment ~offset ~length)
+                in
+                reply tag_snap_chunk_resp resp
+            | Ok (tag, payload) when tag = tag_forward_append_req ->
+                let resp =
+                  Result.map (fun xs -> encode_outcomes (handlers.on_forward_append xs))
+                    (Raft_command.decode_batch payload)
+                in
+                reply tag_forward_append_resp resp
+            | Ok _ -> ()
+        in
+        loop ()
+      with Unix.Unix_error _ | Failure _ -> ())
 
 let max_inbound_conns = 64
 
@@ -169,7 +171,7 @@ let accept_loop stop_flag get_faults on_peer_ip listen_fd handlers =
             if not ok then close_quiet fd
             else ignore (Thread.create (fun () ->
                 Fun.protect ~finally:(fun () -> Mutex.lock in_mu; decr active; Mutex.unlock in_mu)
-                  (fun () -> handle_inbound get_faults on_peer_ip handlers fd addr)) ())
+                  (fun () -> handle_inbound stop_flag get_faults on_peer_ip handlers fd addr)) ())
         | exception Unix.Unix_error _ -> ())
     | exception Unix.Unix_error _ -> ()
   done

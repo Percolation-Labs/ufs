@@ -78,7 +78,10 @@ let handle_request_with ?backend ?(auth = Grant_auth.off) ?(surface = Grant_auth
       | Some resp -> resp
       | None ->
           backend.with_store (fun s ->
-              let tr = Otel.create_tracer ~resource_attrs:(Http_raft_otel.single_resource_attrs (Disk_store.stats s)) in
+              let tr =
+                Otel.create_tracer ~scope:"recollect.store"
+                  ~resource_attrs:(Http_raft_otel.single_resource_attrs (Disk_store.stats s)) ()
+              in
               Http_raft_otel.raft_traces_response tr))
   | "POST", "/v1/append" -> handle_append backend store req
   | "POST", "/v1/append-batch" -> handle_append_batch backend store req
@@ -110,25 +113,39 @@ let handle_request ?backend ?index ?auth ?surface store (req : request) =
 let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ?backend ?auth ?surface ?(max_connections = 128) ~port store =
   let idx_mu = Mutex.create () in
   let idx_cache = ref (store, Secondary_index_live.create store) in
-  let conn_mu = Mutex.create () and active_conns = ref 0 in
-  let max_conns = max 1 max_connections in
+  let conn_mu = Mutex.create () and active_conns = ref 0 and reject_conns = ref 0 in
+  let max_conns = max 1 max_connections and max_rejectors = 64 in
+  let busy_resp =
+    json_response ~status:503 ~reason:"Service Unavailable"
+      (Http_json.JObject
+         [ ("outcome", Http_json.JString "unresolved"); ("error", Http_json.JString "connection limit reached") ])
+  in
+  let send_busy_and_drain client_fd =
+    (try
+       Unix.setsockopt_float client_fd Unix.SO_SNDTIMEO 1.0;
+       Http_io.send_response client_fd busy_resp
+     with Unix.Unix_error _ -> ());
+    Http_io.drain_and_close ~max_bytes:262_144 ~timeout_s:0.2 client_fd
+  in
   let reject_busy client_fd =
-    Fun.protect ~finally:(fun () -> try Unix.close client_fd with Unix.Unix_error _ -> ()) (fun () ->
-        (try
-           Unix.setsockopt_float client_fd Unix.SO_RCVTIMEO 0.05;
-           Unix.setsockopt_float client_fd Unix.SO_SNDTIMEO 1.0;
-           let sink = Bytes.create 4096 in
-           match Unix.select [ client_fd ] [] [] 0.05 with
-           | _ :: _, _, _ -> ignore (Unix.read client_fd sink 0 4096)
-           | _ -> ()
-         with Unix.Unix_error _ -> ());
-        let resp =
-          json_response ~status:503 ~reason:"Service Unavailable"
-            (Http_json.JObject
-               [ ("outcome", Http_json.JString "unresolved"); ("error", Http_json.JString "connection limit reached") ])
-        in
-        (try Http_io.send_response client_fd resp with Unix.Unix_error _ -> ());
-        try Unix.shutdown client_fd Unix.SHUTDOWN_SEND with Unix.Unix_error _ -> ())
+    Mutex.lock conn_mu;
+    let offload = if !reject_conns < max_rejectors then (incr reject_conns; true) else false in
+    Mutex.unlock conn_mu;
+    if offload then
+      ignore
+        (Thread.create
+           (fun () ->
+             Fun.protect
+               ~finally:(fun () -> Mutex.lock conn_mu; decr reject_conns; Mutex.unlock conn_mu)
+               (fun () -> send_busy_and_drain client_fd))
+           ())
+    else (
+      (try
+         Unix.setsockopt_float client_fd Unix.SO_SNDTIMEO 0.05;
+         Http_io.send_response client_fd busy_resp;
+         Unix.shutdown client_fd Unix.SHUTDOWN_SEND
+       with Unix.Unix_error _ -> ());
+      try Unix.close client_fd with Unix.Unix_error _ -> ())
   in
   let index_for s =
     Mutex.lock idx_mu;
@@ -183,10 +200,7 @@ let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ?backend ?auth ?su
                            ()))
                   else Http_io.handle_client dispatch client_fd;
                   loop ()
-              | exception
-                  Unix.Unix_error
-                    ((Unix.EINTR | Unix.EAGAIN | Unix.EWOULDBLOCK | Unix.ECONNABORTED), _, _) ->
-                  loop ())
-          | exception Unix.Unix_error (Unix.EINTR, _, _) -> loop ()
+              | exception Unix.Unix_error _ -> loop ())
+          | exception Unix.Unix_error _ -> loop ()
       in
       loop ())

@@ -21,6 +21,7 @@ type span = {
 type tracer = {
   mu : Mutex.t;
   rng : Random.State.t;
+  scope : string;
   resource_attrs : attr list;
   recent : span Queue.t;
   pending : span Queue.t;
@@ -40,6 +41,14 @@ let now_ns () = Int64.of_float (Unix.gettimeofday () *. 1e9)
 
 let ctx_mu = Mutex.create ()
 let ctx_tbl : (int, string * string) Hashtbl.t = Hashtbl.create 32
+let ctx_rng = Random.State.make_self_init ()
+
+let rand_hex rng bytes =
+  let b = Buffer.create (bytes * 2) in
+  for _ = 1 to bytes do
+    Printf.bprintf b "%02x" (Random.State.int rng 256)
+  done;
+  Buffer.contents b
 
 let is_hex s =
   let ok = ref true in
@@ -73,34 +82,54 @@ let current_parent () =
   Mutex.unlock ctx_mu;
   r
 
-let with_request_headers headers f =
-  match parse_traceparent headers with
-  | None -> f ()
-  | Some pair ->
-      let tid = Thread.id (Thread.self ()) in
+let with_context pair f =
+  let tid = Thread.id (Thread.self ()) in
+  Mutex.lock ctx_mu;
+  let prev = Hashtbl.find_opt ctx_tbl tid in
+  Hashtbl.replace ctx_tbl tid pair;
+  Mutex.unlock ctx_mu;
+  Fun.protect
+    ~finally:(fun () ->
       Mutex.lock ctx_mu;
-      let prev = Hashtbl.find_opt ctx_tbl tid in
-      Hashtbl.replace ctx_tbl tid pair;
-      Mutex.unlock ctx_mu;
-      Fun.protect
-        ~finally:(fun () ->
-          Mutex.lock ctx_mu;
-          (match prev with Some p -> Hashtbl.replace ctx_tbl tid p | None -> Hashtbl.remove ctx_tbl tid);
-          Mutex.unlock ctx_mu)
-        f
+      (match prev with Some p -> Hashtbl.replace ctx_tbl tid p | None -> Hashtbl.remove ctx_tbl tid);
+      Mutex.unlock ctx_mu)
+    f
 
-let rand_hex rng bytes =
-  let b = Buffer.create (bytes * 2) in
-  for _ = 1 to bytes do
-    Printf.bprintf b "%02x" (Random.State.int rng 256)
-  done;
-  Buffer.contents b
+let with_request_headers headers f =
+  let pair =
+    match parse_traceparent headers with
+    | Some p -> p
+    | None ->
+        Mutex.lock ctx_mu;
+        let p = (rand_hex ctx_rng 16, rand_hex ctx_rng 8) in
+        Mutex.unlock ctx_mu;
+        p
+  in
+  with_context pair f
 
-let create_tracer ~resource_attrs =
+let create_tracer ?(scope = "recollect.raft") ~resource_attrs () =
   { mu = Mutex.create (); rng = Random.State.make_self_init ();
-    resource_attrs; recent = Queue.create (); pending = Queue.create () }
+    scope; resource_attrs; recent = Queue.create (); pending = Queue.create () }
 
-let record_span t ?parent ~name ?(kind = 1) ~start_ns ~ok ?(status_msg = "") ~attrs () =
+let new_span_id t =
+  Mutex.lock t.mu;
+  let id = rand_hex t.rng 8 in
+  Mutex.unlock t.mu;
+  id
+
+let with_child_span t ~span_id f =
+  let trace_id =
+    match current_parent () with
+    | Some (tid, _) -> tid
+    | None ->
+        Mutex.lock t.mu;
+        let tid = rand_hex t.rng 16 in
+        Mutex.unlock t.mu;
+        tid
+  in
+  with_context (trace_id, span_id) f
+
+let record_span t ?parent ?span_id ~name ?(kind = 1) ~start_ns ~ok ?(status_msg = "") ~attrs () =
   let end_ns = max start_ns (now_ns ()) in
   let parent = match parent with Some _ -> parent | None -> current_parent () in
   Mutex.lock t.mu;
@@ -109,7 +138,7 @@ let record_span t ?parent ~name ?(kind = 1) ~start_ns ~ok ?(status_msg = "") ~at
     | Some (tid, psid) -> (tid, Some psid)
     | None -> (rand_hex t.rng 16, None)
   in
-  let span_id = rand_hex t.rng 8 in
+  let span_id = match span_id with Some s -> s | None -> rand_hex t.rng 8 in
   let sp = { trace_id; span_id; parent_span_id; name; kind; start_ns; end_ns; ok; status_msg; attrs } in
   Queue.push sp t.recent;
   while Queue.length t.recent > max_recent_spans do ignore (Queue.pop t.recent) done;
@@ -127,7 +156,7 @@ let attr_json (k, v) =
 
 let attrs_json xs = JArray (List.map attr_json xs)
 
-let scope_json = JObject [ ("name", JString "recollect.raft"); ("version", JString "1.0.0") ]
+let scope_json_of name = JObject [ ("name", JString name); ("version", JString "1.0.0") ]
 
 let span_json s =
   let base =
@@ -152,14 +181,14 @@ let span_json s =
   in
   JObject fields
 
-let traces_payload ~resource_attrs spans =
+let traces_payload ?(scope = "recollect.raft") ~resource_attrs spans =
   JObject [ ("resourceSpans", JArray [ JObject [
     ("resource", JObject [ ("attributes", attrs_json resource_attrs) ]);
-    ("scopeSpans", JArray [ JObject [ ("scope", scope_json); ("spans", JArray (List.map span_json spans)) ] ]) ] ]) ]
+    ("scopeSpans", JArray [ JObject [ ("scope", scope_json_of scope); ("spans", JArray (List.map span_json spans)) ] ]) ] ]) ]
 
 let recent_traces_json t =
   Mutex.lock t.mu; let spans = Queue.fold (fun acc s -> s :: acc) [] t.recent |> List.rev in Mutex.unlock t.mu;
-  traces_payload ~resource_attrs:t.resource_attrs spans
+  traces_payload ~scope:t.scope ~resource_attrs:t.resource_attrs spans
 
 let drain_pending_spans t =
   Mutex.lock t.mu; let acc = ref [] in
@@ -177,10 +206,10 @@ let sum_int ~name ?(unit_ = "1") ?(attrs = []) value =
   JObject [ ("name", JString name); ("unit", JString unit_);
     ("sum", JObject [ ("aggregationTemporality", JInt 2L); ("isMonotonic", JBool true); ("dataPoints", JArray [ data_point ~attrs value ]) ]) ]
 
-let metrics_payload ~resource_attrs metrics =
+let metrics_payload ?(scope = "recollect.raft") ~resource_attrs metrics =
   JObject [ ("resourceMetrics", JArray [ JObject [
     ("resource", JObject [ ("attributes", attrs_json resource_attrs) ]);
-    ("scopeMetrics", JArray [ JObject [ ("scope", scope_json); ("metrics", JArray metrics) ] ]) ] ]) ]
+    ("scopeMetrics", JArray [ JObject [ ("scope", scope_json_of scope); ("metrics", JArray metrics) ] ]) ] ]) ]
 
 let parse_endpoint raw =
   let s = String.trim raw in
@@ -245,7 +274,7 @@ let start_exporter ~endpoint ~interval_ms ~tracer ~metrics_fn =
         (try post_otlp ep ~suffix:"/v1/metrics" (json_to_string (metrics_fn ())) with _ -> ());
         let spans = drain_pending_spans tracer in
         if spans <> [] then
-          try post_otlp ep ~suffix:"/v1/traces" (json_to_string (traces_payload ~resource_attrs:tracer.resource_attrs spans))
+          try post_otlp ep ~suffix:"/v1/traces" (json_to_string (traces_payload ~scope:tracer.scope ~resource_attrs:tracer.resource_attrs spans))
           with _ -> ()
       in
       let thread =

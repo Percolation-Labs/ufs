@@ -59,7 +59,7 @@ let with_kind_forwards ~cluster ~kubeconfig ?(base_port = 0) f =
         let pid = Unix.create_process "kubectl" args devnull devnull devnull in
         Unix.close devnull;
         pids := pid :: !pids;
-        { id; host = "127.0.0.1"; http_port = lport; raft_port = 7520 })
+        { id; host = "127.0.0.1"; http_port = lport; admin = None; raft_port = 7520 })
   in
   ignore env;
   let cleanup () =
