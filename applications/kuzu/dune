@@ -1,15 +1,15 @@
 (library
  (name recollect_kuzu_lib)
- (modules kuzu_projector)
+ (modules kuzu_schema kuzu_projector)
  (libraries recollect unix))
 
-(executable
- (name recollect_kuzu)
- (modules recollect_kuzu)
+(executables
+ (names recollect_kuzu recollect_kuzu_seed)
+ (modules recollect_kuzu recollect_kuzu_seed)
  (libraries recollect recollect_kuzu_lib unix))
 
 (test
  (name test_kuzu_projector)
  (modules test_kuzu_projector)
  (libraries recollect recollect_kuzu_lib unix)
- (deps ../../bin/recollectd.exe recollect_kuzu.exe))
+ (deps ../../bin/recollectd.exe recollect_kuzu.exe recollect_kuzu_seed.exe))

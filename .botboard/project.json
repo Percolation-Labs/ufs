@@ -174,9 +174,11 @@
       "applications/graph_bench/test_graph_bench.ml",
       "applications/kuzu/dune",
       "applications/kuzu/readme.md",
+      "applications/kuzu/kuzu_schema.ml",
       "applications/kuzu/kuzu_projector.mli",
       "applications/kuzu/kuzu_projector.ml",
       "applications/kuzu/recollect_kuzu.ml",
+      "applications/kuzu/recollect_kuzu_seed.ml",
       "applications/kuzu/load_kuzu.py",
       "applications/kuzu/test_kuzu_projector.ml",
       "tools/source_digest.ml"
