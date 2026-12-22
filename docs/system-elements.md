@@ -268,35 +268,69 @@ alone is not evidence of a completed backup. Opening the source store obeys its
 exclusive ownership and normal recovery rules, so an offline export must not
 compete with a running writer.
 
-### Replication model and deployable cluster mode
+### Replicated state machine (UFS-RAFT-1)
 
-Two artifacts serve replication and must not be confused. The quorum model
-(`recollect.model`: in-process nodes, metadata ring, ensemble fencing and
-repair) is a deterministic test model of the replicated target described
-below; it is not a deployable mode and nothing in the serving path links it.
-The fixed-coordinator mode is the only deployable multi-node mode. Behaviour
-proved in the model counts toward the replicated target only after the same
-invariant is checked against the real adapter.
+The destination is one Raft-replicated state machine. Every UFS node runs the
+same implementation and can become leader. Exactly one leader orders writes in
+an epoch; the committed Raft log is the sole authority for append order and
+commitment. A minority partition cannot acknowledge writes. Do not combine Raft
+with the current custom quorum-append protocol or a second coordinator journal.
 
-### Fixed-coordinator cluster mode
+An append proposal contains the complete canonical UFS input, including its
+stable request ID, schema, author, read basis, temporal interval and references.
+Raft orders that command. Each node applies committed commands in log order to
+the UFS record store. Application is idempotent by request ID, so a retry after
+leader loss returns the original result or reports a payload conflict. A write
+is acknowledged only after the command is committed and the serving leader has
+durably applied it. Other nodes may apply later; they cannot expose an
+uncommitted command. Linearizable reads pass through a Raft read barrier.
 
-A fixed coordinator owns a durable journal directory, ensemble, majority quorum
-and explicit epoch. Its manifest binds those choices to the journal lineage.
-The directory is authoritative state and must survive coordinator restart; this
-mode provides no automatic election, journal-loss recovery or membership changes.
+Raft term and index identify consensus history; UFS lineage, stream and LSN
+identify record history. The mapping is explicit and durable. Recovery replays
+committed commands not yet applied. Per-node Raft metadata and log storage are
+durable before responses that depend on them. UFS state-machine snapshots carry
+the last included Raft index and term plus the exact committed record state.
+Followers install and verify snapshots before discarding covered Raft log
+entries. Snapshot, replay and retry must preserve the same canonical UFS bytes,
+request identities and temporal answers.
 
-Before peer RPCs, persist the pending request. Matching acknowledgements from
-distinct peers precede journal commitment; a quorum of matching sealed prefixes
-precedes a successful response. Persisted intent allows the same request to be
-reconciled after an ambiguous outcome. Until then, unrelated writes are blocked.
-Fencing takes precedence over a numerical quorum. A failed metadata publication
-requires reopening the coordinator rather than continuing with uncertain state.
+The destination supports safe Raft membership changes. Each node configuration
+names stable IDs and failure-domain placement. Initial local acceptance uses a
+fixed five-node configuration; it does not invent a second membership protocol.
+Membership changes follow Raft's quorum-intersection procedure, one accepted
+configuration transition at a time. A node cannot join as a voter until it has
+caught up from the committed log or a verified snapshot.
 
-HTTP reads use the coordinator's committed journal, while append and verification
-use the cluster adapter. The same HTTP handlers serve the local and cluster
-backends. Clients supply stable request IDs for retries. A peer restart can be
-repaired from the authoritative journal; losing that journal requires a separate
-recovery procedure, not starting a fresh coordinator with the same peer list.
+There is no standalone coordinator journal. Leadership, term, committed index,
+append order, restart and recovery all follow one Raft history. The existing
+fixed-coordinator/peer-quorum implementation is a migration source only and is
+removed from the serving path after the replacement passes the shared UFS
+contract and failure suite.
+
+### Consensus boundary and implementation path
+
+UFS owns one narrow consensus contract: propose a canonical append, report the
+committed application result, expose leadership/read-barrier outcomes, and
+create or install snapshots. The record API and UFS HTTP handlers do not depend
+on Raft internals. This is a module boundary for one implementation, not a
+runtime plugin framework or a permanent choice between consensus engines.
+
+The production target is an OCaml implementation of the Raft protocol. Use the
+Raft paper and the maintained etcd Raft implementation as protocol references,
+not as an additional production authority. Port behavior from the protocol
+specification; do not transliterate implementation code. The same deterministic
+traces and observable contract cases must run against the reference and UFS
+implementation. Preserve attribution and license notices if any source code or
+test vectors are reused.
+
+Implementation proceeds from pure transitions to durable storage and transport,
+then to the UFS state-machine adapter. The first deployment has five statically
+configured local processes and exercises leader election, quorum loss, leader
+crash, ambiguous retry, restart, snapshot installation and compaction. The
+protocol boundary already includes safe membership change so static membership
+does not force a redesign. Kubernetes is a packaging and failure-domain layer
+over this same five-node service after the local contract passes; it must not
+add its own coordinator or consensus protocol.
 
 ### Kubernetes process deployment (UFS-K8S-1)
 
