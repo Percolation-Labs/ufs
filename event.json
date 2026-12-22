@@ -1,1 +1,1 @@
-{"format":0,"event_kind":"card.claimed","operation_id":"66c6f30d0fa54db8a62fdfa917c156e2","expected_board":"95d71b9b8c4d55af01640c153bc91ee3fcdd5037","observed_at":1797971363,"request":{"args":["claim","ufs","chaos-otel-span-nesting-and-restart","gemini"],"attached":[]}}
+{"format":0,"event_kind":"card.claimed","operation_id":"15fd73974423937c9c7be754aae6071e","expected_board":"56d4e6787f19b6e50bb4da3408aa2b4444a15e90","observed_at":1797971364,"request":{"args":["claim","ufs","raft-cli-auth-and-admin-port","gemini"],"attached":[]}}
