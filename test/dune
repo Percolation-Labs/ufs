@@ -67,6 +67,11 @@
  (libraries recollect unix))
 
 (test
+ (name test_raft_storage)
+ (modules test_raft_storage)
+ (libraries recollect unix))
+
+(test
  (name test_source_limits)
  (modules test_source_limits)
  (deps

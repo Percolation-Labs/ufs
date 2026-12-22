@@ -69,6 +69,7 @@ val open_store :
   dir:string ->
   ?max_bytes:int ->
   ?stream:string ->
+  ?lineage:string ->
   ?max_segment_bytes:int ->
   unit ->
   (t, string) result
@@ -93,6 +94,22 @@ val append_batch : t -> append_input list -> append_outcome list
     followed by one atomic extent-vector publication. Handles intra-batch and
     cross-batch deduplication, payload conflict detection, and capacity
     admission cleanly; returns outcomes in input order. *)
+
+val apply_raft_batch :
+  t ->
+  raft_index:int64 ->
+  raft_term:int64 ->
+  append_input list ->
+  append_outcome list
+(** Deterministically apply a committed Raft entry (or no-op [[]]) using
+    [raft_term] as the frame epoch, rejecting missing [request_id], and
+    persisting [(raft_index, raft_term)] atomically inside [meta.rcl]. *)
+
+val applied_raft_cursor : t -> int64 * int64
+(** Last durably applied [(applied_raft_index, applied_raft_term)]. *)
+
+val segment_extents : t -> int list
+(** Committed byte extent for each segment [1..N] in order. *)
 
 val get_key : t -> entity_type:string -> key:string -> Frame.t option
 (** O(1) lookup of the latest committed frame for [(entity_type, key)]. *)

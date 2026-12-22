@@ -14,7 +14,7 @@ let read fd n =
   let b = Bytes.create n in
   if read_exact_fd fd b 0 n then b else failwith "short committed read"
 
-let frame fd remaining previous (m : Disk_meta.t) =
+let frame fd remaining previous prev_epoch (m : Disk_meta.t) =
   if remaining < 8 then failwith "incomplete committed entry";
   let prefix = read fd 4 in
   let n = Int32.to_int (Bytes.get_int32_be prefix 0) in
@@ -29,9 +29,14 @@ let frame fd remaining previous (m : Disk_meta.t) =
     | Ok f -> f
     | Error e -> failwith e
   in
+  let epoch_ok =
+    if m.applied_raft_term > 0L then
+      f.epoch >= max 1L prev_epoch && f.epoch <= m.applied_raft_term
+    else f.epoch = m.epoch
+  in
   if
     (not (Frame.verify ~expected_prev_crc:previous f))
-    || f.lineage <> m.lineage || f.stream <> m.stream || f.epoch <> m.epoch
+    || f.lineage <> m.lineage || f.stream <> m.stream || not epoch_ok
   then failwith "committed frame identity mismatch";
   (f, n + 8)
 
@@ -51,14 +56,14 @@ let scan ~fd ~start_lsn ~start_crc (m : Disk_meta.t) =
     ignore (Unix.lseek fd 0 Unix.SEEK_SET);
     if Bytes.to_string (read fd 8) <> magic then
       failwith "invalid segment header";
-    let rec scan offset last crc acc =
+    let rec scan offset last crc prev_epoch acc =
       if offset = boundary then (last, crc, List.rev acc)
       else
-        let f, n = frame fd (boundary - offset) crc m in
+        let f, n = frame fd (boundary - offset) crc prev_epoch m in
         if f.lsn <> Int64.succ last then failwith "non-contiguous committed LSN";
-        scan (offset + n) f.lsn f.chain_crc (f :: acc)
+        scan (offset + n) f.lsn f.chain_crc f.epoch (f :: acc)
     in
-    let last_lsn, last_crc, frames = scan 8 start_lsn start_crc [] in
+    let last_lsn, last_crc, frames = scan 8 start_lsn start_crc 0L [] in
     Ok
       {
         frames;

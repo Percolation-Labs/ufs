@@ -165,38 +165,32 @@ let index_committed_frame ~stream ~frames ~keydir ~lsn_index ~retracts_by_target
 
 let file_exists = Sys.file_exists
 
-let metadata_for_open dir ?max_bytes ?stream () =
+let metadata_for_open dir ?max_bytes ?stream ?lineage () =
   let meta_path = Filename.concat dir meta_filename in
   let segment_path = Filename.concat dir segment_filename in
   let existing = file_exists meta_path in
-  if
-    (not existing) && file_exists segment_path
-    && (Unix.stat segment_path).Unix.st_size > 0
+  if (not existing) && file_exists segment_path && (Unix.stat segment_path).Unix.st_size > 0
   then failwith "missing metadata for existing segment";
   let m =
     if existing then
       match read_meta meta_path with Ok m -> m | Error e -> failwith e
     else
       {
-        lineage = generate_lineage ();
+        lineage = (match lineage with Some l when l <> "" -> l | _ -> generate_lineage ());
         stream = Option.value ~default:default_stream stream;
         epoch = 1L;
         committed_lsn = 0L;
         committed_bytes = Some header_len;
         max_bytes;
         segments = [];
+        applied_raft_index = 0L;
+        applied_raft_term = 0L;
       }
   in
-  (match stream with
-  | Some s when s <> m.stream -> failwith "stream mismatch"
-  | _ -> ());
-  if existing && not (file_exists segment_path) then
-    failwith "missing committed segment";
-  ( {
-      m with
-      max_bytes = (match max_bytes with None -> m.max_bytes | some -> some);
-    },
-    existing )
+  (match stream with Some s when s <> m.stream -> failwith "stream mismatch" | _ -> ());
+  (match lineage with Some l when l <> "" && l <> m.lineage -> failwith "lineage mismatch" | _ -> ());
+  if existing && not (file_exists segment_path) then failwith "missing committed segment";
+  ({ m with max_bytes = (match max_bytes with None -> m.max_bytes | some -> some) }, existing)
 
 let recovered_report (r : Disk_recovery.recovered) =
   {
@@ -239,20 +233,15 @@ let restore_index (t : t) frames =
         (receipt_of_frame f))
     frames
 
-let initialize dir ?max_bytes ?stream ~max_segment_bytes lock =
-  let m, existing = metadata_for_open dir ?max_bytes ?stream () in
-  let segments, r =
-    Disk_segments.open_files ~dir ~max_segment_bytes ~existing m
-  in
-  let m =
-    { m with committed_lsn = r.last_lsn; committed_bytes = Some r.end_offset }
-  in
+let initialize dir ?max_bytes ?stream ?lineage ~max_segment_bytes lock =
+  let m, existing = metadata_for_open dir ?max_bytes ?stream ?lineage () in
+  let segments, r = Disk_segments.open_files ~dir ~max_segment_bytes ~existing m in
+  let m = { m with committed_lsn = r.last_lsn; committed_bytes = Some r.end_offset } in
   let t = recovered_handle lock segments m r in
   restore_index t r.frames;
   t
 
-let open_store ~dir ?max_bytes ?stream ?(max_segment_bytes = 64 * 1024 * 1024)
-    () =
+let open_store ~dir ?max_bytes ?stream ?lineage ?(max_segment_bytes = 64 * 1024 * 1024) () =
   if max_segment_bytes < 8 then Error "max_segment_bytes must be at least 8"
   else
     match max_bytes with
@@ -264,8 +253,7 @@ let open_store ~dir ?max_bytes ?stream ?(max_segment_bytes = 64 * 1024 * 1024)
             match Store_lock.acquire ~dir with
             | Error e -> Error e
             | Ok lock -> (
-                try
-                  Ok (initialize dir ?max_bytes ?stream ~max_segment_bytes lock)
+                try Ok (initialize dir ?max_bytes ?stream ?lineage ~max_segment_bytes lock)
                 with
                 | (Failure _ | Unix.Unix_error _) as e ->
                     Store_lock.release lock;
@@ -289,69 +277,58 @@ type staged_entry = {
   receipt : receipt;
 }
 
-let append_batch (t : t) (inputs : append_input list) : append_outcome list =
+let append_batch_internal ?raft_cursor (t : t) (inputs : append_input list) : append_outcome list =
+  let advance_only () =
+    match raft_cursor with
+    | Some (index, term) -> (
+        try
+          Disk_segments.advance_raft_cursor t.segments ~index ~term;
+          Ok ()
+        with e ->
+          t.fenced <- true;
+          Error (Printexc.to_string e))
+    | None -> Ok ()
+  in
   match inputs with
-  | [] -> []
+  | [] ->
+      ignore (advance_only ());
+      []
   | _ -> (
       if t.fenced || t.owner_pid <> Unix.getpid () then
-        List.map
-          (fun (i : append_input) ->
-            Unresolved
-              {
-                request_id = i.request_id;
-                reason = "store fenced; reopen required";
-              })
-          inputs
+        List.map (fun (i : append_input) -> Unresolved { request_id = i.request_id; reason = "store fenced; reopen required" }) inputs
       else if t.closed then List.map (fun _ -> Rejected "store_closed") inputs
       else
-        let stage_lsn = ref t.committed_lsn in
-        let stage_crc = ref t.last_chain_crc in
+        let entry_epoch = match raft_cursor with Some (_, tm) when tm > 0L -> tm | _ -> t.epoch in
+        let stage_lsn = ref t.committed_lsn and stage_crc = ref t.last_chain_crc in
         let stage_keydir : (string, Frame.t) Hashtbl.t = Hashtbl.create 16 in
-        let stage_retry : (string, string * receipt) Hashtbl.t =
-          Hashtbl.create 16
-        in
-        let staged_rev : staged_entry list ref = ref [] in
-        let total_new_bytes = ref 0 in
+        let stage_retry : (string, string * receipt) Hashtbl.t = Hashtbl.create 16 in
+        let staged_rev : staged_entry list ref = ref [] and total_new_bytes = ref 0 in
         let plan_one (inp : append_input) : planned_slot =
-          match
-            Frame.provenance_error ~schema:inp.schema ~author:inp.author ~basis:inp.basis
-          with
+          if raft_cursor <> None && String.trim inp.request_id = "" then
+            Fixed_reject "request_id is required in replicated mode"
+          else
+          match Frame.provenance_error ~schema:inp.schema ~author:inp.author ~basis:inp.basis with
           | Some reason -> Fixed_reject reason
           | None ->
           let pdigest =
-            Frame.payload_digest ~valid_from_ms:inp.valid_from_ms
-              ~valid_to_ms:inp.valid_to_ms ~entity_type:inp.entity_type
-              ~key:inp.key ~kind:inp.kind ~schema:inp.schema ~author:inp.author
-              ~basis:inp.basis ~refs:inp.refs ~payload:inp.payload
+            Frame.payload_digest ~valid_from_ms:inp.valid_from_ms ~valid_to_ms:inp.valid_to_ms
+              ~entity_type:inp.entity_type ~key:inp.key ~kind:inp.kind ~schema:inp.schema
+              ~author:inp.author ~basis:inp.basis ~refs:inp.refs ~payload:inp.payload
           in
-          let check_existing =
-            if inp.request_id = "" then None
-            else Hashtbl.find_opt t.retry_table inp.request_id
-          in
+          let check_existing = if inp.request_id = "" then None else Hashtbl.find_opt t.retry_table inp.request_id in
           match check_existing with
           | Some (orig_digest, orig_rcpt) ->
-              if String.equal orig_digest pdigest then
-                Existing_dedup { orig_rcpt with deduplicated = true }
+              if String.equal orig_digest pdigest then Existing_dedup { orig_rcpt with deduplicated = true }
               else Fixed_reject "request_id payload conflict"
           | None -> (
-              let check_staged =
-                if inp.request_id = "" then None
-                else Hashtbl.find_opt stage_retry inp.request_id
-              in
+              let check_staged = if inp.request_id = "" then None else Hashtbl.find_opt stage_retry inp.request_id in
               match check_staged with
               | Some (orig_digest, orig_rcpt) ->
                   if String.equal orig_digest pdigest then
-                    Staged_dedup
-                      {
-                        request_id = inp.request_id;
-                        receipt = { orig_rcpt with deduplicated = true };
-                      }
+                    Staged_dedup { request_id = inp.request_id; receipt = { orig_rcpt with deduplicated = true } }
                   else Fixed_reject "request_id payload conflict"
               | None ->
-                  let ckey =
-                    Frame.composite_key ~stream:t.stream
-                      ~entity_type:inp.entity_type ~key:inp.key
-                  in
+                  let ckey = Frame.composite_key ~stream:t.stream ~entity_type:inp.entity_type ~key:inp.key in
                   let prev_frame =
                     match Hashtbl.find_opt stage_keydir ckey with
                     | Some _ as found -> found
@@ -364,41 +341,23 @@ let append_batch (t : t) (inputs : append_input list) : append_outcome list =
                   in
                   let next_lsn = Int64.succ !stage_lsn in
                   let frame =
-                    Frame.make ~lineage:t.lineage ~stream:t.stream
-                      ~epoch:t.epoch ~lsn:next_lsn ~request_id:inp.request_id
-                      ~prev_key_lsn ~rev ~commit_ts_ms:inp.commit_ts_ms
-                      ~valid_from_ms:inp.valid_from_ms
-                      ?valid_to_ms:inp.valid_to_ms ~entity_type:inp.entity_type
-                      ~key:inp.key ~kind:inp.kind ~schema:inp.schema
-                      ~author:inp.author ~basis:inp.basis ~refs:inp.refs
-                      ~prev_frame_crc:!stage_crc inp.payload
+                    Frame.make ~lineage:t.lineage ~stream:t.stream ~epoch:entry_epoch ~lsn:next_lsn
+                      ~request_id:inp.request_id ~prev_key_lsn ~rev ~commit_ts_ms:inp.commit_ts_ms
+                      ~valid_from_ms:inp.valid_from_ms ?valid_to_ms:inp.valid_to_ms
+                      ~entity_type:inp.entity_type ~key:inp.key ~kind:inp.kind ~schema:inp.schema
+                      ~author:inp.author ~basis:inp.basis ~refs:inp.refs ~prev_frame_crc:!stage_crc inp.payload
                   in
                   let rec_bytes = Frame.encode_record frame in
                   let rec_len = String.length rec_bytes in
-                  if
-                    rec_len = 0 || rec_len > max_record_bytes
-                    || rec_len + 16 > Disk_segments.max_segment_bytes t.segments
+                  if rec_len = 0 || rec_len > max_record_bytes || rec_len + 16 > Disk_segments.max_segment_bytes t.segments
                   then Fixed_reject "record_too_large"
                   else (
                     stage_lsn := next_lsn;
                     stage_crc := frame.Frame.chain_crc;
                     Hashtbl.replace stage_keydir ckey frame;
-                    let rcpt =
-                      {
-                        lineage = t.lineage;
-                        stream = t.stream;
-                        epoch = t.epoch;
-                        lsn = next_lsn;
-                        rev;
-                        commit_ts_ms = inp.commit_ts_ms;
-                        deduplicated = false;
-                      }
-                    in
-                    if inp.request_id <> "" then
-                      Hashtbl.replace stage_retry inp.request_id (pdigest, rcpt);
-                    staged_rev :=
-                      { frame; rec_bytes; pdigest; receipt = rcpt }
-                      :: !staged_rev;
+                    let rcpt = { lineage = t.lineage; stream = t.stream; epoch = entry_epoch; lsn = next_lsn; rev; commit_ts_ms = inp.commit_ts_ms; deduplicated = false } in
+                    if inp.request_id <> "" then Hashtbl.replace stage_retry inp.request_id (pdigest, rcpt);
+                    staged_rev := { frame; rec_bytes; pdigest; receipt = rcpt } :: !staged_rev;
                     total_new_bytes := !total_new_bytes + 8 + rec_len;
                     Staged_new { request_id = inp.request_id; receipt = rcpt }))
         in
@@ -406,31 +365,19 @@ let append_batch (t : t) (inputs : append_input list) : append_outcome list =
         let staged = List.rev !staged_rev in
         match staged with
         | [] ->
-            List.map
-              (function
-                | Existing_dedup r -> Committed r
-                | Fixed_reject msg -> Rejected msg
-                | Staged_new { receipt; _ } | Staged_dedup { receipt; _ } ->
-                    Committed receipt)
-              planned
+            ignore (advance_only ());
+            List.map (function Existing_dedup r -> Committed r | Fixed_reject msg -> Rejected msg | Staged_new { receipt; _ } | Staged_dedup { receipt; _ } -> Committed receipt) planned
         | _ -> (
             let needed = !total_new_bytes in
             let exceeds_capacity =
               match t.max_bytes with
               | None -> false
               | Some limit ->
-                  t.disk_bytes + needed
-                  + Disk_segments.header_bytes t.segments
-                      (List.map (fun e -> String.length e.rec_bytes + 8) staged)
-                  > limit
+                  t.disk_bytes + needed + Disk_segments.header_bytes t.segments (List.map (fun e -> String.length e.rec_bytes + 8) staged) > limit
             in
-            if exceeds_capacity then
-              List.map
-                (function
-                  | Existing_dedup r -> Committed r
-                  | Fixed_reject msg -> Rejected msg
-                  | Staged_new _ | Staged_dedup _ -> Rejected "storage_full")
-                planned
+            if exceeds_capacity then (
+              ignore (advance_only ());
+              List.map (function Existing_dedup r -> Committed r | Fixed_reject msg -> Rejected msg | Staged_new _ | Staged_dedup _ -> Rejected "storage_full") planned)
             else
               let buf = Bytes.create needed in
               let pos = ref 0 in
@@ -440,15 +387,12 @@ let append_batch (t : t) (inputs : append_input list) : append_outcome list =
                   let start = !pos in
                   Bytes.set_int32_be buf start (Int32.of_int rec_len);
                   Bytes.blit_string entry.rec_bytes 0 buf (start + 4) rec_len;
-                  let crc_input = Bytes.sub_string buf start (4 + rec_len) in
-                  let entry_crc = Crc.crc32c crc_input in
-                  Bytes.set_int32_be buf (start + 4 + rec_len) entry_crc;
+                  Bytes.set_int32_be buf (start + 4 + rec_len) (Crc.crc32c (Bytes.sub_string buf start (4 + rec_len)));
                   pos := start + 8 + rec_len)
                 staged;
               let io_res =
                 try
-                  Disk_segments.append t.segments buf
-                    (List.map (fun e -> e.frame) staged);
+                  Disk_segments.append ?raft_cursor t.segments buf (List.map (fun e -> e.frame) staged);
                   Ok ()
                 with e ->
                   t.fenced <- true;
@@ -456,35 +400,21 @@ let append_batch (t : t) (inputs : append_input list) : append_outcome list =
               in
               match io_res with
               | Error reason ->
-                  List.map
-                    (function
-                      | Existing_dedup r -> Committed r
-                      | Fixed_reject msg -> Rejected msg
-                      | Staged_new { request_id; _ }
-                      | Staged_dedup { request_id; _ } ->
-                          Unresolved { request_id; reason })
-                    planned
+                  List.map (function Existing_dedup r -> Committed r | Fixed_reject msg -> Rejected msg | Staged_new { request_id; _ } | Staged_dedup { request_id; _ } -> Unresolved { request_id; reason }) planned
               | Ok () ->
-                  (* Durability boundary crossed: publish to in-memory state. *)
                   List.iter
                     (fun entry ->
                       t.committed_lsn <- entry.frame.Frame.lsn;
                       t.last_chain_crc <- entry.frame.Frame.chain_crc;
-                      index_committed_frame ~stream:t.stream ~frames:t.frames
-                        ~keydir:t.keydir ~lsn_index:t.lsn_index
-                        ~retracts_by_target:t.retracts_by_target
-                        ~retry_table:t.retry_table entry.frame entry.pdigest
-                        entry.receipt)
+                      index_committed_frame ~stream:t.stream ~frames:t.frames ~keydir:t.keydir ~lsn_index:t.lsn_index ~retracts_by_target:t.retracts_by_target ~retry_table:t.retry_table entry.frame entry.pdigest entry.receipt)
                     staged;
                   t.disk_bytes <- Disk_segments.bytes t.segments;
-                  List.map
-                    (function
-                      | Existing_dedup r
-                      | Staged_new { receipt = r; _ }
-                      | Staged_dedup { receipt = r; _ } ->
-                          Committed r
-                      | Fixed_reject msg -> Rejected msg)
-                    planned))
+                  List.map (function Existing_dedup r | Staged_new { receipt = r; _ } | Staged_dedup { receipt = r; _ } -> Committed r | Fixed_reject msg -> Rejected msg) planned))
+
+let append_batch t inputs = append_batch_internal t inputs
+let apply_raft_batch t ~raft_index ~raft_term inputs = append_batch_internal ~raft_cursor:(raft_index, raft_term) t inputs
+let applied_raft_cursor t = Disk_segments.raft_cursor t.segments
+let segment_extents t = Disk_segments.extents t.segments
 
 let append (t : t) (inp : append_input) : append_outcome =
   match append_batch t [ inp ] with

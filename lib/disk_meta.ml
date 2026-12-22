@@ -8,6 +8,8 @@ type t = {
   committed_bytes : int option;
   max_bytes : int option;
   segments : int list;
+  applied_raft_index : int64;
+  applied_raft_term : int64;
 }
 
 let meta_magic = "RCLM\000\002\000\000"
@@ -96,6 +98,8 @@ let decode_values buf body modern =
     committed_bytes;
     max_bytes;
     segments = [];
+    applied_raft_index = 0L;
+    applied_raft_term = 0L;
   }
 
 let decode_single buf =
@@ -111,7 +115,7 @@ let decode_single buf =
     Ok (decode_values buf body (magic = meta_magic))
   with Failure e -> Error e
 
-let encode_meta m =
+let encode_v23 m =
   if List.length m.segments <= 1 then encode_single m
   else
     let single = encode_single m in
@@ -128,7 +132,24 @@ let encode_meta m =
     Bytes.set_int32_be b body (Crc.crc32c (Bytes.sub_string b 0 body));
     b
 
-let decode_meta b =
+let encode_meta m =
+  let inner = encode_v23 m in
+  if m.applied_raft_index = 0L && m.applied_raft_term = 0L then inner
+  else (
+    if m.applied_raft_index < 0L || m.applied_raft_term < 0L then
+      invalid_arg "negative raft cursor";
+    let n = Bytes.length inner in
+    let body = 8 + 4 + n + 16 in
+    let b = Bytes.create (body + 4) in
+    Bytes.blit_string "RCLM\000\004\000\000" 0 b 0 8;
+    Bytes.set_int32_be b 8 (Int32.of_int n);
+    Bytes.blit inner 0 b 12 n;
+    Bytes.set_int64_be b (12 + n) m.applied_raft_index;
+    Bytes.set_int64_be b (20 + n) m.applied_raft_term;
+    Bytes.set_int32_be b body (Crc.crc32c (Bytes.sub_string b 0 body));
+    b)
+
+let decode_v23 b =
   if Bytes.length b < 8 || Bytes.sub_string b 0 8 <> "RCLM\000\003\000\000" then
     decode_single b
   else
@@ -166,6 +187,28 @@ let decode_meta b =
       if m.committed_bytes <> Some total then
         failwith "segment extent total mismatch";
       Ok { m with segments }
+    with Failure e | Invalid_argument e -> Error e
+
+let decode_meta b =
+  if Bytes.length b < 8 || Bytes.sub_string b 0 8 <> "RCLM\000\004\000\000" then
+    decode_v23 b
+  else
+    try
+      let body = Bytes.length b - 4 in
+      if
+        body < 28
+        || Bytes.get_int32_be b body <> Crc.crc32c (Bytes.sub_string b 0 body)
+      then failwith "invalid v4 metadata checksum";
+      let n = Int32.to_int (Bytes.get_int32_be b 8) in
+      if n < 0 || 12 + n + 16 <> body then failwith "invalid v4 metadata length";
+      match decode_v23 (Bytes.sub b 12 n) with
+      | Error e -> Error e
+      | Ok m ->
+          let applied_raft_index = Bytes.get_int64_be b (12 + n) in
+          let applied_raft_term = Bytes.get_int64_be b (20 + n) in
+          if applied_raft_index < 0L || applied_raft_term < 0L then
+            failwith "negative raft cursor";
+          Ok { m with applied_raft_index; applied_raft_term }
     with Failure e | Invalid_argument e -> Error e
 
 let write_meta_atomic ~(dir : string) ~(meta_path : string) (m : t) :

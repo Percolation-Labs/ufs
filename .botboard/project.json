@@ -115,6 +115,13 @@
       "lib/raft_rs.mli",
       "lib/raft_rs.ml",
       "lib/raft_rs_stubs.c",
+      "lib/raft_wal.mli",
+      "lib/raft_wal.ml",
+      "lib/raft_wal_codec.ml",
+      "lib/raft_command.mli",
+      "lib/raft_command.ml",
+      "lib/raft_snapshot.mli",
+      "lib/raft_snapshot.ml",
       "raft-rs-ffi/Cargo.toml",
       "raft-rs-ffi/Cargo.lock",
       "raft-rs-ffi/src/lib.rs",
@@ -153,6 +160,7 @@
       "test/test_quorum_validation.ml",
       "test/raft_sim.ml",
       "test/test_raft_core.ml",
+      "test/test_raft_storage.ml",
       "test/test_source_limits.ml",
       "test/source_limits.txt"
     ]
