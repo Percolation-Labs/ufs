@@ -78,6 +78,17 @@
  (deps ../bin/recollectd.exe))
 
 (test
+ (name test_raft_adversary)
+ (modules test_raft_adversary)
+ (libraries recollect unix)
+ (deps ../bin/recollectd.exe ../bin/raft_adversary.exe))
+
+(test
+ (name test_k8s_raft)
+ (modules test_k8s_raft)
+ (deps (glob_files ../deploy/kubernetes/*)))
+
+(test
  (name test_source_limits)
  (modules test_source_limits)
  (deps

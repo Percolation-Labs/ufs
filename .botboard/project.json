@@ -22,7 +22,10 @@
       "deploy/kubernetes/manifest.yaml",
       "deploy/kubernetes/kind.yaml",
       "deploy/kubernetes/readme.md",
-      "deploy/kubernetes/smoke.sh"
+      "deploy/kubernetes/smoke.sh",
+      "deploy/kubernetes/raft-manifest.yaml",
+      "deploy/kubernetes/raft-kind.yaml",
+      "deploy/kubernetes/raft-smoke.sh"
     ],
     "docs": [
       "readme.md",
@@ -34,7 +37,8 @@
       "applications/redis/readme.md",
       "applications/postgres/readme.md",
       "proposals/readme.md",
-      "proposals/write-once-keys.md"
+      "proposals/write-once-keys.md",
+      "examples/raft-adversary/readme.md"
     ],
     "storage": [
       "dune",
@@ -102,6 +106,8 @@
       "lib/http_views.ml",
       "lib/http_write.mli",
       "lib/http_write.ml",
+      "lib/http_raft.mli",
+      "lib/http_raft.ml",
       "lib/http_io.mli",
       "lib/http_io.ml",
       "lib/net_peer.mli",
@@ -126,6 +132,7 @@
       "lib/raft_transport.mli",
       "lib/raft_transport.ml",
       "lib/raft_node_apply.ml",
+      "lib/raft_node_admin.ml",
       "lib/raft_node.mli",
       "lib/raft_node.ml",
       "raft-rs-ffi/Cargo.toml",
@@ -155,6 +162,7 @@
       "bin/recollect_project.ml",
       "bin/recollect_export.ml",
       "bin/uf_event_demo.ml",
+      "bin/raft_adversary.ml",
       "examples/uf-events/uf.json",
       "examples/uf-events/functions.ml",
       "test/dune",
@@ -168,6 +176,8 @@
       "test/test_raft_core.ml",
       "test/test_raft_storage.ml",
       "test/test_raft_cluster.ml",
+      "test/test_raft_adversary.ml",
+      "test/test_k8s_raft.ml",
       "test/test_source_limits.ml",
       "test/source_limits.txt"
     ]
