@@ -165,6 +165,13 @@
       "applications/postgres/pg_projector.ml",
       "applications/postgres/recollect_project.ml",
       "applications/postgres/test_pg_projector.ml",
+      "applications/graph_bench/dune",
+      "applications/graph_bench/readme.md",
+      "applications/graph_bench/bench_http.ml",
+      "applications/graph_bench/supply_chain.ml",
+      "applications/graph_bench/graph_player.ml",
+      "applications/graph_bench/recollect_graph_bench.ml",
+      "applications/graph_bench/test_graph_bench.ml",
       "tools/source_digest.ml"
     ],
     "spike": [

@@ -144,6 +144,9 @@ agents start from [AGENTS.md](AGENTS.md) and the [engineering culture](docs/cult
   testing ideas, OpenTelemetry observability (`/ready`, `/v1/otel/*`, OTLP push),
   soak benchmarks, and copy-paste `recollect_raft` CLI guides for local and `kind`
   5-node clusters.
+- [Kafka-throughput & playable temporal graph benchmark](applications/graph_bench/readme.md):
+  batched supply-chain firehose ingest, forward `/v1/replay` graph construction,
+  and bitemporal blast-radius + `Changed`/`Retracted` provenance playback.
 - [Grants-based security design](docs/raft-security-grants-design.md):
   UF grants model mapped onto Recollect HTTP endpoints (`--auth-mode dev-hs256`,
   `--admin-port`, `recollect_raft token` shipped on `main`) and Raft peer mTLS.
