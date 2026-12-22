@@ -1,0 +1,63 @@
+# Zero-Projection Iterated Agent Graph Walking
+
+Agents can walk Recollect's bitemporal graph directly over HTTP — **without
+projecting into SQL tables, Neo4j, or KuzuDB** — using Percolate's
+orient → index retrieve → node expand loop (*Queries That Find Their Way*):
+
+```text
+1. Orient         GET /v1/catalog?known_at=K&valid_at=V
+                  -> discovers entity types, scalar payload fields, and edge triples
+2. Index retrieve GET /v1/index?q=checkout+latency&known_at=K&valid_at=V
+                  (or ?field=severity&value=critical)
+                  -> returns lightweight seed envelopes with routing degrees
+3. Node expand    GET /v1/graph?type=T&key=K&direction=both&depth=1&known_at=K&valid_at=V
+                  -> lazy 1-hop incoming + outgoing edges, routing cues, found/unresolved,
+                     and subgraph-scoped Changed/Retracted ref_observations
+4. Hydrate/verify GET /v1/entity?type=T&key=K&known_at=K&valid_at=V
+                  GET /v1/history?type=T&key=K&known_at=K
+                  -> hydrates only the witness records needed to prove the answer
+```
+
+## Use case: Change-Control & Incident Governance Memory
+
+`walk_scenario.ml` appends heterogeneous operational records directly into
+Recollect across three bitemporal landmarks — no schema DDL, no ETL:
+
+- **`T1` (Friday release, `valid=1500`):** `checkout-api -> http-mux -> tls-core`
+  is governed by approved waiver `adr-014` under `obj-checkout-slo`, with zero
+  known advisories.
+- **`T2` (Monday crisis, `valid=1500` & `valid=2500`):** SEV1 `inc-404` cites a
+  false-positive cache hypothesis (`clm-cache-regression -> adr-009`), while a
+  backdated critical zero-day (`cve-2026-4109`, `valid_from=1000`) hits
+  `tls-core` and triggers emergency superseding decision `adr-021`.
+- **`T3` (Tuesday forensics, `valid=2500`):** `clm-cache-regression` is
+  retracted.
+
+Walking this graph iteratively demonstrates all four guarantees:
+
+1. **Backtracking & provenance pruning (`T3 @ valid=2500`):** The walker starts
+   from `q=checkout latency`, expands `inc-404`, sees `clm-cache-regression`
+   flagged `retracted` in `ref_observations`, prunes that dead-end, and follows
+   the frontier (`checkout-api -> http-mux -> tls-core <- affects <- cve-2026-4109
+   <- mitigates <- adr-021`) to return a `COMPLETE` verdict with exact
+   `(type, key, rev, lsn)` witnesses.
+2. **Bitemporal rewind (`T1` vs `T2` at `valid=1500`):** The exact same walk
+   returns `ABSENT_IN_SCOPE` at Friday's `known_at=T1` (proving closure with
+   zero CVEs) and `COMPLETE` at Monday's `known_at=T2` when the backdated CVE
+   becomes visible.
+3. **Budget honesty (`--budget 2`):** Exhausting the expansion budget returns
+   `INCOMPLETE` with the remaining frontier instead of falsely claiming absence.
+
+## Run live
+
+```sh
+# 1. Start Recollect
+dune exec bin/recollectd.exe -- --dir /tmp/recollect-walk --port 7420 --stream main
+
+# 2. Seed and run all 4 iterated-walk demonstrations
+dune exec applications/iter_walk/recollect_walk.exe -- --url http://127.0.0.1:7420 --demo
+
+# 3. Or run a custom probe at any (known_at, valid_at)
+dune exec applications/iter_walk/recollect_walk.exe -- \
+  --url http://127.0.0.1:7420 --probe "checkout latency" --valid-at 2500 --budget 10
+```

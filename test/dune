@@ -101,6 +101,11 @@
  (deps (glob_files ../deploy/kubernetes/*)))
 
 (test
+ (name test_graph_walk)
+ (modules test_graph_walk)
+ (libraries recollect unix))
+
+(test
  (name test_source_limits)
  (modules test_source_limits)
  (deps

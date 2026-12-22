@@ -87,6 +87,7 @@ let handle_request_with ?backend ?(auth = Grant_auth.off) ?(surface = Grant_auth
   | "POST", "/v1/append-batch" -> handle_append_batch backend store req
   | "GET", "/v1/entity" -> guarded_read backend req (fun s -> handle_entity s req)
   | "GET", "/v1/keys" -> guarded_read backend req (fun s -> handle_keys s req)
+  | "GET", "/v1/catalog" -> guarded_read backend req (fun s -> Http_walk.handle_catalog (index_for s) s req)
   | "GET", "/v1/index" -> guarded_read backend req (fun s -> handle_index (index_for s) s req)
   | "GET", "/v1/graph" -> guarded_read backend req (fun s -> handle_graph s req)
   | "GET", "/v1/checkpoints" -> guarded_read backend req handle_checkpoints_list
@@ -97,7 +98,7 @@ let handle_request_with ?backend ?(auth = Grant_auth.off) ?(surface = Grant_auth
   | "GET", "/v1/verify" -> handle_verify backend
   | _, ("/" | "/health" | "/ready" | "/v1/otel/metrics" | "/v1/otel/traces"
        | "/v1/append" | "/v1/append-batch" | "/v1/entity"
-       | "/v1/keys" | "/v1/index" | "/v1/graph" | "/v1/checkpoints" | "/v1/checkpoint"
+       | "/v1/keys" | "/v1/catalog" | "/v1/index" | "/v1/graph" | "/v1/checkpoints" | "/v1/checkpoint"
        | "/v1/history" | "/v1/reconstruct" | "/v1/replay" | "/v1/verify") ->
       method_not_allowed ()
   | _ -> not_found ())

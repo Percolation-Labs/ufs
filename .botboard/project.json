@@ -112,6 +112,8 @@
       "lib/http_read.ml",
       "lib/http_views.mli",
       "lib/http_views.ml",
+      "lib/http_walk.mli",
+      "lib/http_walk.ml",
       "lib/http_write.mli",
       "lib/http_write.ml",
       "lib/http_raft.mli",
@@ -160,6 +162,8 @@
     "reconstruct": [
       "lib/reconstruct.mli",
       "lib/reconstruct.ml",
+      "lib/graph_walk.mli",
+      "lib/graph_walk.ml",
       "applications/postgres/dune",
       "applications/postgres/pg_projector.mli",
       "applications/postgres/pg_projector.ml",
@@ -181,6 +185,13 @@
       "applications/kuzu/recollect_kuzu_seed.ml",
       "applications/kuzu/load_kuzu.py",
       "applications/kuzu/test_kuzu_projector.ml",
+      "applications/iter_walk/dune",
+      "applications/iter_walk/readme.md",
+      "applications/iter_walk/walk_scenario.ml",
+      "applications/iter_walk/iter_walker.mli",
+      "applications/iter_walk/iter_walker.ml",
+      "applications/iter_walk/recollect_walk.ml",
+      "applications/iter_walk/test_iter_walk.ml",
       "tools/source_digest.ml"
     ],
     "spike": [
@@ -215,6 +226,7 @@
       "test/test_raft_break.ml",
       "test/test_chaos_and_cli.ml",
       "test/test_k8s_raft.ml",
+      "test/test_graph_walk.ml",
       "test/test_source_limits.ml",
       "test/source_limits.txt"
     ]

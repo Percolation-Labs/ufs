@@ -48,3 +48,7 @@ val indexed_fields : t -> string list
 
 val stats : t -> (string * int) list
 (** Return [(field, indexed_key_count)] for each configured indexed field. *)
+
+val extract_payload_fields : string -> (string * string) list
+(** Parse top-level JSON object scalars or semicolon-delimited [k=v] pairs from
+    a frame payload. *)
