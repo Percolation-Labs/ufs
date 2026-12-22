@@ -95,6 +95,12 @@
  (deps ../bin/recollectd.exe))
 
 (test
+ (name test_grant_auth)
+ (modules test_grant_auth)
+ (libraries recollect unix threads)
+ (deps ../bin/recollectd.exe))
+
+(test
  (name test_k8s_raft)
  (modules test_k8s_raft)
  (deps (glob_files ../deploy/kubernetes/*)))

@@ -45,8 +45,11 @@ let guarded_read (backend : backend) req f =
           (Http_json.JObject
              [ ("outcome", Http_json.JString "unresolved"); ("error", Http_json.JString reason) ])
 
-let handle_request_with ?backend ~index_for store (req : request) =
+let handle_request_with ?backend ?(auth = Grant_auth.off) ?(surface = Grant_auth.All) ~index_for store (req : request) =
   Otel.with_request_headers req.headers (fun () ->
+  match Grant_auth.authorize auth ~surface req with
+  | Error resp -> resp
+  | Ok _ ->
   let backend = Option.value backend ~default:(Http_types.local_backend store) in
   if String.starts_with ~prefix:"/v1/raft/" req.path then
     match backend.raft_admin req with
@@ -96,15 +99,15 @@ let handle_request_with ?backend ~index_for store (req : request) =
       method_not_allowed ()
   | _ -> not_found ())
 
-let handle_request ?backend ?index store (req : request) =
+let handle_request ?backend ?index ?auth ?surface store (req : request) =
   let index_for s =
     match index with
     | Some idx when s == store -> idx
     | _ -> Secondary_index_live.create s
   in
-  handle_request_with ?backend ~index_for store req
+  handle_request_with ?backend ?auth ?surface ~index_for store req
 
-let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ?backend ?(max_connections = 128) ~port store =
+let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ?backend ?auth ?surface ?(max_connections = 128) ~port store =
   let idx_mu = Mutex.create () in
   let idx_cache = ref (store, Secondary_index_live.create store) in
   let conn_mu = Mutex.create () and active_conns = ref 0 in
@@ -130,7 +133,7 @@ let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ?backend ?(max_con
           idx_cache := (s, next);
           next))
   in
-  let dispatch = handle_request_with ?backend ~index_for store in
+  let dispatch = handle_request_with ?backend ?auth ?surface ~index_for store in
   let addr = Unix.inet_addr_of_string host in
   let server_fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
   Fun.protect

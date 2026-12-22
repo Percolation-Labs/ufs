@@ -25,6 +25,9 @@ let parse_nodes_csv s =
 let nodes_csv nodes =
   String.concat "," (List.map (fun n -> Printf.sprintf "%d@%s:%d" n.id n.host n.http_port) nodes)
 
+let bearer_token : string option ref =
+  ref (match Sys.getenv_opt "RECOLLECT_TOKEN" with Some _ as t -> t | None -> Sys.getenv_opt "UF_TOKEN")
+
 let http_req ?(timeout = 3.5) n ~meth ~path ?(body = "") () =
   try
     match Unix.getaddrinfo n.host (string_of_int n.http_port) [ Unix.AI_SOCKTYPE Unix.SOCK_STREAM ] with
@@ -37,9 +40,13 @@ let http_req ?(timeout = 3.5) n ~meth ~path ?(body = "") () =
             Unix.setsockopt_float fd Unix.SO_SNDTIMEO timeout;
             let rec conn () = try Unix.connect fd ai.ai_addr with Unix.Unix_error (Unix.EINTR, _, _) -> conn () in
             conn ();
+            let auth_hdr = match !bearer_token with
+              | Some t when String.trim t <> "" -> Printf.sprintf "Authorization: Bearer %s\r\n" (String.trim t)
+              | _ -> ""
+            in
             let req = Printf.sprintf
-              "%s %s HTTP/1.1\r\nHost: %s:%d\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
-              meth path n.host n.http_port (String.length body) body in
+              "%s %s HTTP/1.1\r\nHost: %s:%d\r\n%sContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
+              meth path n.host n.http_port auth_hdr (String.length body) body in
             let rec send off =
               if off < String.length req then
                 match Unix.write_substring fd req off (String.length req - off) with
