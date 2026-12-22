@@ -62,6 +62,11 @@
  (libraries recollect unix))
 
 (test
+ (name test_raft_core)
+ (modules raft_sim test_raft_core)
+ (libraries recollect unix))
+
+(test
  (name test_source_limits)
  (modules test_source_limits)
  (deps

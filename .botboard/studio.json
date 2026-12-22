@@ -65,6 +65,8 @@
       "summary": "Owns the swappable sans-I/O Raft consensus surface (lib/raft_core.mli, backed initially by tikv/raft-rs RawNode), linearizable read barriers, streaming snapshots and safe membership transitions.",
       "files": [
         "lib/raft_core.mli",
+        "lib/raft_core_wire.mli",
+        "lib/raft_rs.mli",
         "lib/model/cluster.mli",
         "lib/model/cluster.ml"
       ]

@@ -37,6 +37,7 @@
       "proposals/write-once-keys.md"
     ],
     "storage": [
+      "dune",
       "dune-project",
       "lib/dune",
       "lib/crc.mli",
@@ -108,6 +109,16 @@
     ],
     "cluster": [
       "lib/raft_core.mli",
+      "lib/raft_core_wire.mli",
+      "lib/raft_core_wire.ml",
+      "lib/raft_core_wire_enc.ml",
+      "lib/raft_rs.mli",
+      "lib/raft_rs.ml",
+      "lib/raft_rs_stubs.c",
+      "raft-rs-ffi/Cargo.toml",
+      "raft-rs-ffi/Cargo.lock",
+      "raft-rs-ffi/src/lib.rs",
+      "raft-rs-ffi/src/codec.rs",
       "lib/model/cluster.mli",
       "lib/model/cluster.ml",
       "lib/cluster_client.mli",
@@ -140,6 +151,8 @@
       "test/test_replication_sim.ml",
       "test/test_recollectd_cluster.ml",
       "test/test_quorum_validation.ml",
+      "test/raft_sim.ml",
+      "test/test_raft_core.ml",
       "test/test_source_limits.ml",
       "test/source_limits.txt"
     ]

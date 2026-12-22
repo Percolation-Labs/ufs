@@ -1,7 +1,22 @@
 (library
  (name recollect)
  (modules_without_implementation raft_core)
+ (foreign_stubs
+  (language c)
+  (names raft_rs_stubs))
+ (foreign_archives raft_rs_ffi)
+ (c_library_flags (:standard -lpthread -ldl))
  (libraries unix))
+
+(rule
+ (targets libraft_rs_ffi.a dllraft_rs_ffi.so)
+ (deps
+  ../raft-rs-ffi/Cargo.toml
+  ../raft-rs-ffi/Cargo.lock
+  (glob_files ../raft-rs-ffi/src/*.rs))
+ (action
+  (bash
+   "cargo build --release --manifest-path ../raft-rs-ffi/Cargo.toml --target-dir raft-rs-target && cp raft-rs-target/release/libraft_rs_ffi.a libraft_rs_ffi.a && if [ -f raft-rs-target/release/libraft_rs_ffi.dylib ]; then cp raft-rs-target/release/libraft_rs_ffi.dylib dllraft_rs_ffi.so; else cp raft-rs-target/release/libraft_rs_ffi.so dllraft_rs_ffi.so; fi")))
 
 (rule
  (targets projector_source.ml)
