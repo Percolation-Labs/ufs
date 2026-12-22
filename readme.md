@@ -147,6 +147,9 @@ agents start from [AGENTS.md](AGENTS.md) and the [engineering culture](docs/cult
 - [Kafka-throughput & playable temporal graph benchmark](applications/graph_bench/readme.md):
   batched supply-chain firehose ingest, forward `/v1/replay` graph construction,
   and bitemporal blast-radius + `Changed`/`Retracted` provenance playback.
+- [KuzuDB temporal graph projector](applications/kuzu/readme.md):
+  export any `(known_at, valid_at)` snapshot to KuzuDB node/rel/observation CSVs
+  and executable `load.cypher` for multi-hop Cypher queries over historical time slices.
 - [Grants-based security design](docs/raft-security-grants-design.md):
   UF grants model mapped onto Recollect HTTP endpoints (`--auth-mode dev-hs256`,
   `--admin-port`, `recollect_raft token` shipped on `main`) and Raft peer mTLS.
