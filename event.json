@@ -1,1 +1,1 @@
-{"format":0,"event_kind":"card.claimed","operation_id":"71a9ca2046bbc575d2c36f36bc4153e5","expected_board":"bc1aeecaf5b2c7be94eb7e8c6606d3b01480a9a4","observed_at":1797971363,"request":{"args":["claim","ufs","recollectd-catch-thread-errors","gemini"],"attached":[]}}
+{"format":0,"event_kind":"card.claimed","operation_id":"c383344040198bb959ca9006804e59ad","expected_board":"45a056b35464ee5e80514a47905d2daaee25ee78","observed_at":1797971363,"request":{"args":["claim","ufs","chaos-http-backpressure-and-hygiene","gemini"],"attached":[]}}
