@@ -8,6 +8,24 @@
 
 type t
 
+type full_status = Http_raft.full_status = {
+  node_id : Raft_core.node_id;
+  role : Raft_core.role;
+  leader : Raft_core.node_id option;
+  term : Raft_core.term;
+  commit : Raft_core.index;
+  applied : Raft_core.index;
+  wal_first_index : Raft_core.index;
+  wal_last_index : Raft_core.index;
+  voters : Raft_core.node_id list;
+  learners : Raft_core.node_id list;
+  lineage : string;
+  committed_lsn : int64;
+  snapshot_index : Raft_core.index;
+  fault_api_enabled : bool;
+  faults : Raft_transport.fault_config;
+}
+
 val start :
   node_id:Raft_core.node_id ->
   lineage:string ->
@@ -19,11 +37,27 @@ val start :
   ?max_bytes:int ->
   ?max_segment_bytes:int ->
   ?compact_after:int ->
+  ?fault_api_enabled:bool ->
   unit ->
   (t, string) result
 
 val raft_port : t -> int
 val status : t -> Raft_core.status
+val full_status : t -> full_status
+val transfer_leader : t -> target_id:Raft_core.node_id -> (unit, string) result
+val trigger_snapshot : t -> (Raft_core.snapshot_meta, string) result
+
+val propose_conf_change :
+  t ->
+  action:[ `Add_learner | `Add_voter | `Remove_node ] ->
+  node_id:Raft_core.node_id ->
+  host:string option ->
+  raft_port:int option ->
+  (Raft_core.conf_state, string) result
+
+val set_faults : t -> Raft_transport.fault_config -> (Raft_transport.fault_config, string) result
+val get_faults : t -> Raft_transport.fault_config
+val fault_api_enabled : t -> bool
 val append : t -> Disk_store.append_input -> Disk_store.append_outcome
 val append_batch : t -> Disk_store.append_input list -> Disk_store.append_outcome list
 val read_barrier : t -> (unit, string) result

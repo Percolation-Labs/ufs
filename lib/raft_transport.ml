@@ -4,26 +4,42 @@ open Raft_transport_wire
 
 type peer = { id : Raft_core.node_id; host : string; port : int }
 
+type fault_config = {
+  blocked_peers : Raft_core.node_id list;
+  drop_pct : int;
+  dup_pct : int;
+  delay_ms : int;
+  paused : bool;
+}
+
+let default_faults =
+  { blocked_peers = []; drop_pct = 0; dup_pct = 0; delay_ms = 0; paused = false }
+
 type handlers = {
   on_message : Raft_core.message -> unit;
-  on_manifest_req : unit -> (Raft_snapshot.manifest, string) result;
+  on_manifest_req : digest:string -> (Raft_snapshot.manifest, string) result;
   on_chunk_req : segment:int -> offset:int -> length:int -> (string, string) result;
   on_forward_append : Disk_store.append_input list -> Disk_store.append_outcome list;
 }
 
 type peer_sender = {
-  peer : peer;
+  mutable peer : peer;
   mu : Mutex.t;
   cond : Condition.t;
   queue : string Queue.t;
   mutable fd : Unix.file_descr option;
+  mutable removed : bool;
 }
 
 type t = {
+  self_id : Raft_core.node_id;
   listen_fd : Unix.file_descr;
   bound_port : int;
+  mu : Mutex.t;
   peers : (Raft_core.node_id, peer) Hashtbl.t;
   senders : (Raft_core.node_id, peer_sender) Hashtbl.t;
+  mutable faults : fault_config;
+  rng : Random.State.t;
   stop_flag : bool ref;
 }
 
@@ -48,119 +64,148 @@ let connect_peer ~timeout_s (p : peer) =
 let drop_sender_fd s =
   match s.fd with
   | None -> ()
-  | Some fd ->
-      close_quiet fd;
-      s.fd <- None
+  | Some fd -> close_quiet fd; s.fd <- None
 
 let send_raw_to_peer s payload =
   let try_write fd =
-    try
-      write_frame fd ~tag:tag_raft_msg payload;
-      true
-    with _ ->
-      drop_sender_fd s;
-      false
+    try write_frame fd ~tag:tag_raft_msg payload; true
+    with _ -> drop_sender_fd s; false
   in
   match s.fd with
   | Some fd when try_write fd -> ()
   | _ -> (
       match connect_peer ~timeout_s:0.35 s.peer with
       | Error _ -> ()
-      | Ok fd ->
-          s.fd <- Some fd;
-          ignore (try_write fd))
+      | Ok fd -> s.fd <- Some fd; ignore (try_write fd))
 
-let sender_loop stop_flag s =
-  while not !stop_flag do
+let sender_loop stop_flag get_faults s =
+  while (not !stop_flag) && not s.removed do
     Mutex.lock s.mu;
-    while Queue.is_empty s.queue && not !stop_flag do
+    while Queue.is_empty s.queue && (not !stop_flag) && not s.removed do
       Condition.wait s.cond s.mu
     done;
     let batch = ref [] in
-    while not (Queue.is_empty s.queue) do
-      batch := Queue.pop s.queue :: !batch
-    done;
+    while not (Queue.is_empty s.queue) do batch := Queue.pop s.queue :: !batch done;
     Mutex.unlock s.mu;
-    List.iter (fun payload -> if not !stop_flag then send_raw_to_peer s payload) (List.rev !batch)
+    List.iter
+      (fun payload ->
+        if (not !stop_flag) && not s.removed then (
+          let f = get_faults () in
+          if not (List.mem s.peer.id f.blocked_peers) then (
+            if f.delay_ms > 0 then Thread.delay (float_of_int f.delay_ms /. 1000.0);
+            if (not !stop_flag) && not s.removed then send_raw_to_peer s payload)))
+      (List.rev !batch)
   done;
   drop_sender_fd s
 
-let handle_inbound handlers fd =
-  Fun.protect
-    ~finally:(fun () -> close_quiet fd)
-    (fun () ->
+let handle_inbound get_faults handlers fd =
+  Fun.protect ~finally:(fun () -> close_quiet fd) (fun () ->
       (try
          Unix.setsockopt fd Unix.TCP_NODELAY true;
          Unix.setsockopt_float fd Unix.SO_RCVTIMEO 1.0;
          Unix.setsockopt_float fd Unix.SO_SNDTIMEO 2.0
        with Unix.Unix_error _ -> ());
+      let reply tag resp = try write_frame fd ~tag (encode_result_bytes resp) with _ -> () in
       let rec loop () =
         match read_frame fd with
         | Error _ -> ()
         | Ok (tag, payload) when tag = tag_raft_msg ->
             (match Raft_core_wire.decode_message payload with
-            | Ok m -> handlers.on_message m
-            | Error _ -> ());
+            | Ok m when not (List.mem m.from_node (get_faults ()).blocked_peers) ->
+                handlers.on_message m
+            | _ -> ());
             loop ()
-        | Ok (tag, _) when tag = tag_snap_manifest_req ->
-            let resp =
-              match handlers.on_manifest_req () with
-              | Ok m -> Ok (Raft_snapshot.encode_manifest m)
-              | Error e -> Error e
-            in
-            (try write_frame fd ~tag:tag_snap_manifest_resp (encode_result_bytes resp) with _ -> ())
+        | Ok (tag, payload) when tag = tag_snap_manifest_req ->
+            reply tag_snap_manifest_resp (Result.map Raft_snapshot.encode_manifest (handlers.on_manifest_req ~digest:payload))
         | Ok (tag, payload) when tag = tag_snap_chunk_req ->
             let resp =
-              match decode_chunk_req payload with
-              | Error e -> Error e
-              | Ok (segment, offset, length) -> handlers.on_chunk_req ~segment ~offset ~length
+              Result.bind (decode_chunk_req payload) (fun (segment, offset, length) ->
+                  handlers.on_chunk_req ~segment ~offset ~length)
             in
-            (try write_frame fd ~tag:tag_snap_chunk_resp (encode_result_bytes resp) with _ -> ())
+            reply tag_snap_chunk_resp resp
         | Ok (tag, payload) when tag = tag_forward_append_req ->
             let resp =
-              match Raft_command.decode_batch payload with
-              | Error e -> Error e
-              | Ok inputs -> Ok (encode_outcomes (handlers.on_forward_append inputs))
+              Result.map (fun xs -> encode_outcomes (handlers.on_forward_append xs))
+                (Raft_command.decode_batch payload)
             in
-            (try write_frame fd ~tag:tag_forward_append_resp (encode_result_bytes resp) with _ -> ())
+            reply tag_forward_append_resp resp
         | Ok _ -> ()
       in
       loop ())
 
-let accept_loop stop_flag listen_fd handlers =
+let accept_loop stop_flag get_faults listen_fd handlers =
   while not !stop_flag do
     match Unix.select [ listen_fd ] [] [] 0.1 with
     | [], _, _ -> ()
     | _ :: _, _, _ -> (
         match Unix.accept listen_fd with
-        | fd, _ -> ignore (Thread.create (fun () -> handle_inbound handlers fd) ())
+        | fd, _ -> ignore (Thread.create (fun () -> handle_inbound get_faults handlers fd) ())
         | exception Unix.Unix_error _ -> ())
-    | exception Unix.Unix_error (Unix.EINTR, _, _) -> ()
     | exception Unix.Unix_error _ -> ()
   done
+
+let get_faults t =
+  Mutex.lock t.mu;
+  let f = t.faults in
+  Mutex.unlock t.mu;
+  f
+
+let set_faults t cfg =
+  Mutex.lock t.mu;
+  t.faults <- cfg;
+  Mutex.unlock t.mu
+
+let add_peer_locked t p =
+  Hashtbl.replace t.peers p.id p;
+  if p.id <> t.self_id then
+    match Hashtbl.find_opt t.senders p.id with
+    | Some s ->
+        if s.peer.host <> p.host || s.peer.port <> p.port then (
+          Mutex.lock s.mu;
+          s.peer <- p;
+          drop_sender_fd s;
+          Mutex.unlock s.mu)
+    | None ->
+        let s =
+          { peer = p; mu = Mutex.create (); cond = Condition.create ();
+            queue = Queue.create (); fd = None; removed = false }
+        in
+        Hashtbl.replace t.senders p.id s;
+        ignore (Thread.create (fun () -> sender_loop t.stop_flag (fun () -> get_faults t) s) ())
+
+let add_peer t p =
+  Mutex.lock t.mu;
+  Fun.protect ~finally:(fun () -> Mutex.unlock t.mu) (fun () -> add_peer_locked t p)
+
+let remove_peer t id =
+  Mutex.lock t.mu;
+  Hashtbl.remove t.peers id;
+  let sender_opt = Hashtbl.find_opt t.senders id in
+  Hashtbl.remove t.senders id;
+  Mutex.unlock t.mu;
+  match sender_opt with
+  | None -> ()
+  | Some s ->
+      Mutex.lock s.mu;
+      s.removed <- true;
+      Condition.broadcast s.cond;
+      Mutex.unlock s.mu
 
 let start ~self_id ~host ~port ~peers ~handlers =
   try
     let fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
     Unix.setsockopt fd Unix.SO_REUSEADDR true;
-    let addr = Unix.inet_addr_of_string host in
-    Unix.bind fd (Unix.ADDR_INET (addr, port));
+    Unix.bind fd (Unix.ADDR_INET (Unix.inet_addr_of_string host, port));
     Unix.listen fd 128;
-    let bound_port =
-      match Unix.getsockname fd with Unix.ADDR_INET (_, p) -> p | _ -> port
+    let bound_port = match Unix.getsockname fd with Unix.ADDR_INET (_, p) -> p | _ -> port in
+    let t =
+      { self_id; listen_fd = fd; bound_port; mu = Mutex.create ();
+        peers = Hashtbl.create 16; senders = Hashtbl.create 16;
+        faults = default_faults; rng = Random.State.make_self_init (); stop_flag = ref false }
     in
-    let peer_tbl = Hashtbl.create 16 and sender_tbl = Hashtbl.create 16 in
-    let stop_flag = ref false in
-    List.iter
-      (fun p ->
-        Hashtbl.replace peer_tbl p.id p;
-        if p.id <> self_id then (
-          let s = { peer = p; mu = Mutex.create (); cond = Condition.create (); queue = Queue.create (); fd = None } in
-          Hashtbl.replace sender_tbl p.id s;
-          ignore (Thread.create (fun () -> sender_loop stop_flag s) ())))
-      peers;
-    ignore (Thread.create (fun () -> accept_loop stop_flag fd handlers) ());
-    Ok { listen_fd = fd; bound_port; peers = peer_tbl; senders = sender_tbl; stop_flag }
+    List.iter (add_peer t) peers;
+    ignore (Thread.create (fun () -> accept_loop t.stop_flag (fun () -> get_faults t) fd handlers) ());
+    Ok t
   with
   | Failure msg -> Error msg
   | Unix.Unix_error (e, fn, _) -> Error (fn ^ ": " ^ Unix.error_message e)
@@ -168,56 +213,64 @@ let start ~self_id ~host ~port ~peers ~handlers =
 let bound_port t = t.bound_port
 
 let send_message t (m : Raft_core.message) =
-  match Hashtbl.find_opt t.senders m.to_node with
+  Mutex.lock t.mu;
+  let f = t.faults in
+  let blocked = List.mem m.to_node f.blocked_peers in
+  let drop = blocked || (f.drop_pct > 0 && Random.State.int t.rng 100 < f.drop_pct) in
+  let dup = (not drop) && f.dup_pct > 0 && Random.State.int t.rng 100 < f.dup_pct in
+  let sender_opt = if drop then None else Hashtbl.find_opt t.senders m.to_node in
+  Mutex.unlock t.mu;
+  match sender_opt with
   | None -> ()
   | Some s ->
       let raw = Raft_core_wire.encode_message m in
       Mutex.lock s.mu;
       if Queue.length s.queue < 512 then Queue.push raw s.queue;
+      if dup && Queue.length s.queue < 512 then Queue.push raw s.queue;
       Condition.signal s.cond;
       Mutex.unlock s.mu
 
 let rpc_call t ~peer_id ~timeout_s ~req_tag ~resp_tag payload =
-  match Hashtbl.find_opt t.peers peer_id with
-  | None -> Error "unknown peer"
-  | Some p -> (
-      match connect_peer ~timeout_s p with
-      | Error e -> Error e
-      | Ok fd ->
-          Fun.protect
-            ~finally:(fun () -> close_quiet fd)
-            (fun () ->
-              try
-                write_frame fd ~tag:req_tag payload;
-                match read_frame fd with
-                | Ok (tag, body) when tag = resp_tag -> decode_result_bytes body
-                | Ok _ -> Error "unexpected response tag"
-                | Error e -> Error e
-              with exn -> Error (Printexc.to_string exn)))
+  Mutex.lock t.mu;
+  let blocked = List.mem peer_id t.faults.blocked_peers in
+  let peer_opt = if blocked then None else Hashtbl.find_opt t.peers peer_id in
+  Mutex.unlock t.mu;
+  if blocked then Error "peer blocked by fault injection"
+  else
+    match peer_opt with
+    | None -> Error "unknown peer"
+    | Some p -> (
+        match connect_peer ~timeout_s p with
+        | Error e -> Error e
+        | Ok fd ->
+            Fun.protect ~finally:(fun () -> close_quiet fd) (fun () ->
+                try
+                  write_frame fd ~tag:req_tag payload;
+                  match read_frame fd with
+                  | Ok (tag, body) when tag = resp_tag -> decode_result_bytes body
+                  | Ok _ -> Error "unexpected response tag"
+                  | Error e -> Error e
+                with exn -> Error (Printexc.to_string exn)))
 
-let fetch_manifest t ~peer_id =
-  match rpc_call t ~peer_id ~timeout_s:3.0 ~req_tag:tag_snap_manifest_req ~resp_tag:tag_snap_manifest_resp "" with
-  | Error e -> Error e
-  | Ok bytes -> Raft_snapshot.decode_manifest bytes
+let fetch_manifest t ~peer_id ~digest =
+  Result.bind
+    (rpc_call t ~peer_id ~timeout_s:3.0 ~req_tag:tag_snap_manifest_req ~resp_tag:tag_snap_manifest_resp digest)
+    Raft_snapshot.decode_manifest
 
 let fetch_chunk t ~peer_id ~segment ~offset ~length =
-  let req = encode_chunk_req ~segment ~offset ~length in
-  rpc_call t ~peer_id ~timeout_s:3.0 ~req_tag:tag_snap_chunk_req ~resp_tag:tag_snap_chunk_resp req
+  rpc_call t ~peer_id ~timeout_s:3.0 ~req_tag:tag_snap_chunk_req ~resp_tag:tag_snap_chunk_resp
+    (encode_chunk_req ~segment ~offset ~length)
 
 let forward_append t ~peer_id inputs =
-  match Raft_command.encode_batch inputs with
-  | Error e -> Error e
-  | Ok raw -> (
-      match rpc_call t ~peer_id ~timeout_s:3.0 ~req_tag:tag_forward_append_req ~resp_tag:tag_forward_append_resp raw with
-      | Error e -> Error e
-      | Ok body -> decode_outcomes body)
+  Result.bind (Raft_command.encode_batch inputs) (fun raw ->
+      Result.bind
+        (rpc_call t ~peer_id ~timeout_s:3.0 ~req_tag:tag_forward_append_req ~resp_tag:tag_forward_append_resp raw)
+        decode_outcomes)
 
 let stop t =
   t.stop_flag := true;
   close_quiet t.listen_fd;
-  Hashtbl.iter
-    (fun _ s ->
-      Mutex.lock s.mu;
-      Condition.broadcast s.cond;
-      Mutex.unlock s.mu)
-    t.senders
+  Mutex.lock t.mu;
+  let senders = Hashtbl.fold (fun _ s acc -> s :: acc) t.senders [] in
+  Mutex.unlock t.mu;
+  List.iter (fun (s : peer_sender) -> Mutex.lock s.mu; Condition.broadcast s.cond; Mutex.unlock s.mu) senders

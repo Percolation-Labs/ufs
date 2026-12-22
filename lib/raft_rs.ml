@@ -87,6 +87,9 @@ let read_index t ~context =
   let* _ = call t 6 (Raft_core_wire.encode_bytes context) in
   Ok ()
 
+let transfer_leader t ~transferee =
+  ignore (expect_ok "raft_rs.transfer_leader" (call t 13 (Raft_core_wire.encode_u64 transferee)))
+
 let report_unreachable t id =
   ignore (expect_ok "raft_rs.report_unreachable" (call t 7 (Raft_core_wire.encode_u64 id)))
 

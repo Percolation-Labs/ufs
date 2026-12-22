@@ -29,6 +29,31 @@ let raft_peer text : Raft_transport.peer =
   if id <= 0L then raise (Arg.Bad "--raft-peers requires positive integer node IDs");
   { id; host; port }
 
+let parse_raft_id raw =
+  if String.lowercase_ascii (String.trim raw) = "auto" then
+    match Sys.getenv_opt "HOSTNAME" with
+    | None | Some "" ->
+        raise (Arg.Bad "--raft-id auto requires HOSTNAME environment variable with trailing -<ordinal>")
+    | Some host -> (
+        match String.rindex_opt host '-' with
+        | None ->
+            raise
+              (Arg.Bad
+                 (Printf.sprintf "--raft-id auto: HOSTNAME '%s' has no trailing -<ordinal>" host))
+        | Some dash ->
+            let suffix = String.sub host (dash + 1) (String.length host - dash - 1) in
+            (match Int64.of_string_opt suffix with
+            | Some n when n >= 0L -> Int64.succ n
+            | _ ->
+                raise
+                  (Arg.Bad
+                     (Printf.sprintf
+                        "--raft-id auto: HOSTNAME '%s' has invalid trailing ordinal '%s'" host suffix))))
+  else
+    match Int64.of_string_opt raw with
+    | Some id when id > 0L -> id
+    | _ -> raise (Arg.Bad "--raft-id requires a positive integer or 'auto'")
+
 let serve ~host ~port ~dir store backend close =
   let stop = ref false in
   List.iter
@@ -44,7 +69,7 @@ let serve ~host ~port ~dir store backend close =
       Http_server.serve ~host ~stop ~on_ready ?backend ~port store)
 
 let start ~dir ~host ~port ~stream ~max_bytes ~max_segment_bytes ~peers ~qa ~epoch
-    ~raft_id ~raft_port ~raft_peers ~raft_lineage ~raft_compact_after =
+    ~raft_id ~raft_port ~raft_peers ~raft_lineage ~raft_compact_after ~raft_fault_api =
   match (raft_id, peers) with
   | Some node_id, [] -> (
       if raft_peers = [] then fail "--raft-id requires --raft-peers";
@@ -55,7 +80,8 @@ let start ~dir ~host ~port ~stream ~max_bytes ~max_segment_bytes ~peers ~qa ~epo
       in
       match
         Raft_node.start ~node_id ~lineage ~stream ~dir ~host ~raft_port ~peers:raft_peers
-          ?max_bytes ?max_segment_bytes ?compact_after:raft_compact_after ()
+          ?max_bytes ?max_segment_bytes ?compact_after:raft_compact_after
+          ~fault_api_enabled:raft_fault_api ()
       with
       | Error e -> fail e
       | Ok node ->
@@ -83,6 +109,7 @@ let start ~dir ~host ~port ~stream ~max_bytes ~max_segment_bytes ~peers ~qa ~epo
               read_barrier = (fun () -> Ok ());
               require_request_id = false;
               with_store = (fun f -> f st);
+              raft_admin = (fun _ -> None);
             }
           in
           serve ~host ~port ~dir st (Some backend) (fun () -> Cluster_client.close client))
@@ -93,7 +120,7 @@ let () =
   let max_bytes = ref None and max_segment_bytes = ref None in
   let peers = ref [] and qa = ref None and epoch = ref 1L in
   let raft_id = ref None and raft_port = ref 7520 and raft_peers = ref [] in
-  let raft_lineage = ref None and raft_compact_after = ref None in
+  let raft_lineage = ref None and raft_compact_after = ref None and raft_fault_api = ref false in
   let specs =
     [
       ("--host", Arg.Set_string host, "ADDRESS Listen address (default: 127.0.0.1)");
@@ -102,11 +129,12 @@ let () =
       ("--stream", Arg.Set_string stream, "NAME Stream identifier (default: uf.events)");
       ("--max-bytes", Arg.Int (fun n -> max_bytes := Some n), "BYTES Store capacity");
       ("--max-segment-bytes", Arg.Int (fun n -> max_segment_bytes := Some n), "BYTES Segment rolling threshold");
-      ("--raft-id", Arg.String (fun s -> raft_id := Some (Int64.of_string s)), "ID Raft node ID (enables UFS-RAFT-1 mode)");
+      ("--raft-id", Arg.String (fun s -> raft_id := Some (parse_raft_id s)), "ID Raft node ID or 'auto' (enables UFS-RAFT-1 mode)");
       ("--raft-port", Arg.Set_int raft_port, "PORT Dedicated Raft peer TCP port (default: 7520)");
       ("--raft-lineage", Arg.String (fun s -> raft_lineage := Some s), "LINEAGE Cluster-wide shared UFS lineage");
       ("--raft-peers", Arg.String (fun s -> raft_peers := List.map raft_peer (String.split_on_char ',' s)), "ENSEMBLE Raft peers id@host:port,...");
       ("--raft-compact-after", Arg.Int (fun n -> raft_compact_after := Some n), "N Compact Raft WAL after N applied entries");
+      ("--raft-fault-api", Arg.Set raft_fault_api, "Enable live Raft fault injection HTTP endpoint");
       ("--peers", Arg.String (fun s -> peers := List.map peer (String.split_on_char ',' s)), "ENSEMBLE Legacy fixed-coordinator peers");
       ("--quorum", Arg.Int (fun n -> qa := Some n), "N Legacy quorum");
       ("--epoch", Arg.String (fun s -> epoch := Int64.of_string s), "N Legacy fixed epoch");
@@ -122,3 +150,4 @@ let () =
     ~max_segment_bytes:!max_segment_bytes ~peers:!peers ~qa:!qa ~epoch:!epoch
     ~raft_id:!raft_id ~raft_port:!raft_port ~raft_peers:!raft_peers
     ~raft_lineage:!raft_lineage ~raft_compact_after:!raft_compact_after
+    ~raft_fault_api:!raft_fault_api

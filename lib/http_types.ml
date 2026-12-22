@@ -22,6 +22,7 @@ type backend = {
   read_barrier : unit -> (unit, string) result;
   require_request_id : bool;
   with_store : 'a. (Disk_store.t -> 'a) -> 'a;
+  raft_admin : request -> response option;
 }
 
 let local_backend store = {
@@ -31,6 +32,7 @@ let local_backend store = {
   read_barrier = (fun () -> Ok ());
   require_request_id = false;
   with_store = (fun f -> f store);
+  raft_admin = (fun _ -> None);
 }
 
 let max_header_bytes = 65536

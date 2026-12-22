@@ -64,13 +64,15 @@ impl Storage for LocalStorage {
         self.mem.last_index()
     }
 
-    fn snapshot(&self, request_index: u64, to: u64) -> raft::Result<Snapshot> {
+    fn snapshot(&self, request_index: u64, _to: u64) -> raft::Result<Snapshot> {
         if let Some(ref s) = *self.snap_meta.read().unwrap() {
             if s.get_metadata().index >= request_index {
                 return Ok(s.clone());
             }
         }
-        self.mem.snapshot(request_index, to)
+        Err(raft::Error::Store(
+            raft::StorageError::SnapshotTemporarilyUnavailable,
+        ))
     }
 }
 
@@ -365,6 +367,11 @@ fn call_inner(h: &mut RaftHandle, op: u8, req: &[u8]) -> Result<Vec<u8>, Vec<u8>
             w.u64(st.hs.commit);
             w.u64(st.applied);
             Ok(w.buf)
+        }
+        13 => {
+            let transferee = r.u64().map_err(|e| encode_err(5, &e))?;
+            h.node.transfer_leader(transferee);
+            Ok(Vec::new())
         }
         other => Err(encode_err(5, &format!("unknown op {other}"))),
     }

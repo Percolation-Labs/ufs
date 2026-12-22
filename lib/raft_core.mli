@@ -244,6 +244,7 @@ module type S = sig
   val propose_conf_change : t -> conf_change -> (unit, error) result
   val apply_conf_change : t -> conf_change -> (conf_state, error) result
   val read_index : t -> context:string -> (unit, error) result
+  val transfer_leader : t -> transferee:node_id -> unit
   val report_unreachable : t -> node_id -> unit
   val report_snapshot : t -> to_node:node_id -> ok:bool -> unit
   val has_ready : t -> bool

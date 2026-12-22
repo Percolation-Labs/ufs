@@ -11,9 +11,19 @@ type peer = {
   port : int;
 }
 
+type fault_config = {
+  blocked_peers : Raft_core.node_id list;
+  drop_pct : int;
+  dup_pct : int;
+  delay_ms : int;
+  paused : bool;
+}
+
+val default_faults : fault_config
+
 type handlers = {
   on_message : Raft_core.message -> unit;
-  on_manifest_req : unit -> (Raft_snapshot.manifest, string) result;
+  on_manifest_req : digest:string -> (Raft_snapshot.manifest, string) result;
   on_chunk_req : segment:int -> offset:int -> length:int -> (string, string) result;
   on_forward_append : Disk_store.append_input list -> Disk_store.append_outcome list;
 }
@@ -29,8 +39,13 @@ val start :
   (t, string) result
 
 val bound_port : t -> int
+val add_peer : t -> peer -> unit
+val remove_peer : t -> Raft_core.node_id -> unit
+val set_faults : t -> fault_config -> unit
+val get_faults : t -> fault_config
 val send_message : t -> Raft_core.message -> unit
-val fetch_manifest : t -> peer_id:Raft_core.node_id -> (Raft_snapshot.manifest, string) result
+val fetch_manifest :
+  t -> peer_id:Raft_core.node_id -> digest:string -> (Raft_snapshot.manifest, string) result
 
 val fetch_chunk :
   t ->

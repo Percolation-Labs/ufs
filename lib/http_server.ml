@@ -22,6 +22,7 @@ type backend = Http_types.backend = {
   read_barrier : unit -> (unit, string) result;
   require_request_id : bool;
   with_store : 'a. (Disk_store.t -> 'a) -> 'a;
+  raft_admin : request -> response option;
 }
 
 open Http_response
@@ -51,6 +52,11 @@ let handle_request ?backend ?index store (req : request) =
     | Some idx when s == store -> idx
     | _ -> Secondary_index_live.create s
   in
+  if String.starts_with ~prefix:"/v1/raft/" req.path then
+    match backend.raft_admin req with
+    | Some resp -> resp
+    | None -> not_found ()
+  else
   match (req.meth, req.path) with
   | "GET", "/" ->
       {

@@ -22,6 +22,7 @@ type backend = {
   read_barrier : unit -> (unit, string) result;
   require_request_id : bool;
   with_store : 'a. (Disk_store.t -> 'a) -> 'a;
+  raft_admin : request -> response option;
 }
 
 val local_backend : Disk_store.t -> backend

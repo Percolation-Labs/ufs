@@ -1,6 +1,6 @@
 (** Pure OCaml 5.5 HTTP/1.1 + JSON server for a live queryable Recollect store. *)
 
-type request = {
+type request = Http_types.request = {
   meth : string;
   path : string;
   query : (string * string) list;
@@ -8,7 +8,7 @@ type request = {
   body : string;
 }
 
-type response = {
+type response = Http_types.response = {
   status : int;
   reason : string;
   content_type : string;
@@ -22,6 +22,7 @@ type backend = Http_types.backend = {
   read_barrier : unit -> (unit, string) result;
   require_request_id : bool;
   with_store : 'a. (Disk_store.t -> 'a) -> 'a;
+  raft_admin : request -> response option;
 }
 (** All effects must belong to the same authority as the supplied read journal.
     Omitting the backend uses the local store directly. *)
