@@ -1,1 +1,1 @@
-{"format":0,"event_kind":"card.claimed","operation_id":"15fd73974423937c9c7be754aae6071e","expected_board":"56d4e6787f19b6e50bb4da3408aa2b4444a15e90","observed_at":1797971364,"request":{"args":["claim","ufs","raft-cli-auth-and-admin-port","gemini"],"attached":[]}}
+{"format":0,"event_kind":"card.claimed","operation_id":"b383d97f224bc067368265846c91d4e4","expected_board":"86807b27ac6eae47b9aeb480a5118f71feda5fe4","observed_at":1797971364,"request":{"args":["claim","ufs","onboarding-docs-and-single-node","gemini"],"attached":[]}}
