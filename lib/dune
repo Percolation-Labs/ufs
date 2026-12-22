@@ -24,11 +24,13 @@
   (:script %{project_root}/tools/source_digest.ml)
   frame.ml
   reconstruct.ml
+  checkpoint_codec.ml
+  checkpoint_fold.ml
   checkpoint.ml)
  (action
   (with-stdout-to
    %{targets}
-   (run %{ocaml} %{script} frame.ml reconstruct.ml checkpoint.ml))))
+   (run %{ocaml} %{script} frame.ml reconstruct.ml checkpoint_codec.ml checkpoint_fold.ml checkpoint.ml))))
 
 (rule
  (targets http_console.ml)

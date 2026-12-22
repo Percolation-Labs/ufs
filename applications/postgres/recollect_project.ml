@@ -1,4 +1,5 @@
 open Recollect
+open Recollect_postgres
 
 (* Pure OCaml 5.5 + Unix PostgreSQL projector CLI.
    Connects to live recollectd (GET /health, GET /v1/reconstruct), generates

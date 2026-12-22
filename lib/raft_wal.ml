@@ -226,14 +226,17 @@ let compact t ~(snapshot : snapshot_meta) =
   else
     let next_first = Int64.succ snapshot.index in
     let next_entries = List.filter (fun (e : entry) -> e.index >= next_first) t.entries in
-    match rewrite_log_file ~dir:t.dir next_entries ~sync:true with
+    (* Write raft_state.rcl BEFORE trimming raft_log.rcl so SIGKILL between the
+       two renames never leaves state pointing at an older snapshot while
+       committed entries above that snapshot have already been pruned. *)
+    match
+      write_atomic ~dir:t.dir ~name:state_file
+        (encode_state t.hs snapshot.conf_state next_first (Some snapshot))
+        ~sync:true
+    with
     | Error e -> Error e
     | Ok () -> (
-        match
-          write_atomic ~dir:t.dir ~name:state_file
-            (encode_state t.hs snapshot.conf_state next_first (Some snapshot))
-            ~sync:true
-        with
+        match rewrite_log_file ~dir:t.dir next_entries ~sync:true with
         | Error e -> Error e
         | Ok () ->
             reopen_log t;

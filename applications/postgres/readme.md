@@ -15,7 +15,7 @@ UFS committed history → versioned temporal snapshot → SQL export → Postgre
 From the repository root, with Recollect serving the example data on port 7420:
 
 ```sh
-dune exec bin/recollect_project.exe -- \
+dune exec applications/postgres/recollect_project.exe -- \
   --url http://127.0.0.1:7420 \
   --known-at 3 --valid-at 907 \
   --out /tmp/recollect_projection.sql \

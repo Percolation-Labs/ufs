@@ -76,9 +76,7 @@
       "summary": "Interprets committed records at known/valid coordinates; derives views, graphs, and PostgreSQL projections.",
       "files": [
         "lib/reconstruct.mli",
-        "lib/reconstruct.ml",
-        "lib/pg_projector.mli",
-        "lib/pg_projector.ml"
+        "lib/reconstruct.ml"
       ]
     },
     {
@@ -90,7 +88,6 @@
         "bin/dune",
         "bin/recollect_spike.ml",
         "bin/recollectd.ml",
-        "bin/recollect_project.ml",
         "bin/uf_event_demo.ml",
         "examples/uf-events/uf.json",
         "examples/uf-events/functions.ml",
