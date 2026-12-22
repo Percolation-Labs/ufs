@@ -1,0 +1,14 @@
+(library
+ (name recollect_postgres)
+ (modules pg_projector)
+ (libraries recollect unix))
+
+(executable
+ (name recollect_project)
+ (modules recollect_project)
+ (libraries recollect recollect_postgres unix))
+
+(test
+ (name test_pg_projector)
+ (modules test_pg_projector)
+ (libraries recollect recollect_postgres unix))

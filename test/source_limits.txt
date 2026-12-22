@@ -4,13 +4,9 @@
 lib/secondary_index.ml 555 storage extraction, update and query of one index kept together; split by field extraction vs query
 lib/frame.ml 464 storage canonical codec for v1 and v2 frames; split reader/writer primitives from frame layout
 lib/reconstruct.ml 538 reconstruct three-pass fold, ordering and hashing; split ordering/hash from the fold
-lib/checkpoint.ml 968 storage checkpoint codec, storage and accelerated fold; split codec and accelerated fold
-lib/pg_projector.ml 717 reconstruct DDL, upsert generation and convergence checks; split DDL from upsert
 lib/disk_store.ml 650 storage append staging and publication share mutable state; split staging from publication
 lib/model/cluster.ml 484 cluster test model of quorum, fencing and repair; split repair from append
-lib/model/node.ml 310 peer test model peer; split keydir from RPC surface
-bin/recollect_project.ml 909 spike projector CLI with its own JSON decoder; reuse Http_json and split decoding
 bin/uf_event_demo.ml 1050 spike demo application script; split scenario steps
 test/test_recollect.ml 881 spike model suite; split by contract
 test/test_crash_recovery.ml 599 spike real process crash suite; split by scenario
-test/test_fast_follows.ml 570 spike index, checkpoint and projector suite; split by component
+test/test_fast_follows.ml 490 spike index and checkpoint suite; split by component

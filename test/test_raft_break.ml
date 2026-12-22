@@ -8,7 +8,7 @@
 open Recollect
 open Http_json
 
-let fail msg = Printf.eprintf "BROKEN: %s\n%!" msg; exit 1
+let fail msg = failwith ("BROKEN: " ^ msg)
 let check msg cond = if not cond then fail msg
 
 let mk_tmp prefix =
@@ -64,13 +64,22 @@ let spawn_node ~exe ~dir ~id ~hport ~rport ~peers ~lineage ?(compact = 16) ?(max
   let ndir = Filename.concat dir (Printf.sprintf "n%d" id) in
   if not (Sys.file_exists ndir) then Unix.mkdir ndir 0o755;
   let dn = Unix.openfile "/dev/null" [ Unix.O_RDWR ] 0o644 in
+  let log = Unix.openfile (Filename.concat dir (Printf.sprintf "n%d.log" id)) [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_APPEND ] 0o644 in
   let args = [| exe; "--host"; "127.0.0.1"; "--port"; string_of_int hport; "--dir"; ndir;
                 "--stream"; "break"; "--max-segment-bytes"; string_of_int max_seg;
                 "--max-connections"; string_of_int max_conns;
                 "--raft-id"; string_of_int id; "--raft-port"; string_of_int rport;
                 "--raft-lineage"; lineage; "--raft-peers"; peers;
                 "--raft-compact-after"; string_of_int compact; "--raft-fault-api" |] in
-  let pid = Unix.create_process exe args dn dn dn in Unix.close dn; pid
+  let pid = Unix.create_process exe args dn log log in Unix.close dn; Unix.close log; pid
+
+let dump_logs dir =
+  for id = 1 to 6 do
+    let p = Filename.concat dir (Printf.sprintf "n%d.log" id) in
+    if Sys.file_exists p then
+      let s = In_channel.with_open_bin p In_channel.input_all in
+      if String.trim s <> "" then Printf.eprintf "--- n%d.log ---\n%s\n%!" id s
+  done
 
 let wait_ready ports =
   let deadline = Unix.gettimeofday () +. 15.0 in
@@ -131,6 +140,7 @@ let test_break_2_3_4_distributed_torture () =
   let kill i = if pids.(i) > 0 then (try Unix.kill pids.(i) Sys.sigkill with _ -> ()); pids.(i) <- 0 in
   let start i pspec = pids.(i) <- spawn_node ~exe ~dir ~id:(i + 1) ~hport:hp.(i) ~rport:rp.(i) ~peers:pspec ~lineage:"break-dist" ~compact:4 ~max_seg:320 () in
   Fun.protect ~finally:(fun () -> for i = 0 to 5 do kill i done; Unix.sleepf 0.15; rm_rf dir) (fun () ->
+    try
     for i = 0 to 4 do start i peers5 done;
     let ports5 = List.init 5 (fun i -> hp.(i)) in
     let id_ports5 = List.init 5 (fun i -> (i + 1, hp.(i))) in
@@ -216,7 +226,8 @@ let test_break_2_3_4_distributed_torture () =
     let c_post, _ = http_req ~port:hp.(5) ~meth:"POST" ~path:"/v1/append" ~body:(append_body ~rid:"b4-after-restart" ~key:"post" ~payload:"survived") () in
     check "BREAK #4 HIT! Node 6 failed to commit after full cluster restart with old static --raft-peers" (c_post = 200);
     ignore (wait_parity ports_26);
-    Printf.printf "  [PASS] Break #4: Dynamic 5+1 replacement survived FULL cluster restart via persisted peers.rcl\n%!")
+    Printf.printf "  [PASS] Break #4: Dynamic 5+1 replacement survived FULL cluster restart via persisted peers.rcl\n%!"
+    with exn -> dump_logs dir; raise exn)
 
 (* BREAK #5: Connection cap 503 backpressure + Slowloris header-dribble DoS check *)
 let test_break_5_conn_cap_and_slowloris () =

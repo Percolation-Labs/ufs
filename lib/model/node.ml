@@ -61,37 +61,15 @@ let lac (n : t) : int64 = n.lac
 let set_fault (n : t) (fault : fault) = n.fault <- fault
 
 let appetite (n : t) : appetite =
-  match n.fault with
-  | Crashed ->
-      {
-        node_id = n.id;
-        rack = n.rack;
-        free_pct = n.free_pct;
-        fsync_ms = 9999;
-        score = 0.0;
-        fault = Crashed;
-      }
-  | Slow_fsync ms ->
-      let total = n.base_fsync_ms + ms in
-      let score = Float.max 0.02 (float_of_int n.free_pct /. float_of_int (total * 2)) in
-      {
-        node_id = n.id;
-        rack = n.rack;
-        free_pct = n.free_pct;
-        fsync_ms = total;
-        score;
-        fault = Slow_fsync ms;
-      }
-  | Healthy ->
-      let score = float_of_int n.free_pct /. float_of_int (n.base_fsync_ms * 100) in
-      {
-        node_id = n.id;
-        rack = n.rack;
-        free_pct = n.free_pct;
-        fsync_ms = n.base_fsync_ms;
-        score;
-        fault = Healthy;
-      }
+  let fsync_ms, score =
+    match n.fault with
+    | Crashed -> (9999, 0.0)
+    | Slow_fsync ms ->
+        let total = n.base_fsync_ms + ms in
+        (total, Float.max 0.02 (float_of_int n.free_pct /. float_of_int (total * 2)))
+    | Healthy -> (n.base_fsync_ms, float_of_int n.free_pct /. float_of_int (n.base_fsync_ms * 100))
+  in
+  { node_id = n.id; rack = n.rack; free_pct = n.free_pct; fsync_ms; score; fault = n.fault }
 
 let check_live (n : t) : (int, error) result =
   match n.fault with

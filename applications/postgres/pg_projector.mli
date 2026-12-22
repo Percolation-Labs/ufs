@@ -4,6 +4,8 @@
     Generates SQL scripts for explicit review and transactional application;
     never executes DDL or writes against a database blindly. *)
 
+open Recollect
+
 val generate_ddl : stream:string -> entity_types:string list -> string
 (** Emit clean, reviewable, idempotent PostgreSQL DDL containing:
     - [recollect_checkpoints] table for projector cursor & hash tracking

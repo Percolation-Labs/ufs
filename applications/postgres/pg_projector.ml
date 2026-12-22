@@ -1,6 +1,8 @@
 (* Reviewable PostgreSQL projector DDL/DML generator, durable cursor
    persistence, and canonical BLAKE2B-256 convergence verification. *)
 
+open Recollect
+
 let ( let* ) = Result.bind
 
 (* ------------------------------------------------------------------------- *)
