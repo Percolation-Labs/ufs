@@ -19,6 +19,10 @@ type backend = Http_types.backend = {
   append : Disk_store.append_input -> Disk_store.append_outcome;
   append_batch : Disk_store.append_input list -> Disk_store.append_outcome list;
   verify : unit -> (int * int64 * string, string) result;
+  read_barrier : unit -> (unit, string) result;
+  require_request_id : bool;
+  with_store : 'a. (Disk_store.t -> 'a) -> 'a;
+  raft_admin : request -> response option;
 }
 
 open Http_response
@@ -26,12 +30,29 @@ open Http_read
 open Http_views
 open Http_write
 
-let handle_request ?backend ?index store (req : request) =
+let is_stale_opt_in (req : request) =
+  match List.assoc_opt "stale" req.query with
+  | Some ("true" | "1") -> true
+  | _ -> false
+
+let guarded_read (backend : backend) req f =
+  if is_stale_opt_in req then backend.with_store f
+  else
+    match backend.read_barrier () with
+    | Ok () -> backend.with_store f
+    | Error reason ->
+        json_response ~status:503 ~reason:"Service Unavailable"
+          (Http_json.JObject
+             [ ("outcome", Http_json.JString "unresolved"); ("error", Http_json.JString reason) ])
+
+let handle_request_with ?backend ~index_for store (req : request) =
+  Otel.with_request_headers req.headers (fun () ->
   let backend = Option.value backend ~default:(Http_types.local_backend store) in
-  let index = match index with
-    | Some index -> index
-    | None -> Secondary_index_live.create store
-  in
+  if String.starts_with ~prefix:"/v1/raft/" req.path then
+    match backend.raft_admin req with
+    | Some resp -> resp
+    | None -> not_found ()
+  else
   match (req.meth, req.path) with
   | "GET", "/" ->
       {
@@ -40,28 +61,76 @@ let handle_request ?backend ?index store (req : request) =
         content_type = "text/html; charset=utf-8";
         body = Http_console.html;
       }
-  | "GET", "/health" -> handle_health store
+  | "GET", "/health" -> backend.with_store handle_health
+  | "GET", "/ready" -> (
+      match backend.raft_admin req with
+      | Some resp -> resp
+      | None -> backend.with_store Http_raft_otel.single_node_ready)
+  | "GET", "/v1/otel/metrics" -> (
+      match backend.raft_admin req with
+      | Some resp -> resp
+      | None -> backend.with_store Http_raft_otel.single_node_metrics_response)
+  | "GET", "/v1/otel/traces" -> (
+      match backend.raft_admin req with
+      | Some resp -> resp
+      | None ->
+          backend.with_store (fun s ->
+              let tr = Otel.create_tracer ~resource_attrs:(Http_raft_otel.single_resource_attrs (Disk_store.stats s)) in
+              Http_raft_otel.raft_traces_response tr))
   | "POST", "/v1/append" -> handle_append backend store req
   | "POST", "/v1/append-batch" -> handle_append_batch backend store req
-  | "GET", "/v1/entity" -> handle_entity store req
-  | "GET", "/v1/keys" -> handle_keys store req
-  | "GET", "/v1/index" -> handle_index index store req
-  | "GET", "/v1/graph" -> handle_graph store req
-  | "GET", "/v1/checkpoints" -> handle_checkpoints_list store
-  | "POST", "/v1/checkpoint" -> handle_checkpoint_save store req
-  | "GET", "/v1/history" -> handle_history store req
-  | "GET", "/v1/reconstruct" -> handle_reconstruct store req
-  | "GET", "/v1/replay" -> handle_replay store req
+  | "GET", "/v1/entity" -> guarded_read backend req (fun s -> handle_entity s req)
+  | "GET", "/v1/keys" -> guarded_read backend req (fun s -> handle_keys s req)
+  | "GET", "/v1/index" -> guarded_read backend req (fun s -> handle_index (index_for s) s req)
+  | "GET", "/v1/graph" -> guarded_read backend req (fun s -> handle_graph s req)
+  | "GET", "/v1/checkpoints" -> guarded_read backend req handle_checkpoints_list
+  | "POST", "/v1/checkpoint" -> guarded_read backend req (fun s -> handle_checkpoint_save s req)
+  | "GET", "/v1/history" -> guarded_read backend req (fun s -> handle_history s req)
+  | "GET", "/v1/reconstruct" -> guarded_read backend req (fun s -> handle_reconstruct s req)
+  | "GET", "/v1/replay" -> guarded_read backend req (fun s -> handle_replay s req)
   | "GET", "/v1/verify" -> handle_verify backend
-  | _, ("/" | "/health" | "/v1/append" | "/v1/append-batch" | "/v1/entity" | "/v1/keys"
-       | "/v1/index" | "/v1/graph" | "/v1/checkpoints" | "/v1/checkpoint"
+  | _, ("/" | "/health" | "/ready" | "/v1/otel/metrics" | "/v1/otel/traces"
+       | "/v1/append" | "/v1/append-batch" | "/v1/entity"
+       | "/v1/keys" | "/v1/index" | "/v1/graph" | "/v1/checkpoints" | "/v1/checkpoint"
        | "/v1/history" | "/v1/reconstruct" | "/v1/replay" | "/v1/verify") ->
       method_not_allowed ()
-  | _ -> not_found ()
+  | _ -> not_found ())
 
-let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ?backend ~port store =
-  let index = Secondary_index_live.create store in
-  let dispatch = handle_request ?backend ~index store in
+let handle_request ?backend ?index store (req : request) =
+  let index_for s =
+    match index with
+    | Some idx when s == store -> idx
+    | _ -> Secondary_index_live.create s
+  in
+  handle_request_with ?backend ~index_for store req
+
+let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ?backend ?(max_connections = 128) ~port store =
+  let idx_mu = Mutex.create () in
+  let idx_cache = ref (store, Secondary_index_live.create store) in
+  let conn_mu = Mutex.create () and active_conns = ref 0 in
+  let max_conns = max 1 max_connections in
+  let reject_busy client_fd =
+    Fun.protect ~finally:(fun () -> try Unix.close client_fd with Unix.Unix_error _ -> ()) (fun () ->
+        let resp =
+          json_response ~status:503 ~reason:"Service Unavailable"
+            (Http_json.JObject
+               [ ("outcome", Http_json.JString "unresolved"); ("error", Http_json.JString "connection limit reached") ])
+        in
+        try Http_io.send_response client_fd resp with Unix.Unix_error _ -> ())
+  in
+  let index_for s =
+    Mutex.lock idx_mu;
+    Fun.protect
+      ~finally:(fun () -> Mutex.unlock idx_mu)
+      (fun () ->
+        let cur_store, cur_idx = !idx_cache in
+        if s == cur_store then cur_idx
+        else (
+          let next = Secondary_index_live.create s in
+          idx_cache := (s, next);
+          next))
+  in
+  let dispatch = handle_request_with ?backend ~index_for store in
   let addr = Unix.inet_addr_of_string host in
   let server_fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
   Fun.protect
@@ -84,7 +153,23 @@ let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ?backend ~port sto
           | _ :: _, _, _ -> (
               match Unix.accept server_fd with
               | client_fd, _ ->
-                  Http_io.handle_client dispatch client_fd;
+                  if backend <> None then (
+                    Mutex.lock conn_mu;
+                    let admitted =
+                      if !active_conns < max_conns then (incr active_conns; true) else false
+                    in
+                    Mutex.unlock conn_mu;
+                    if not admitted then reject_busy client_fd
+                    else
+                      ignore
+                        (Thread.create
+                           (fun () ->
+                             Fun.protect
+                               ~finally:(fun () ->
+                                 Mutex.lock conn_mu; decr active_conns; Mutex.unlock conn_mu)
+                               (fun () -> Http_io.handle_client dispatch client_fd))
+                           ()))
+                  else Http_io.handle_client dispatch client_fd;
                   loop ()
               | exception
                   Unix.Unix_error

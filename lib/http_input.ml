@@ -81,7 +81,7 @@ let parse_basis fields =
         items (Ok [])
   | Some _ -> Error "field 'basis' must be a JSON array"
 
-let parse_append_input ~default_stream ~now = function
+let parse_append_input ?(require_request_id = false) ~default_stream ~now = function
   | JObject fields ->
       let* schema = req_string fields "schema" in
       let* author = req_string fields "author" in
@@ -89,10 +89,11 @@ let parse_append_input ~default_stream ~now = function
       let* entity_type = req_string fields "entity_type" in
       let* key = req_string fields "key" in
       let* request_id_opt = opt_string fields "request_id" in
-      let request_id =
+      let* request_id =
         match request_id_opt with
-        | Some s when s <> "" -> s
-        | _ -> next_request_id ()
+        | Some s when String.trim s <> "" -> Ok s
+        | _ when require_request_id -> Error "missing required field 'request_id'"
+        | _ -> Ok (next_request_id ())
       in
       let* commit_ts_opt = opt_int64_field fields "commit_ts_ms" in
       let commit_ts_ms = Option.value commit_ts_opt ~default:now in

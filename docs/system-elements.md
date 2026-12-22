@@ -48,12 +48,13 @@ responsibilities define the boundary; they do not require one file per operation
 | Commit / retry authority | Allocate positions; distinguish committed, rejected and unresolved outcomes; recover retry identity and committed frontier |
 | Read / replay | Return only committed records through a bound cursor; retain the preceding committed key revision while a later append is unresolved |
 | Projector | Fold an ordered committed input at `(known_at, valid_at)` under explicit schema/projector versions; expose reproducibility inputs with the result |
-| Replication | Fence and recover old ownership before publishing a new epoch; reconcile partial tails; repair only an authoritative committed extent |
+| Replication | Single Raft-replicated log behind the pure OCaml sans-I/O surface [lib/raft_core.mli](../lib/raft_core.mli) (`Raft_core.S`, backed initially by `tikv/raft-rs` `RawNode`), `PreVote`/`CheckQuorum`, linearizable `ReadIndex` barriers, atomic apply-to-`Disk_meta` checkpointing, streaming segment snapshots, and safe membership changes |
 
-Candidate node operations are `Append`, `Read`, `GetKey`, `Fence`, `Seal` and
-`FetchSegment`. The small operation set is a design constraint, not a substitute
-for their failure contracts. Transport messages for membership and recovery must
-be specified separately; do not hide them behind an arbitrary six-RPC claim.
+Peer consensus transport carries framed, checksummed Raft messages (`PreVote`,
+`RequestVote`, `AppendEntries`, `InstallSnapshot`, `ReadIndex`, `TimeoutNow`)
+over a dedicated peer port separate from client HTTP. Framing, message size
+limits, TLS/authentication boundaries, and membership transitions are part of
+this contract rather than hidden behind ad hoc storage RPCs.
 
 ## Committed visibility and retry identity (UFS-COMMIT-1)
 
@@ -268,63 +269,173 @@ alone is not evidence of a completed backup. Opening the source store obeys its
 exclusive ownership and normal recovery rules, so an offline export must not
 compete with a running writer.
 
-### Replication model and deployable cluster mode
+### Replicated state machine (UFS-RAFT-1)
 
-Two artifacts serve replication and must not be confused. The quorum model
-(`recollect.model`: in-process nodes, metadata ring, ensemble fencing and
-repair) is a deterministic test model of the replicated target described
-below; it is not a deployable mode and nothing in the serving path links it.
-The fixed-coordinator mode is the only deployable multi-node mode. Behaviour
-proved in the model counts toward the replicated target only after the same
-invariant is checked against the real adapter.
+Multi-node UFS is a single Raft-replicated state machine. Every node runs the
+same binary and can become leader. Exactly one leader orders writes per term;
+the committed Raft log is the sole authority for append order and commitment. A
+minority partition cannot acknowledge writes or serve linearizable reads. No
+second coordinator journal or separate quorum-append protocol coexists with
+Raft.
 
-### Fixed-coordinator cluster mode
+#### Deterministic state-machine input and identity (UFS-RAFT-2)
 
-A fixed coordinator owns a durable journal directory, ensemble, majority quorum
-and explicit epoch. Its manifest binds those choices to the journal lineage.
-The directory is authoritative state and must survive coordinator restart; this
-mode provides no automatic election, journal-loss recovery or membership changes.
+- **Cluster-wide lineage:** A replicated cluster has one shared `lineage`
+  established at bootstrap (or in the first committed log entry), never minted
+  independently per data directory. All replicas produce identical canonical
+  `Frame.t` bytes, CRC chains, receipts, and temporal answers.
+- **Frozen canonical commands:** Before proposal, the command freezes a
+  required non-empty `request_id` (missing `request_id` is rejected in
+  replicated mode rather than minted per HTTP attempt), `commit_ts_ms`,
+  `valid_from_ms`, `valid_to_ms`, `entity_type`, `key`, `kind`, `schema`,
+  `author`, `basis`, `refs`, and `payload`. `POST /v1/append-batch` proposes a
+  single ordered batch command so batch atomicity and consensus round-trips
+  match single-node semantics.
+- **Atomic Raft-to-UFS mapping:** Each applied frame records the Raft term that
+  committed its entry as `epoch`. The store persists `(applied_raft_index,
+  applied_raft_term)` atomically inside `Disk_meta.t` (`meta.rcl`) alongside
+  `committed_lsn` and `committed_bytes` in one rename-and-`fsync` boundary.
+  Non-LSN Raft entries (leader no-ops, configuration transitions) and
+  deterministically rejected commands advance `applied_raft_index` without
+  allocating a UFS LSN. On restart, recovery replays only committed Raft
+  entries above `applied_raft_index`; application is idempotent by `request_id`
+  and reports a payload conflict on mismatch.
+- **Deterministic admission:** Capacity and segment-rolling limits
+  (`max_bytes`, `max_segment_bytes`) are uniform cluster-configured policy
+  evaluated deterministically on replicated logical state so replicas cannot
+  diverge on admission.
 
-Before peer RPCs, persist the pending request. Matching acknowledgements from
-distinct peers precede journal commitment; a quorum of matching sealed prefixes
-precedes a successful response. Persisted intent allows the same request to be
-reconciled after an ambiguous outcome. Until then, unrelated writes are blocked.
-Fencing takes precedence over a numerical quorum. A failed metadata publication
-requires reopening the coordinator rather than continuing with uncertain state.
+#### Client routing and linearizable reads (UFS-RAFT-3)
 
-HTTP reads use the coordinator's committed journal, while append and verification
-use the cluster adapter. The same HTTP handlers serve the local and cluster
-backends. Clients supply stable request IDs for retries. A peer restart can be
-repaired from the authoritative journal; losing that journal requires a separate
-recovery procedure, not starting a fresh coordinator with the same peer list.
+- **Follower write handling:** A write is acknowledged only after Raft
+  commitment and durable application on the serving leader; uncommitted entries
+  remain invisible everywhere. A follower either transparently forwards writes
+  to the known leader or returns HTTP `503` (`unresolved`, retryable, with
+  optional leader hint). Non-leader status must never return HTTP `3xx` or
+  `4xx`, preserving retry contracts of HTTP consumers such as UF (which treat
+  `408`, `429`, and `>= 500` as retryable and `3xx`/`4xx` as permanent errors).
+- **Linearizable reads:** All read endpoints (`/v1/entity`, `/v1/history`,
+  `/v1/reconstruct`, `/v1/keys`, `/v1/index`, `/v1/graph`, `/v1/replay`, and
+  `/v1/verify`) pass through a consensus `ReadIndex` barrier by default: the
+  leader confirms quorum (`CheckQuorum`/heartbeat) and returns a `read_index`,
+  and the serving node waits until `applied_raft_index >= read_index` before
+  reading `Disk_store`. On quorum loss or barrier timeout, linearizable reads
+  fail with HTTP `503` rather than serving stale local state. Explicitly stale
+  local reads are opt-in only.
+
+#### Protocol safety, snapshots, and compaction (UFS-RAFT-4)
+
+- **Safety invariants:** Consensus enables `PreVote` and `CheckQuorum` to
+  prevent partitioned nodes from disrupting healthy leaders or serving stale
+  authority. Safe membership changes follow Raft's quorum-intersection rules
+  (non-voting learner catch-up before promotion, one transition at a time via
+  single-voter or joint consensus).
+- **Fail-closed WAL recovery:** Per-node Raft metadata and WAL entries are
+  `fsync`-durable before any RPC response that depends on them. Missing or
+  corrupt Raft metadata/WAL fails closed on startup; a node must never silently
+  rejoin an active cluster as an empty voter.
+- **Streaming segment-aware snapshots:** Because UFS preserves append-only
+  bitemporal history, snapshots carry `(last_included_index,
+  last_included_term, conf_state, cluster_lineage, committed_lsn,
+  segment_manifests)` and stream immutable sealed RCL1 segments in bounded
+  chunks by content digest, skipping sealed segments the follower already
+  holds. A follower verifies digests and frames into a staged directory, swaps
+  atomically under `Store_lock`, rebuilds in-memory indexes (`keydir`,
+  `lsn_index`, `retry_table`, `Secondary_index_live`), persists the snapshot's
+  `Disk_meta.t`, and only then discards covered Raft log entries. Raft log
+  compaction trails `applied_raft_index` with an explicit retention window;
+  retry-identity retention bounds across snapshots are explicit under
+  `UFS-COMMIT-1`.
+
+### Consensus boundary and implementation choice
+
+UFS owns one narrow sans-I/O OCaml consensus surface, defined in
+[lib/raft_core.mli](../lib/raft_core.mli) (`Raft_core.S`): inputs are
+`propose`, `propose_conf_change`, `read_index`, `step`, `tick`,
+`report_unreachable`, and `report_snapshot`, and outputs are `ready` batches
+(`soft_state`, `hard_state`, `entries`, `snapshot`, `committed_entries`,
+`messages`, `persisted_messages`, `read_states`, `must_sync`) acknowledged via
+`advance`.
+
+The boundary is designed for **implementation substitutability** without
+introducing a runtime plugin framework:
+
+- **Below `Raft_core.S` (swappable pure transition engine):** no Rust, C, FFI,
+  Protobuf, socket, or `Disk_store` types cross the interface. Snapshots cross
+  as metadata only (`snapshot_meta`). Any candidate engine—including a future
+  pure-OCaml port—implements the same `Raft_core.S` signature and must pass the
+  identical deterministic conformance and fault-injection suite.
+- **Above `Raft_core.S` (permanent OCaml UFS layers):** the framed CRC32C peer
+  TCP codec and transport, durable Raft WAL, `Disk_store` and `Disk_meta.t`
+  checkpointing, streaming sealed-segment snapshot transfer, HTTP handlers, and
+  deterministic network fault simulator remain pure OCaml and require zero
+  changes if the engine behind `Raft_core.S` is replaced.
+
+In accordance with [engineering culture](culture.md) (reuse established
+consensus implementations by default rather than writing a bespoke production
+consensus engine), the selected initial implementation behind `Raft_core.S` is
+**`tikv/raft-rs`** (`RawNode`, sans-I/O), linked as a static Rust library
+behind a private C-ABI bridge into OCaml:
+
+- No production-ready OCaml Raft library exists (`oraft` on opam is Lwt-based
+  and leaves log compaction and dynamic membership changes incomplete).
+- `raft-rs` is a maintained, production-proven Rust port of `etcd/raft`
+  providing `PreVote`, `CheckQuorum`, `ReadIndex`, joint consensus, and
+  leadership transfer.
+- Because `RawNode` is purely synchronous and sans-I/O, it introduces no second
+  garbage collector and no async runtime (no Tokio or Go runtime), preserving a
+  single native `recollectd` binary while OCaml retains full ownership of
+  `Disk_store`, durable WAL `fsync`, transport, and deterministic fault
+  simulation.
+- Keeping the FFI bridge strictly private behind `Raft_core.S` preserves a
+  clean path to swap in a pure-OCaml `Raft_core.S` port later, verified by the
+  same conformance suite, with no caller, storage, or wire-format breakage.
+
+Higher-level engines such as OpenRaft in a separate Rust process over a local
+Unix socket were considered and rejected for this project: starting at the
+lower-level `raft-rs` `RawNode` exposes explicit transitions and ready batches
+while UFS keeps persistence order, transport, snapshots, and state-machine
+application in its own OCaml layers. Because UFS plans an eventual pure-OCaml
+port behind `Raft_core.S`, owning those OCaml layers up front produces zero
+throwaway adapter work and avoids adding a second process, local IPC protocol,
+Tokio runtime, and cross-process recovery handshake. This is an explicit
+tradeoff—requiring a small synchronous C-ABI shim and OCaml WAL/transport
+layers—and the adapter and conformance suite require real failure testing
+before production use.
+
+Peer Raft RPCs run on a dedicated TCP port separate from client HTTP, with
+CRC32C-checked framing, bounded message sizes, and non-blocking / concurrent
+per-peer I/O (via OCaml 5 domains/threads or an explicit event loop) so a
+stalled or partitioned peer cannot head-of-line block quorum replication or HTTP
+serving.
+
+Initial local acceptance exercises a five-node local process cluster across
+leader election, `PreVote`/`CheckQuorum`, quorum loss, leader crash, follower
+write handling, ambiguous retry, linearizable read barriers, restart, streaming
+snapshot installation, WAL compaction, and safe membership changes.
 
 ### Kubernetes process deployment (UFS-K8S-1)
 
-A single-replica StatefulSet mounts one retained persistent volume for its store.
-The process must listen on an explicitly selected pod interface; local use keeps
-loopback as its default. A ClusterIP service, resource limits and health probes
-support installation. Network exposure and authentication remain deployment
-responsibilities; the local recipe uses port-forwarding.
+Single-node deployment runs a single-replica StatefulSet mounting one retained
+persistent volume for its store, listening on an explicitly selected pod
+interface (local use keeps loopback as its default), with a ClusterIP service,
+resource limits, and health probes. Pod replacement on the same volume
+preserves acknowledged records and retries.
 
-Pod replacement on the same volume preserves acknowledged records and retries.
-A kind cluster demonstrates this process lifecycle, not replicated durability,
-node-loss survival or backup. Scaling the store above one replica is forbidden
-until a separate replication contract exists. Recipes use explicit contexts and
-an isolated kubeconfig and explain the destructive scope of cluster cleanup.
+Replicated Kubernetes deployment packages the five-node `UFS-RAFT-1` service as
+a five-replica StatefulSet with per-pod retained persistent volumes, a headless
+Service for stable Raft peer identities and peer-port transport, a client
+Service for HTTP traffic, and pod anti-affinity across failure domains.
+Kubernetes provides packaging, stable network identity, persistent volumes, and
+failure-domain placement; it adds no separate coordinator or consensus
+protocol. Network exposure, TLS, and authentication remain deployment
+responsibilities; local kind recipes use explicit contexts, an isolated
+kubeconfig, and port-forwarding, and state the destructive scope of cluster
+cleanup.
 
-Replication preserves that contract. Define ensemble membership, quorum
-intersection, ownership epochs, persisted fencing, recovery of partial writes and
-membership transitions before placement optimization. A partition's number of
-nodes alone does not determine its authority: two nodes can hold two replicas of
-a three-replica ensemble. Name which writer can gather which acknowledgements and
-what fencing makes an older writer unable to commit.
-
-Use an established consensus implementation where suitable. Metadata agreement
-remains a correctness obligation even when data bytes use a separate path.
-Gossip may inform placement and liveness; it cannot establish authoritative write
-ownership or committed extent. Repair requires an authoritative seal and declared
-failure-domain policy. Load-aware placement, automatic repair and cold-tier
-scheduling layer on these contracts rather than widening the first disk milestone.
+Repair, load-aware placement, and cold-tier scheduling layer on top of the
+authoritative Raft log and verified snapshot/manifest contracts rather than
+introducing separate gossip authority or secondary write paths.
 
 ## Evidence and budgets
 

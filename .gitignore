@@ -1,4 +1,5 @@
 _build/
+raft-rs-ffi/target/
 *.install
 .DS_Store
 .merlin

@@ -1,0 +1,161 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: recollect
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: recollect-raft-peers
+  namespace: recollect
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: recollect-raft
+  ports:
+    - name: raft
+      port: 7520
+      targetPort: raft
+    - name: http
+      port: 7420
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: recollect-raft
+  namespace: recollect
+spec:
+  type: ClusterIP
+  selector:
+    app: recollect-raft
+  ports:
+    - name: http
+      port: 7420
+      targetPort: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: recollect-raft-pdb
+  namespace: recollect
+spec:
+  minAvailable: 3
+  selector:
+    matchLabels:
+      app: recollect-raft
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: recollect-raft
+  namespace: recollect
+spec:
+  serviceName: recollect-raft-peers
+  replicas: 5
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: recollect-raft
+  template:
+    metadata:
+      labels:
+        app: recollect-raft
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 40
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: recollect-raft
+                topologyKey: topology.kubernetes.io/zone
+            - weight: 50
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: recollect-raft
+                topologyKey: kubernetes.io/hostname
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: recollect
+          image: recollect:local
+          imagePullPolicy: IfNotPresent
+          args:
+            - "--host"
+            - "0.0.0.0"
+            - "--dir"
+            - "/data/store"
+            - "--port"
+            - "7420"
+            - "--max-connections"
+            - "128"
+            - "--max-retry-entries"
+            - "100000"
+            - "--stream"
+            - "uf.events"
+            - "--raft-id"
+            - "auto"
+            - "--raft-port"
+            - "7520"
+            - "--raft-lineage"
+            - "recollect-k8s-v1"
+            - "--raft-tick-ms"
+            - "100"
+            - "--raft-election-ticks"
+            - "15"
+            - "--raft-heartbeat-ticks"
+            - "3"
+            - "--raft-peers"
+            - "1@recollect-raft-0.recollect-raft-peers.recollect.svc.cluster.local:7520,2@recollect-raft-1.recollect-raft-peers.recollect.svc.cluster.local:7520,3@recollect-raft-2.recollect-raft-peers.recollect.svc.cluster.local:7520,4@recollect-raft-3.recollect-raft-peers.recollect.svc.cluster.local:7520,5@recollect-raft-4.recollect-raft-peers.recollect.svc.cluster.local:7520"
+          ports:
+            - name: http
+              containerPort: 7420
+            - name: raft
+              containerPort: 7520
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          startupProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            timeoutSeconds: 5
+            periodSeconds: 20
+            failureThreshold: 3
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

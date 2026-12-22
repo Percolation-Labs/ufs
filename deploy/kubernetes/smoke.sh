@@ -22,7 +22,7 @@ forward() {
 trap 'rm -f "$forward_log"; [ -z "${forward_pid:-}" ] || kill "$forward_pid" 2>/dev/null || true' EXIT
 k rollout status statefulset/recollect --timeout=180s
 forward
-request='{"request_id":"k8s-smoke-v1","entity_type":"install","key":"pod-restart","payload":"durable","commit_ts_ms":1,"valid_from_ms":1}'
+request='{"request_id":"k8s-smoke-v1","schema":"uf.k8s:smoke@1","author":"k8s:smoke","entity_type":"install","key":"pod-restart","payload":"durable","commit_ts_ms":1,"valid_from_ms":1}'
 url="http://127.0.0.1:$port"
 lsn=$(curl -fsS -H 'Content-Type: application/json' -d "$request" "$url/v1/append" | jq -er '.lsn | select(. >= 1)')
 before=$(curl -fsS "$url/v1/reconstruct?known_at=$lsn&valid_at=1" | jq -er '.canonical_hash | select(type == "string" and length > 0)')

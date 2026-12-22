@@ -19,12 +19,20 @@ type backend = {
   append : Disk_store.append_input -> Disk_store.append_outcome;
   append_batch : Disk_store.append_input list -> Disk_store.append_outcome list;
   verify : unit -> (int * int64 * string, string) result;
+  read_barrier : unit -> (unit, string) result;
+  require_request_id : bool;
+  with_store : 'a. (Disk_store.t -> 'a) -> 'a;
+  raft_admin : request -> response option;
 }
 
 let local_backend store = {
   append = Disk_store.append store;
   append_batch = Disk_store.append_batch store;
   verify = (fun () -> Disk_store.verify_disk store);
+  read_barrier = (fun () -> Ok ());
+  require_request_id = false;
+  with_store = (fun f -> f store);
+  raft_admin = (fun _ -> None);
 }
 
 let max_header_bytes = 65536

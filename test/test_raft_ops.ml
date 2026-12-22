@@ -1,0 +1,233 @@
+(* Operational Raft verification: /ready, OpenTelemetry OTLP metrics & traces
+   (pull inspection + live OTLP/HTTP JSON push), persistent peer endpoints,
+   concurrent identical-request_id waiters, and configurable Raft timers. *)
+
+open Recollect
+
+let fail msg =
+  Printf.eprintf "FAIL: %s\n%!" msg;
+  exit 1
+
+let check msg cond = if not cond then fail msg
+
+let mk_tmp prefix =
+  let base =
+    Filename.concat (Filename.get_temp_dir_name ())
+      (Printf.sprintf "%s-%d-%06x" prefix (Unix.getpid ()) (Random.int 0xffffff))
+  in
+  Unix.mkdir base 0o755;
+  base
+
+let rec rm_rf path =
+  if Sys.file_exists path then
+    if Sys.is_directory path then (
+      Array.iter (fun name -> rm_rf (Filename.concat path name)) (Sys.readdir path);
+      Unix.rmdir path)
+    else Unix.unlink path
+
+let contains hay needle =
+  let hl = String.length hay and nl = String.length needle in
+  if nl = 0 then true
+  else if nl > hl then false
+  else
+    let rec loop i =
+      if i + nl > hl then false
+      else if String.sub hay i nl = needle then true
+      else loop (i + 1)
+    in
+    loop 0
+
+let req ?(headers = []) meth path =
+  { Http_server.meth; path; query = []; headers; body = "" }
+
+let start_mock_otlp_collector () =
+  let fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Unix.setsockopt fd Unix.SO_REUSEADDR true;
+  Unix.bind fd (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+  Unix.listen fd 16;
+  let port = match Unix.getsockname fd with Unix.ADDR_INET (_, p) -> p | _ -> 0 in
+  let stop = ref false and mu = Mutex.create () in
+  let metrics_seen = ref [] and traces_seen = ref [] in
+  let th =
+    Thread.create
+      (fun () ->
+        while not !stop do
+          match Unix.select [ fd ] [] [] 0.05 with
+          | [], _, _ -> ()
+          | _ :: _, _, _ -> (
+              match Unix.accept fd with
+              | cfd, _ ->
+                  Fun.protect ~finally:(fun () -> try Unix.close cfd with _ -> ()) (fun () ->
+                      Unix.setsockopt_float cfd Unix.SO_RCVTIMEO 1.0;
+                      let buf = Bytes.create 16384 in
+                      let n = try Unix.read cfd buf 0 16384 with _ -> 0 in
+                      let raw = Bytes.sub_string buf 0 n in
+                      Mutex.lock mu;
+                      if contains raw "POST /v1/metrics " then metrics_seen := raw :: !metrics_seen;
+                      if contains raw "POST /v1/traces " then traces_seen := raw :: !traces_seen;
+                      Mutex.unlock mu;
+                      let resp = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}" in
+                      ignore (try Unix.write_substring cfd resp 0 (String.length resp) with _ -> 0))
+              | exception _ -> ())
+          | exception _ -> ()
+        done;
+        try Unix.close fd with _ -> ())
+      ()
+  in
+  (port, stop, mu, metrics_seen, traces_seen, th)
+
+let test_peer_file_persistence () =
+  let dir = mk_tmp "ufs-raft-peers" in
+  Fun.protect ~finally:(fun () -> rm_rf dir) (fun () ->
+      Unix.mkdir (Filename.concat dir "raft") 0o755;
+      let cli_peers : Raft_transport.peer list =
+        [
+          { id = 1L; host = "127.0.0.1"; port = 7521 };
+          { id = 2L; host = "127.0.0.1"; port = 7522 };
+          { id = 3L; host = "127.0.0.1"; port = 7523 };
+        ]
+      in
+      let dynamic_peers : Raft_transport.peer list =
+        [
+          { id = 2L; host = "127.0.0.1"; port = 7522 };
+          { id = 3L; host = "127.0.0.1"; port = 7523 };
+          { id = 4L; host = "10.0.0.4"; port = 7524 };
+        ]
+      in
+      Raft_node_files.save_peers_file dir dynamic_peers;
+      let cs : Raft_core.conf_state =
+        { voters = [ 2L; 3L; 4L ]; learners = []; voters_outgoing = []; learners_next = []; auto_leave = false }
+      in
+      let merged = Raft_node_files.merge_startup_peers ~dir ~cli_peers ~conf_state:cs in
+      check "dynamic peer 4 preserved across restart"
+        (List.exists (fun (p : Raft_transport.peer) -> p.id = 4L && p.host = "10.0.0.4" && p.port = 7524) merged);
+      check "removed peer 1 pruned across restart"
+        (not (List.exists (fun (p : Raft_transport.peer) -> p.id = 1L) merged));
+      check "merged peer count is 3" (List.length merged = 3))
+
+let test_invalid_timers () =
+  let dir = mk_tmp "ufs-raft-bad-timers" in
+  Fun.protect ~finally:(fun () -> rm_rf dir) (fun () ->
+      let peers : Raft_transport.peer list = [ { id = 1L; host = "127.0.0.1"; port = 0 } ] in
+      match
+        Raft_node.start ~node_id:1L ~lineage:"bad-timer" ~stream:"s" ~dir ~host:"127.0.0.1"
+          ~raft_port:0 ~peers ~tick_ms:50 ~election_ticks:2 ~heartbeat_ticks:2 ()
+      with
+      | Error _ -> ()
+      | Ok n ->
+          Raft_node.stop n;
+          fail "expected invalid election_ticks <= heartbeat_ticks to fail")
+
+let test_ready_otel_and_concurrent_waiters () =
+  let dir = mk_tmp "ufs-raft-ops-node" in
+  let otlp_port, stop_col, col_mu, metrics_seen, traces_seen, col_th = start_mock_otlp_collector () in
+  Fun.protect
+    ~finally:(fun () ->
+      stop_col := true;
+      (try Thread.join col_th with _ -> ());
+      rm_rf dir)
+    (fun () ->
+      let peers : Raft_transport.peer list = [ { id = 1L; host = "127.0.0.1"; port = 0 } ] in
+      let ep = Printf.sprintf "http://127.0.0.1:%d" otlp_port in
+      match
+        Raft_node.start ~node_id:1L ~lineage:"ops-test-v1" ~stream:"ops" ~dir ~host:"127.0.0.1"
+          ~raft_port:0 ~peers ~fault_api_enabled:true ~tick_ms:25 ~election_ticks:6
+          ~heartbeat_ticks:2 ~write_timeout_ms:2500 ~read_timeout_ms:1500
+          ~otel_endpoint:ep ~otel_interval_ms:150 ()
+      with
+      | Error e -> fail ("start single-voter node failed: " ^ e)
+      | Ok node ->
+          Fun.protect ~finally:(fun () -> Raft_node.stop node) (fun () ->
+              let deadline = Unix.gettimeofday () +. 5.0 in
+              let rec wait_leader () =
+                if (Raft_node.status node).role = Raft_core.Leader then ()
+                else if Unix.gettimeofday () >= deadline then fail "single-voter leader timeout"
+                else (Thread.delay 0.02; wait_leader ())
+              in
+              wait_leader ();
+              let backend = Raft_node.backend node in
+              let st = Raft_node.store node in
+              let prom = Http_server.handle_request ~backend st (req "GET" "/metrics") in
+              check "Prometheus /metrics removed (404)" (prom.status = 404);
+              let trace_id = "0123456789abcdef0123456789abcdef" in
+              let parent_id = "0123456789abcdef" in
+              let tp = Printf.sprintf "00-%s-%s-01" trace_id parent_id in
+              let r_ok = Http_server.handle_request ~backend st (req ~headers:[ ("traceparent", tp) ] "GET" "/ready") in
+              check "/ready returns 200 when quorum is healthy" (r_ok.status = 200);
+              check "/ready body says ready:true" (contains r_ok.body "\"ready\":true");
+              let inp : Disk_store.append_input =
+                {
+                  request_id = "dup-inflight-1";
+                  commit_ts_ms = 1000L;
+                  valid_from_ms = 1000L;
+                  valid_to_ms = None;
+                  entity_type = "item";
+                  key = "same-req";
+                  kind = Frame.Live;
+                  schema = "uf.ops:test@1";
+                  author = "test:ops";
+                  basis = [];
+                  refs = [];
+                  payload = "hello-concurrent";
+                }
+              in
+              let results = Array.make 4 None in
+              let threads =
+                Array.init 4 (fun i ->
+                    Thread.create (fun () -> results.(i) <- Some (Raft_node.append node inp)) ())
+              in
+              Array.iter Thread.join threads;
+              let lsns =
+                Array.to_list results
+                |> List.map (function
+                     | Some (Disk_store.Committed r) -> r.lsn
+                     | Some (Disk_store.Unresolved { reason; _ }) ->
+                         fail ("concurrent identical request_id unresolved: " ^ reason)
+                     | Some (Disk_store.Rejected msg) ->
+                         fail ("concurrent identical request_id rejected: " ^ msg)
+                     | None -> fail "missing thread result")
+              in
+              let first_lsn = List.hd lsns in
+              check "all 4 concurrent callers received same committed LSN"
+                (List.for_all (fun l -> l = first_lsn) lsns);
+              let om = Http_server.handle_request ~backend st (req "GET" "/v1/otel/metrics") in
+              check "/v1/otel/metrics returns 200" (om.status = 200);
+              List.iter
+                (fun tok -> check ("/v1/otel/metrics contains " ^ tok) (contains om.body tok))
+                [
+                  "\"resourceMetrics\"";
+                  "\"recollect.raft.term\"";
+                  "\"recollect.raft.proposals\"";
+                  "\"recollect.raft.read_barriers\"";
+                  "\"recollect.store.committed_lsn\"";
+                ];
+              let ot = Http_server.handle_request ~backend st (req "GET" "/v1/otel/traces") in
+              check "/v1/otel/traces returns 200" (ot.status = 200);
+              check "/v1/otel/traces has resourceSpans" (contains ot.body "\"resourceSpans\"");
+              check "/v1/otel/traces captured raft.append" (contains ot.body "\"raft.append\"");
+              check "/v1/otel/traces captured raft.read_barrier" (contains ot.body "\"raft.read_barrier\"");
+              check "/v1/otel/traces preserved W3C traceparent" (contains ot.body trace_id && contains ot.body parent_id);
+              let push_deadline = Unix.gettimeofday () +. 3.0 in
+              let rec wait_push () =
+                Mutex.lock col_mu;
+                let ok = !metrics_seen <> [] && !traces_seen <> [] in
+                Mutex.unlock col_mu;
+                if ok then ()
+                else if Unix.gettimeofday () >= push_deadline then
+                  fail "OTLP exporter did not push both /v1/metrics and /v1/traces"
+                else (Thread.delay 0.05; wait_push ())
+              in
+              wait_push ();
+              let paused = { Raft_transport.default_faults with paused = true } in
+              check "set paused succeeds" (Result.is_ok (Raft_node.set_faults node paused));
+              let r_paused = Http_server.handle_request ~backend st (req "GET" "/ready") in
+              check "/ready returns 503 when paused" (r_paused.status = 503);
+              check "/ready body says ready:false" (contains r_paused.body "\"ready\":false");
+              ignore (Raft_node.set_faults node Raft_transport.default_faults)))
+
+let () =
+  Random.self_init ();
+  test_peer_file_persistence ();
+  test_invalid_timers ();
+  test_ready_otel_and_concurrent_waiters ();
+  Printf.printf "PASS: Raft operational hardening, /ready, OTel OTLP metrics/traces, peer persistence & waiters\n%!"

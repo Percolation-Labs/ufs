@@ -7,7 +7,10 @@ val open_files :
   Disk_meta.t ->
   t * Disk_recovery.recovered
 
-val append : t -> bytes -> Frame.t list -> unit
+val append : ?raft_cursor:int64 * int64 -> t -> bytes -> Frame.t list -> unit
+val advance_raft_cursor : t -> index:int64 -> term:int64 -> unit
+val raft_cursor : t -> int64 * int64
+val extents : t -> int list
 val bytes : t -> int
 val active_path : t -> string
 val sealed : t -> Disk_segment_index.t list

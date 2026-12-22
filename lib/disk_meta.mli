@@ -6,6 +6,8 @@ type t = {
   committed_bytes : int option;
   max_bytes : int option;
   segments : int list;
+  applied_raft_index : int64;
+  applied_raft_term : int64;
 }
 
 val write_meta_atomic :

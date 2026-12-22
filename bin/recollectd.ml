@@ -4,113 +4,181 @@ let fail message =
   Printf.eprintf "recollectd: %s\n%!" message;
   exit 1
 
-let peer text : Net_peer.peer_addr =
+let parse_peer_triple text =
   try
     let at = String.index text '@' in
     let colon = String.rindex text ':' in
     let peer_id = String.sub text 0 at in
     let host = String.sub text (at + 1) (colon - at - 1) in
-    let port =
-      int_of_string
-        (String.sub text (colon + 1) (String.length text - colon - 1))
-    in
+    let port = int_of_string (String.sub text (colon + 1) (String.length text - colon - 1)) in
     if peer_id = "" || host = "" || port < 1 || port > 65535 then raise Exit;
-    { peer_id; host; port }
+    (peer_id, host, port)
   with Not_found | Invalid_argument _ | Failure _ | Exit ->
-    raise (Arg.Bad "--peers expects id@host:port,id@host:port,...")
+    raise (Arg.Bad "peer expects id@host:port,id@host:port,...")
 
-let serve ~host ~port ~dir store backend close =
+let peer text : Net_peer.peer_addr =
+  let peer_id, host, port = parse_peer_triple text in
+  { peer_id; host; port }
+
+let raft_peer text : Raft_transport.peer =
+  let id_s, host, port = parse_peer_triple text in
+  let id =
+    try Int64.of_string id_s
+    with Failure _ -> raise (Arg.Bad "--raft-peers requires positive integer node IDs")
+  in
+  if id <= 0L then raise (Arg.Bad "--raft-peers requires positive integer node IDs");
+  { id; host; port }
+
+let parse_raft_id raw =
+  if String.lowercase_ascii (String.trim raw) = "auto" then
+    match Sys.getenv_opt "HOSTNAME" with
+    | None | Some "" ->
+        raise (Arg.Bad "--raft-id auto requires HOSTNAME environment variable with trailing -<ordinal>")
+    | Some host -> (
+        match String.rindex_opt host '-' with
+        | None ->
+            raise
+              (Arg.Bad
+                 (Printf.sprintf "--raft-id auto: HOSTNAME '%s' has no trailing -<ordinal>" host))
+        | Some dash ->
+            let suffix = String.sub host (dash + 1) (String.length host - dash - 1) in
+            (match Int64.of_string_opt suffix with
+            | Some n when n >= 0L -> Int64.succ n
+            | _ ->
+                raise
+                  (Arg.Bad
+                     (Printf.sprintf
+                        "--raft-id auto: HOSTNAME '%s' has invalid trailing ordinal '%s'" host suffix))))
+  else
+    match Int64.of_string_opt raw with
+    | Some id when id > 0L -> id
+    | _ -> raise (Arg.Bad "--raft-id requires a positive integer or 'auto'")
+
+let serve ~host ~port ~max_connections ~dir store backend close =
   let stop = ref false in
   List.iter
-    (fun signal ->
-      Sys.set_signal signal (Sys.Signal_handle (fun _ -> stop := true)))
+    (fun signal -> Sys.set_signal signal (Sys.Signal_handle (fun _ -> stop := true)))
     [ Sys.sigint; Sys.sigterm ];
   let on_ready bound_port =
     let st = Disk_store.stats store in
     Printf.printf
-      "recollectd listening on http://%s:%d dir=%s stream=%s lineage=%s \
-       committed_lsn=%Ld records=%d\n\
-       %!"
+      "recollectd listening on http://%s:%d dir=%s stream=%s lineage=%s committed_lsn=%Ld records=%d\n%!"
       host bound_port dir st.stream st.lineage st.committed_lsn st.record_count
   in
   Fun.protect ~finally:close (fun () ->
-      Http_server.serve ~host ~stop ~on_ready ?backend ~port store)
+      Http_server.serve ~host ~stop ~on_ready ?backend ~max_connections ~port store)
 
-let start ~dir ~host ~port ~stream ~max_bytes ~max_segment_bytes ~peers ~qa
-    ~epoch =
-  match peers with
-  | [] -> (
+let start ~dir ~host ~port ~max_connections ~stream ~max_bytes ~max_segment_bytes ~max_retry_entries ~peers ~qa ~epoch
+    ~raft_id ~raft_port ~raft_peers ~raft_lineage ~raft_compact_after ~raft_fault_api
+    ~raft_tick_ms ~raft_election_ticks ~raft_heartbeat_ticks
+    ~raft_write_timeout_ms ~raft_read_timeout_ms ~otel_endpoint ~otel_interval_ms =
+  match (raft_id, peers) with
+  | Some node_id, [] -> (
+      if raft_peers = [] then fail "--raft-id requires --raft-peers";
+      let lineage =
+        match raft_lineage with
+        | Some l when String.trim l <> "" -> l
+        | _ -> fail "--raft-id requires --raft-lineage"
+      in
       match
-        Disk_store.open_store ~dir ?max_bytes ?max_segment_bytes ~stream ()
+        Raft_node.start ~node_id ~lineage ~stream ~dir ~host ~raft_port ~peers:raft_peers
+          ?max_bytes ?max_segment_bytes ?max_retry_entries ?compact_after:raft_compact_after
+          ~fault_api_enabled:raft_fault_api
+          ?tick_ms:raft_tick_ms ?election_ticks:raft_election_ticks
+          ?heartbeat_ticks:raft_heartbeat_ticks
+          ?write_timeout_ms:raft_write_timeout_ms ?read_timeout_ms:raft_read_timeout_ms
+          ?otel_endpoint ~otel_interval_ms ()
       with
       | Error e -> fail e
+      | Ok node ->
+          serve ~host ~port ~max_connections ~dir (Raft_node.store node) (Some (Raft_node.backend node))
+            (fun () -> Raft_node.stop node))
+  | Some _, _ :: _ -> fail "--raft-id cannot be combined with legacy --peers"
+  | None, [] -> (
+      match Disk_store.open_store ~dir ?max_bytes ?max_segment_bytes ?max_retry_entries ~stream () with
+      | Error e -> fail e
       | Ok store ->
-          serve ~host ~port ~dir store None (fun () -> Disk_store.close store))
-  | peers -> (
+          let exp =
+            match otel_endpoint with
+            | Some ep when String.trim ep <> "" ->
+                let tr = Otel.create_tracer ~resource_attrs:(Http_raft_otel.single_resource_attrs (Disk_store.stats store)) in
+                (match Otel.start_exporter ~endpoint:ep ~interval_ms:otel_interval_ms ~tracer:tr
+                         ~metrics_fn:(fun () -> Http_raft_otel.single_node_metrics_json store) with
+                | Ok e -> Some e | Error msg -> fail msg)
+            | _ -> None
+          in
+          serve ~host ~port ~max_connections ~dir store None (fun () -> Option.iter Otel.stop_exporter exp; Disk_store.close store))
+  | None, peers -> (
       if max_bytes <> None || max_segment_bytes <> None then
-        fail
-          "cluster mode configures storage capacity on peers; local size flags \
-           are unsupported";
+        fail "cluster mode configures storage capacity on peers; local size flags are unsupported";
       let qa = Option.value qa ~default:((List.length peers / 2) + 1) in
       match Cluster_client.open_client ~dir ~stream ~peers ~qa ~epoch () with
       | Error e -> fail e
       | Ok client ->
           let append = Cluster_client.append client in
+          let st = Cluster_client.store client in
           let backend : Http_server.backend =
             {
               append;
               append_batch = List.map append;
               verify = (fun () -> Cluster_client.verify client);
+              read_barrier = (fun () -> Ok ());
+              require_request_id = false;
+              with_store = (fun f -> f st);
+              raft_admin = (fun _ -> None);
             }
           in
-          serve ~host ~port ~dir (Cluster_client.store client) (Some backend)
-            (fun () -> Cluster_client.close client))
+          serve ~host ~port ~max_connections ~dir st (Some backend) (fun () -> Cluster_client.close client))
 
 let () =
   let dir = ref "./recollect-data" and host = ref "127.0.0.1" in
-  let port = ref 7420 and stream = ref "uf.events" in
-  let max_bytes = ref None and max_segment_bytes = ref None in
+  let port = ref 7420 and stream = ref "uf.events" and max_connections = ref 128 in
+  let max_bytes = ref None and max_segment_bytes = ref None and max_retry_entries = ref (Some 100_000) in
   let peers = ref [] and qa = ref None and epoch = ref 1L in
+  let raft_id = ref None and raft_port = ref 7520 and raft_peers = ref [] in
+  let raft_lineage = ref None and raft_compact_after = ref None and raft_fault_api = ref false in
+  let raft_tick_ms = ref None and raft_election_ticks = ref None and raft_heartbeat_ticks = ref None in
+  let raft_write_timeout_ms = ref None and raft_read_timeout_ms = ref None in
+  let otel_endpoint = ref (Sys.getenv_opt "OTEL_EXPORTER_OTLP_ENDPOINT") and otel_interval_ms = ref 5000 in
   let specs =
     [
-      ( "--host",
-        Arg.Set_string host,
-        "ADDRESS Listen address (default: 127.0.0.1)" );
-      ( "--dir",
-        Arg.Set_string dir,
-        "PATH Store or fixed-coordinator journal directory" );
+      ("--host", Arg.Set_string host, "ADDRESS Listen address (default: 127.0.0.1)");
+      ("--dir", Arg.Set_string dir, "PATH Store directory");
       ("--port", Arg.Set_int port, "PORT HTTP listen port (default: 7420)");
-      ( "--stream",
-        Arg.Set_string stream,
-        "NAME Stream identifier (default: uf.events)" );
-      ( "--max-bytes",
-        Arg.Int (fun n -> max_bytes := Some n),
-        "BYTES Local store capacity" );
-      ( "--max-segment-bytes",
-        Arg.Int (fun n -> max_segment_bytes := Some n),
-        "BYTES Local segment rolling threshold" );
-      ( "--peers",
-        Arg.String
-          (fun s -> peers := List.map peer (String.split_on_char ',' s)),
-        "ENSEMBLE Fixed comma-separated id@host:port peers; requires durable \
-         coordinator directory" );
-      ( "--quorum",
-        Arg.Int (fun n -> qa := Some n),
-        "N Cluster acknowledgement quorum (default: majority)" );
-      ( "--epoch",
-        Arg.String
-          (fun s ->
-            try epoch := Int64.of_string s
-            with Failure _ -> raise (Arg.Bad "invalid epoch")),
-        "N Fixed coordinator epoch (default: 1; not automatic failover)" );
+      ("--max-connections", Arg.Set_int max_connections, "N Max concurrent HTTP connections before 503 backpressure (default: 128)");
+      ("--stream", Arg.Set_string stream, "NAME Stream identifier (default: uf.events)");
+      ("--max-bytes", Arg.Int (fun n -> max_bytes := Some n), "BYTES Store capacity");
+      ("--max-segment-bytes", Arg.Int (fun n -> max_segment_bytes := Some n), "BYTES Segment rolling threshold");
+      ("--max-retry-entries", Arg.Int (fun n -> max_retry_entries := if n <= 0 then None else Some n), "N Max in-memory retry_table entries, 0=unlimited (default: 100000)");
+      ("--raft-id", Arg.String (fun s -> raft_id := Some (parse_raft_id s)), "ID Raft node ID or 'auto' (enables UFS-RAFT-1 mode)");
+      ("--raft-port", Arg.Set_int raft_port, "PORT Dedicated Raft peer TCP port (default: 7520)");
+      ("--raft-lineage", Arg.String (fun s -> raft_lineage := Some s), "LINEAGE Cluster-wide shared UFS lineage");
+      ("--raft-peers", Arg.String (fun s -> raft_peers := List.map raft_peer (String.split_on_char ',' s)), "ENSEMBLE Raft peers id@host:port,...");
+      ("--raft-compact-after", Arg.Int (fun n -> raft_compact_after := Some n), "N Compact Raft WAL after N applied entries");
+      ("--raft-tick-ms", Arg.Int (fun n -> raft_tick_ms := Some n), "MS Raft logical tick interval in ms (default: 50)");
+      ("--raft-election-ticks", Arg.Int (fun n -> raft_election_ticks := Some n), "N Election timeout in Raft ticks (default: 10)");
+      ("--raft-heartbeat-ticks", Arg.Int (fun n -> raft_heartbeat_ticks := Some n), "N Leader heartbeat interval in Raft ticks (default: 2)");
+      ("--raft-write-timeout-ms", Arg.Int (fun n -> raft_write_timeout_ms := Some n), "MS Proposal/conf-change commit timeout in ms (default: 3000)");
+      ("--raft-read-timeout-ms", Arg.Int (fun n -> raft_read_timeout_ms := Some n), "MS Linearizable ReadIndex timeout in ms (default: 2000)");
+      ("--raft-fault-api", Arg.Set raft_fault_api, "Enable live Raft fault injection HTTP endpoint");
+      ("--otel-endpoint", Arg.String (fun s -> otel_endpoint := Some s), "URL OpenTelemetry OTLP/HTTP endpoint (or OTEL_EXPORTER_OTLP_ENDPOINT)");
+      ("--otel-interval-ms", Arg.Set_int otel_interval_ms, "MS OTLP push export interval in ms (default: 5000)");
+      ("--peers", Arg.String (fun s -> peers := List.map peer (String.split_on_char ',' s)), "ENSEMBLE Legacy fixed-coordinator peers");
+      ("--quorum", Arg.Int (fun n -> qa := Some n), "N Legacy quorum");
+      ("--epoch", Arg.String (fun s -> epoch := Int64.of_string s), "N Legacy fixed epoch");
     ]
   in
   Arg.parse specs
     (fun s -> raise (Arg.Bad ("unexpected positional argument: " ^ s)))
-    "recollectd [--dir PATH] [--port PORT] [--peers ENSEMBLE --quorum N \
-     --epoch N]";
+    "recollectd [--dir PATH] [--port PORT] [--raft-id ID --raft-port PORT --raft-lineage L --raft-peers ...]";
   if !peers = [] && (!qa <> None || !epoch <> 1L) then
     fail "--quorum/--epoch require --peers";
   Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
-  start ~dir:!dir ~host:!host ~port:!port ~stream:!stream ~max_bytes:!max_bytes
-    ~max_segment_bytes:!max_segment_bytes ~peers:!peers ~qa:!qa ~epoch:!epoch
+  start ~dir:!dir ~host:!host ~port:!port ~max_connections:!max_connections ~stream:!stream ~max_bytes:!max_bytes
+    ~max_segment_bytes:!max_segment_bytes ~max_retry_entries:!max_retry_entries ~peers:!peers ~qa:!qa ~epoch:!epoch
+    ~raft_id:!raft_id ~raft_port:!raft_port ~raft_peers:!raft_peers
+    ~raft_lineage:!raft_lineage ~raft_compact_after:!raft_compact_after
+    ~raft_fault_api:!raft_fault_api ~raft_tick_ms:!raft_tick_ms
+    ~raft_election_ticks:!raft_election_ticks ~raft_heartbeat_ticks:!raft_heartbeat_ticks
+    ~raft_write_timeout_ms:!raft_write_timeout_ms ~raft_read_timeout_ms:!raft_read_timeout_ms
+    ~otel_endpoint:!otel_endpoint ~otel_interval_ms:!otel_interval_ms

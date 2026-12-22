@@ -200,18 +200,23 @@ let apply_chunks t chunks =
   and extents = Array.to_list extents in
   (groups, extents)
 
-let append t buffer frames =
+let append ?raft_cursor t buffer frames =
   let chunks = split t buffer frames in
   write_chunks t chunks;
   let groups, extents = apply_chunks t chunks in
   let index = indexes ~cached:t.indexes t.dir extents groups in
   let last = List.hd (List.rev frames) in
+  let applied_raft_index, applied_raft_term =
+    Option.value raft_cursor ~default:(t.meta.applied_raft_index, t.meta.applied_raft_term)
+  in
   let meta =
     {
       t.meta with
       segments = extents;
       committed_bytes = Some (List.fold_left ( + ) 0 extents);
       committed_lsn = last.Frame.lsn;
+      applied_raft_index;
+      applied_raft_term;
     }
   in
   publish t meta;
@@ -219,6 +224,14 @@ let append t buffer frames =
   t.groups <- groups;
   t.indexes <- index;
   t.dependencies <- t.dependencies || List.exists depends frames
+
+let advance_raft_cursor t ~index ~term =
+  let meta = { t.meta with applied_raft_index = index; applied_raft_term = term } in
+  publish t meta;
+  t.meta <- meta
+
+let raft_cursor t = (t.meta.applied_raft_index, t.meta.applied_raft_term)
+let extents t = sizes t.meta
 
 let verify t =
   try

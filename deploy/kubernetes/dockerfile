@@ -1,13 +1,26 @@
+FROM rust:1-bookworm AS rust-toolchain
+
 FROM ocaml/opam:debian-12-ocaml-5.4@sha256:35bc1fd137835384bb2b2994713b11c46fd5734feb89f2c6bf033f56ad16a705 AS build
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/home/opam/.cargo \
+    PATH=/usr/local/cargo/bin:$PATH
+COPY --from=rust-toolchain /usr/local/rustup /usr/local/rustup
+COPY --from=rust-toolchain /usr/local/cargo /usr/local/cargo
 WORKDIR /home/opam/recollect
-RUN opam install --yes dune.3.20.2
-COPY --chown=opam:opam dune-project ./
+RUN sudo apt-get update \
+    && sudo apt-get install -y --no-install-recommends protobuf-compiler \
+    && sudo rm -rf /var/lib/apt/lists/* \
+    && opam install --yes dune.3.20.2
+COPY --chown=opam:opam dune dune-project ./
+COPY --chown=opam:opam raft-rs-ffi ./raft-rs-ffi
+COPY --chown=opam:opam tools ./tools
 COPY --chown=opam:opam lib ./lib
 COPY --chown=opam:opam bin ./bin
 RUN opam exec -- dune build --profile release bin/recollectd.exe
+
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 COPY --from=build /home/opam/recollect/_build/default/bin/recollectd.exe /usr/local/bin/recollectd
 USER 10001:10001
-EXPOSE 7420
+EXPOSE 7420 7520
 ENTRYPOINT ["/usr/local/bin/recollectd"]
 CMD ["--host", "0.0.0.0", "--dir", "/data", "--port", "7420"]

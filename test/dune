@@ -62,6 +62,44 @@
  (libraries recollect unix))
 
 (test
+ (name test_raft_core)
+ (modules raft_sim test_raft_core)
+ (libraries recollect unix))
+
+(test
+ (name test_raft_storage)
+ (modules test_raft_storage)
+ (libraries recollect unix))
+
+(test
+ (name test_raft_ops)
+ (modules test_raft_ops)
+ (libraries recollect unix threads))
+
+(test
+ (name test_raft_cluster)
+ (modules test_raft_cluster)
+ (libraries recollect unix)
+ (deps ../bin/recollectd.exe))
+
+(test
+ (name test_raft_adversary)
+ (modules test_raft_adversary)
+ (libraries recollect unix)
+ (deps ../bin/recollectd.exe ../bin/raft_adversary.exe))
+
+(test
+ (name test_uf_raft_integration)
+ (modules test_uf_raft_integration)
+ (libraries recollect unix threads)
+ (deps ../bin/recollectd.exe))
+
+(test
+ (name test_k8s_raft)
+ (modules test_k8s_raft)
+ (deps (glob_files ../deploy/kubernetes/*)))
+
+(test
  (name test_source_limits)
  (modules test_source_limits)
  (deps
