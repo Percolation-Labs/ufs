@@ -26,6 +26,8 @@
     ],
     "docs": [
       "readme.md",
+      "docs/logo.svg",
+      "docs/logo-tile.svg",
       "docs/recollect-architecture.html",
       "docs/system-elements.md",
       "docs/culture.md",
@@ -105,6 +107,7 @@
       "lib/net_peer.ml"
     ],
     "cluster": [
+      "lib/raft_core.mli",
       "lib/model/cluster.mli",
       "lib/model/cluster.ml",
       "lib/cluster_client.mli",

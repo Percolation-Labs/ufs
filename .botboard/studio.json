@@ -62,8 +62,9 @@
       "id": "cluster",
       "module": "cluster",
       "name": "Replication & Consensus",
-      "summary": "Owns the sans-I/O Raft consensus seam (tikv/raft-rs RawNode), linearizable read barriers, streaming snapshots and safe membership transitions.",
+      "summary": "Owns the swappable sans-I/O Raft consensus surface (lib/raft_core.mli, backed initially by tikv/raft-rs RawNode), linearizable read barriers, streaming snapshots and safe membership transitions.",
       "files": [
+        "lib/raft_core.mli",
         "lib/model/cluster.mli",
         "lib/model/cluster.ml"
       ]

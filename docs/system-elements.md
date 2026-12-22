@@ -48,7 +48,7 @@ responsibilities define the boundary; they do not require one file per operation
 | Commit / retry authority | Allocate positions; distinguish committed, rejected and unresolved outcomes; recover retry identity and committed frontier |
 | Read / replay | Return only committed records through a bound cursor; retain the preceding committed key revision while a later append is unresolved |
 | Projector | Fold an ordered committed input at `(known_at, valid_at)` under explicit schema/projector versions; expose reproducibility inputs with the result |
-| Replication | Single Raft-replicated log (`tikv/raft-rs` `RawNode` behind one OCaml sans-I/O seam), `PreVote`/`CheckQuorum`, linearizable `ReadIndex` barriers, atomic apply-to-`Disk_meta` checkpointing, streaming segment snapshots, and safe membership changes |
+| Replication | Single Raft-replicated log behind the pure OCaml sans-I/O surface [lib/raft_core.mli](../lib/raft_core.mli) (`Raft_core.S`, backed initially by `tikv/raft-rs` `RawNode`), `PreVote`/`CheckQuorum`, linearizable `ReadIndex` barriers, atomic apply-to-`Disk_meta` checkpointing, streaming segment snapshots, and safe membership changes |
 
 Peer consensus transport carries framed, checksummed Raft messages (`PreVote`,
 `RequestVote`, `AppendEntries`, `InstallSnapshot`, `ReadIndex`, `TimeoutNow`)
@@ -349,18 +349,33 @@ Raft.
 
 ### Consensus boundary and implementation choice
 
-UFS owns one narrow sans-I/O OCaml consensus interface: inputs are
-`Propose | Step | Tick | Read_index | Conf_change` and outputs are
-`Ready { hard_state; entries; snapshot; committed; messages; read_states }`.
-The record API and HTTP handlers interact only with this backend boundary and
-do not depend on Raft internals. This is a module seam for one implementation,
-not a runtime plugin framework.
+UFS owns one narrow sans-I/O OCaml consensus surface, defined in
+[lib/raft_core.mli](../lib/raft_core.mli) (`Raft_core.S`): inputs are
+`propose`, `propose_conf_change`, `read_index`, `step`, `tick`,
+`report_unreachable`, and `report_snapshot`, and outputs are `ready` batches
+(`soft_state`, `hard_state`, `entries`, `snapshot`, `committed_entries`,
+`messages`, `persisted_messages`, `read_states`, `must_sync`) acknowledged via
+`advance`.
+
+The boundary is designed for **implementation substitutability** without
+introducing a runtime plugin framework:
+
+- **Below `Raft_core.S` (swappable pure transition engine):** no Rust, C, FFI,
+  Protobuf, socket, or `Disk_store` types cross the interface. Snapshots cross
+  as metadata only (`snapshot_meta`). Any candidate engine—including a future
+  pure-OCaml port—implements the same `Raft_core.S` signature and must pass the
+  identical deterministic conformance and fault-injection suite.
+- **Above `Raft_core.S` (permanent OCaml UFS layers):** the framed CRC32C peer
+  TCP codec and transport, durable Raft WAL, `Disk_store` and `Disk_meta.t`
+  checkpointing, streaming sealed-segment snapshot transfer, HTTP handlers, and
+  deterministic network fault simulator remain pure OCaml and require zero
+  changes if the engine behind `Raft_core.S` is replaced.
 
 In accordance with [engineering culture](culture.md) (reuse established
 consensus implementations by default rather than writing a bespoke production
-consensus engine), the selected consensus core is **`tikv/raft-rs`** (`RawNode`,
-sans-I/O), linked as a static Rust library behind a minimal C-ABI bridge into
-OCaml:
+consensus engine), the selected initial implementation behind `Raft_core.S` is
+**`tikv/raft-rs`** (`RawNode`, sans-I/O), linked as a static Rust library
+behind a private C-ABI bridge into OCaml:
 
 - No production-ready OCaml Raft library exists (`oraft` on opam is Lwt-based
   and leaves log compaction and dynamic membership changes incomplete).
@@ -372,6 +387,9 @@ OCaml:
   single native `recollectd` binary while OCaml retains full ownership of
   `Disk_store`, durable WAL `fsync`, transport, and deterministic fault
   simulation.
+- Keeping the FFI bridge strictly private behind `Raft_core.S` preserves a
+  clean path to swap in a pure-OCaml `Raft_core.S` port later, verified by the
+  same conformance suite, with no caller, storage, or wire-format breakage.
 
 Peer Raft RPCs run on a dedicated TCP port separate from client HTTP, with
 CRC32C-checked framing, bounded message sizes, and non-blocking / concurrent

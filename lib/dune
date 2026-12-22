@@ -1,5 +1,6 @@
 (library
  (name recollect)
+ (modules_without_implementation raft_core)
  (libraries unix))
 
 (rule
