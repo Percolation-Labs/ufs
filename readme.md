@@ -1,3 +1,5 @@
+<img src="docs/logo.svg" alt="Recollect logo" width="72">
+
 # Recollect (UFS)
 
 **Universal Function Storage** is a general-purpose bitemporal record engine. It
