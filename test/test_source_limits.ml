@@ -32,6 +32,22 @@ let exceptions file =
                Some (path, int_of_string ceiling, owner, String.concat " " reason)
            | _ -> failwith ("malformed exception line: " ^ line))
 
+let is_ident_char = function
+  | 'a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '_' | '\'' -> true
+  | _ -> false
+
+let contains_module_ref hay mod_name =
+  let hlen = String.length hay and mlen = String.length mod_name in
+  let rec loop i =
+    if i + mlen > hlen then false
+    else if String.sub hay i mlen = mod_name then
+      let before_ok = i = 0 || not (is_ident_char hay.[i - 1]) in
+      let after_ok = i + mlen = hlen || not (is_ident_char hay.[i + mlen]) in
+      if before_ok && after_ok then true else loop (i + 1)
+    else loop (i + 1)
+  in
+  loop 0
+
 let () =
   let root = Sys.argv.(1) and table = Sys.argv.(2) in
   let dirs = [ "lib"; "lib/model"; "bin"; "tools"; "test" ] in
@@ -57,8 +73,26 @@ let () =
     (fun (q, _, _, _) ->
       if not (List.exists (fun p -> rel p = q) files) then fail "exception for missing file %s" q)
     recorded;
+  let contents = List.map (fun p -> (rel p, In_channel.with_open_bin p In_channel.input_all)) files in
+  List.iter
+    (fun (r, _) ->
+      if String.starts_with ~prefix:"lib/" r
+         && not (String.starts_with ~prefix:"lib/model/" r)
+         && Filename.check_suffix r ".ml"
+      then
+        let base = Filename.chop_extension (Filename.basename r) in
+        let mod_name = String.capitalize_ascii base in
+        let mli = Filename.chop_extension r ^ ".mli" in
+        let used =
+          List.exists
+            (fun (other_r, text) ->
+              other_r <> r && other_r <> mli && contains_module_ref text mod_name)
+            contents
+        in
+        if not used then fail "orphaned/unreferenced library module %s (purge superseded code)" r)
+    contents;
   match List.rev !errors with
-  | [] -> Printf.printf "PASS: %d sources within limits; %d recorded exceptions\n" (List.length files) (List.length recorded)
+  | [] -> Printf.printf "PASS: %d sources within limits; %d recorded exceptions; 0 orphan lib modules\n" (List.length files) (List.length recorded)
   | es ->
       List.iter prerr_endline es;
       exit 1

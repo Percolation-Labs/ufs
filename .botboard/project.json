@@ -18,6 +18,7 @@
       ".botboard/studio.json",
       ".gitignore",
       ".dockerignore",
+      ".github/workflows/ci.yml",
       "AGENTS.md",
       "deploy/kubernetes/dockerfile",
       "deploy/kubernetes/manifest.yaml",

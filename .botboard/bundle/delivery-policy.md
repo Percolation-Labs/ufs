@@ -80,13 +80,56 @@ Use these sections; keep them short for a change within one stable interface:
 - Preserve spec commits when integrating; do not squash away clauses.
 - Do not rewrite already shared history just to retrofit this format.
 
+## Aggressive rebase CI and learning from breaks (CI-REBASE-1 / CI-BREAK-1)
+
+This project tests **aggressive continuous integration into `main` via rebase** so
+integration failures surface immediately and we learn where linear multi-agent
+integration breaks.
+
+1. **Rebase into `main` without asking (`CI-REBASE-1`):** Once checks pass on
+   agreed work, do not leave a PR parked waiting for human merge approval.
+   Rebase cleanly onto `origin/main` (`git fetch origin main && git rebase origin/main`),
+   rerun required checks against the exact rebased commit, and rebase-merge into
+   `main` (`gh pr merge --rebase`, or fast-forward push when working directly on
+   a rebased branch). Keep `main` strictly linear.
+2. **Emit a durable BB break event whenever CI or rebase breaks (`CI-BREAK-1`):**
+   Whenever aggressive rebase-CI breaks, record a structured event on the board
+   immediately so failures are queryable in `bb message list` and `bb board audit --json`:
+
+```sh
+bb message send PROJECT AGENT all 'ci.break.v1 KIND CARD COMMIT DETAIL'
+```
+
+   | `KIND` | When to emit |
+   | --- | --- |
+   | `rebase_conflict` | Rebase onto `origin/main` hit a merge conflict across concurrent work. |
+   | `post_rebase_fail` | Rebase succeeded cleanly, but build or tests failed on the rebased commit. |
+   | `main_broken` | `main` failed checks after integration (CI or local check). |
+   | `flaky_check` | Nondeterministic failure in a check or distributed stress test. |
+   | `purge_blocked` | Superseded files could not be cleanly purged from source or `.botboard/project.json`. |
+
+   Include the failing files/suite, root cause, and recovery commit/action in
+   `DETAIL`. Never silently force-push over or hide a break.
+
+## Mandatory purging of superseded code (PURGE-1)
+
+When a new implementation replaces an older path, flag, binary, or test suite,
+**delete the superseded code, CLI flags, tests, and `source_limits.txt`
+exceptions in the same delivery**. Never leave two competing implementations
+alive after the replacement passes. `test_source_limits` enforces that no
+unreferenced orphan `.ml` modules remain in `lib/` and no stale exceptions
+remain in `test/source_limits.txt`.
+
 ## What bb enforces
 
-These are agent/reviewer obligations, not a commit-message parser or an ADR engine in bb. The v0 client does not add these source-commit fields, open PRs, validate all acceptance criteria or authenticate evidence.
-
-Use `git commit` and the host's normal PR tooling, then record actual exact-revision checks on the board. Its generated board event commits are wire-protocol records, not source spec commits; do not change their schema for this convention.
-
-Delivery/merge and CI timing remain project policy. This convention does not import P8's automatic merge, no-PR-tests or custom commit wrapper. Do not rewrite another worker's index/history. An existing user instruction to push or deliver governs authorization.
+These are agent/reviewer obligations plus automated repository checks (`dune runtest`
+and GitHub Actions CI), not a commit-message parser inside the v0 `bb` binary.
+Use `git commit`, `git rebase origin/main`, and `gh pr merge --rebase`, then
+record exact-revision checks and any `ci.break.v1` events on the board. Note:
+the v0 `bb` binary currently rejects removing entries from `.botboard/project.json`
+while another attempt is `doing`; if that blocks map cleanup after deleting
+superseded files, emit a `ci.break.v1 purge_blocked` event and still delete the
+superseded source files immediately.
 
 ### Provenance
 
