@@ -38,8 +38,16 @@ dune exec applications/kuzu/recollect_kuzu.exe -- \
   --out-dir /tmp/kuzu-t2
 
 # 3. Load into embedded KuzuDB and run the 6-query forensics suite
+mkdir -p /tmp/kuzu-db
 uv run --with kuzu python3 applications/kuzu/load_kuzu.py \
-  --bundle /tmp/kuzu-t2 --db /tmp/forensics-t2.kuzu --fresh --forensics
+  --bundle /tmp/kuzu-t2 --db /tmp/kuzu-db/forensics.kuzu --fresh --forensics
+
+# 4. Browse interactively in the official Kuzu Explorer UI
+docker run -d --name kuzu-recollect-explorer -p 8011:8000 \
+  -v /tmp/kuzu-db:/database -e KUZU_FILE=forensics.kuzu -e MODE=READ_ONLY \
+  kuzudb/explorer:latest
+# Open http://127.0.0.1:8011 and run: MATCH (a)-[r]->(b) RETURN * LIMIT 120;
+# Stop when done: docker rm -f kuzu-recollect-explorer
 ```
 
 ### Example analytical Cypher queries
