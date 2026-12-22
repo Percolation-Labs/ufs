@@ -1,0 +1,15 @@
+(library
+ (name recollect_kuzu_lib)
+ (modules kuzu_projector)
+ (libraries recollect unix))
+
+(executable
+ (name recollect_kuzu)
+ (modules recollect_kuzu)
+ (libraries recollect recollect_kuzu_lib unix))
+
+(test
+ (name test_kuzu_projector)
+ (modules test_kuzu_projector)
+ (libraries recollect recollect_kuzu_lib unix)
+ (deps ../../bin/recollectd.exe recollect_kuzu.exe))
