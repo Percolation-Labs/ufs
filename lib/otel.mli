@@ -33,14 +33,24 @@ val now_ns : unit -> int64
 val parse_traceparent : (string * string) list -> (string * string) option
 
 val with_request_headers : (string * string) list -> (unit -> 'a) -> 'a
-(** Bind any W3C [traceparent] header on the current thread for the duration
-    of [f] so spans created inside [f] inherit [(trace_id, parent_span_id)]. *)
+(** Bind any W3C [traceparent] header (or a freshly generated root trace/span
+    context when absent) on the current thread for the duration of [f] so
+    nested spans created inside [f] share [trace_id] and link via
+    [parent_span_id]. *)
 
-val create_tracer : resource_attrs:attr list -> tracer
+val create_tracer : ?scope:string -> resource_attrs:attr list -> unit -> tracer
+
+val new_span_id : tracer -> string
+(** Allocate a fresh 8-byte hex span ID for parent-child span nesting. *)
+
+val with_child_span : tracer -> span_id:string -> (unit -> 'a) -> 'a
+(** Bind [span_id] as the parent span on the current thread (preserving the
+    active [trace_id] or generating one) for the duration of [f]. *)
 
 val record_span :
   tracer ->
   ?parent:(string * string) ->
+  ?span_id:string ->
   name:string ->
   ?kind:int ->
   start_ns:int64 ->
@@ -56,7 +66,8 @@ val recent_traces_json : tracer -> Http_json.json
 val gauge_int : name:string -> ?unit_:string -> ?attrs:attr list -> int64 -> Http_json.json
 val sum_int : name:string -> ?unit_:string -> ?attrs:attr list -> int64 -> Http_json.json
 
-val metrics_payload : resource_attrs:attr list -> Http_json.json list -> Http_json.json
+val metrics_payload :
+  ?scope:string -> resource_attrs:attr list -> Http_json.json list -> Http_json.json
 (** OTLP [ExportMetricsServiceRequest] JSON wrapping metric descriptors. *)
 
 val start_exporter :

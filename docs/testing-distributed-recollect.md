@@ -4,11 +4,12 @@ This guide explains **how we test distributed Recollect (UFS)** and gives you a
 single CLI (`recollect_raft`) to launch, observe, control, and test a 5-node
 Raft topology both **locally on your laptop** and **in Kubernetes (`kind`)**.
 
-> **Operational focus:** Right now the cluster focuses on durability, consensus
-> correctness, observability, and operator control. Transport TLS and
-> grants-based HTTP authentication are designed as a fast follow in
-> [raft-security-grants-design.md](raft-security-grants-design.md); run these
-> topologies on loopback or isolated `kind` clusters until that lands.
+> **Security & grants auth (shipped on `main`):** Phase 1 UF-compatible
+> grants auth (`--auth-mode dev-hs256`, `--auth-secret`, `--auth-stream-grant`,
+> `--admin-port` / `--admin-base-port`, `recollect_raft token`, `--token`, and
+> `RECOLLECT_TOKEN` / `UF_RECOLLECT_TOKEN` / `UF_TOKEN`) is available out of
+> the box. See [raft-security-grants-design.md](raft-security-grants-design.md)
+> for the full grant table and transport mTLS architecture.
 
 ---
 
@@ -110,6 +111,10 @@ out of the box:
 
 ## 2. Quick Start: Automated Offline & In-Process Suite
 
+Prerequisites: OCaml 5.4.1+ (with `Digest.BLAKE256`), Dune 3.20+, and Rust
+(`cargo`/`rustc`) with crates.io network access on the first build (~45s initial
+`raft-rs-ffi` compile; incremental builds take ~1–2s).
+
 First verify the compiler, unit tests, deterministic simulator, storage tests,
 operational tests, and live multi-process tests:
 
@@ -157,6 +162,35 @@ Jaeger or Grafana `otel-lgtm` on `http://127.0.0.1:4318`):
 
 ```sh
 dune exec bin/recollect_raft.exe -- local up --fault-api --otel-endpoint http://127.0.0.1:4318
+```
+
+### Launch with UF grants auth and separated admin ports
+
+```sh
+export UF_SECRET='0123456789abcdef0123456789abcdef'
+
+# Launch 5 nodes with data on 7421..7425, admin on 8421..8425, and HS256 grants
+dune exec bin/recollect_raft.exe -- local up --fault-api \
+  --admin-base-port 8421 \
+  --auth-mode dev-hs256 \
+  --auth-stream-grant recollect:stream:uf.events
+
+# Mint a bearer token (read automatically from RECOLLECT_TOKEN, UF_RECOLLECT_TOKEN, or UF_TOKEN)
+export RECOLLECT_TOKEN=$(dune exec bin/recollect_raft.exe -- token \
+  --sub dev-operator \
+  --grants 'recollect:read recollect:write recollect:verify recollect:otel:read recollect:admin:read recollect:admin:operate recollect:admin:faults recollect:stream:uf.events')
+
+# All CLI commands automatically route admin endpoints to 8421..8425 and data endpoints to 7421..7425
+dune exec bin/recollect_raft.exe -- status
+dune exec bin/recollect_raft.exe -- write --node 2 --key secured --payload ok
+dune exec bin/recollect_raft.exe -- read --node 5 --key secured
+dune exec bin/recollect_raft.exe -- verify
+
+# Or target explicit data + admin endpoints directly with --nodes, --admin-nodes, and --token:
+dune exec bin/recollect_raft.exe -- status \
+  --nodes 1@127.0.0.1:7421,2@127.0.0.1:7422,3@127.0.0.1:7423,4@127.0.0.1:7424,5@127.0.0.1:7425 \
+  --admin-nodes 1@127.0.0.1:8421,2@127.0.0.1:8422,3@127.0.0.1:8423,4@127.0.0.1:8424,5@127.0.0.1:8425 \
+  --token "$RECOLLECT_TOKEN"
 ```
 
 ### Experiment interactively (writes, reads, failover, partitions, kills)

@@ -78,9 +78,9 @@ let propose_local t (inputs : Disk_store.append_input list) =
   match inputs with
   | [] -> []
   | (first : Disk_store.append_input) :: _ -> (
-      let t0 = Otel.now_ns () in
+      let t0 = Otel.now_ns () and append_sid = Otel.new_span_id t.tracer in
       let finish ok mode status_msg outcomes =
-        Otel.record_span t.tracer ~name:"raft.append" ~kind:2 ~start_ns:t0 ~ok ~status_msg
+        Otel.record_span t.tracer ~span_id:append_sid ~name:"raft.append" ~kind:2 ~start_ns:t0 ~ok ~status_msg
           ~attrs:[ ("raft.node_id", `Int t.node_id); ("raft.mode", `Str mode);
                    ("raft.batch_size", `Int (Int64.of_int (List.length inputs)));
                    ("recollect.request_id", `Str first.request_id) ] ();
@@ -111,15 +111,16 @@ let propose_local t (inputs : Disk_store.append_input list) =
               match t.transport with
               | Some tr -> (
                   let tf = Otel.now_ns () in
-                  match Raft_transport.forward_append tr ~peer_id:lid inputs with
-                  | Ok outcomes ->
-                      Otel.record_span t.tracer ~name:"raft.forward_append" ~kind:3 ~start_ns:tf ~ok:true
-                        ~attrs:[ ("raft.node_id", `Int t.node_id); ("peer.id", `Int lid) ] ();
-                      bump_prop true; finish true "forwarded" "" outcomes
-                  | Error reason ->
-                      Otel.record_span t.tracer ~name:"raft.forward_append" ~kind:3 ~start_ns:tf ~ok:false
-                        ~status_msg:reason ~attrs:[ ("raft.node_id", `Int t.node_id); ("peer.id", `Int lid) ] ();
-                      bump_prop false; finish false "forwarded" reason (unresolved_all inputs reason))
+                  Otel.with_child_span t.tracer ~span_id:append_sid (fun () ->
+                    match Raft_transport.forward_append tr ~peer_id:lid inputs with
+                    | Ok outcomes ->
+                        Otel.record_span t.tracer ~name:"raft.forward_append" ~kind:3 ~start_ns:tf ~ok:true
+                          ~attrs:[ ("raft.node_id", `Int t.node_id); ("peer.id", `Int lid) ] ();
+                        bump_prop true; finish true "forwarded" "" outcomes
+                    | Error reason ->
+                        Otel.record_span t.tracer ~name:"raft.forward_append" ~kind:3 ~start_ns:tf ~ok:false
+                          ~status_msg:reason ~attrs:[ ("raft.node_id", `Int t.node_id); ("peer.id", `Int lid) ] ();
+                        bump_prop false; finish false "forwarded" reason (unresolved_all inputs reason)))
               | None -> bump_prop false; finish false "forwarded" "no transport" (unresolved_all inputs "no transport"))
           | Error _ -> bump_prop false; finish false "no_leader" "no leader elected" (unresolved_all inputs "no leader elected")
           | Ok () ->
@@ -236,7 +237,7 @@ let start ~node_id ~lineage ~stream ~dir ~host ~raft_port ~peers ?max_bytes
               last_manifest = Raft_node_files.load_manifest_file dir;
               manifests = Hashtbl.create 16; manifest_order = Queue.create ();
               read_seq = 0; conf_seq = 0; stop_flag = false;
-              tracer = Otel.create_tracer ~resource_attrs:(Http_raft_otel.raft_resource_attrs ~node_id ~lineage);
+              tracer = Otel.create_tracer ~resource_attrs:(Http_raft_otel.raft_resource_attrs ~node_id ~lineage) ();
               otel_exporter = None }
           in
           Option.iter

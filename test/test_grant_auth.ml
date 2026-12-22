@@ -65,9 +65,24 @@ let test_jwt_and_grant_attacks () =
     { Http_types.meth; path; query = []; headers; body = "" }
   in
   let status_of surface r = match Grant_auth.authorize cfg ~surface r with Ok _ -> 200 | Error resp -> resp.status in
-  (* Probes stay open *)
+  (* Probes and static console HTML shell stay open; /v1/* fails closed *)
   check "/health open" (status_of Grant_auth.Data (mk_req "GET" "/health") = 200);
   check "/ready open" (status_of Grant_auth.Data (mk_req "GET" "/ready") = 200);
+  check "GET / static console shell open on Data" (status_of Grant_auth.Data (mk_req "GET" "/") = 200);
+  check "GET / hidden on Admin surface (404)" (status_of Grant_auth.Admin (mk_req "GET" "/") = 404);
+  (* Out-of-range float exp/nbf overflow attack (must reject 401, never saturate to Int64.max_int) *)
+  let ovf_hdr = Grant_jwt.base64url_encode {|{"alg":"HS256","typ":"JWT"}|} in
+  let mk_ovf_tok body =
+    let p = Grant_jwt.base64url_encode body in
+    let s = Grant_jwt.base64url_encode (Grant_jwt.hmac_sha256 ~key:secret (ovf_hdr ^ "." ^ p)) in
+    ovf_hdr ^ "." ^ p ^ "." ^ s
+  in
+  check "exp: 1e30 rejected (401)"
+    (status_of Grant_auth.All (mk_req ~tok:(mk_ovf_tok {|{"iss":"uf-local","aud":"recollect","sub":"eve","exp":1e30,"scope":"recollect:read recollect:stream:finance"}|}) "GET" "/v1/keys") = 401);
+  check "exp: 9.3e18 rejected (401)"
+    (status_of Grant_auth.All (mk_req ~tok:(mk_ovf_tok {|{"iss":"uf-local","aud":"recollect","sub":"eve","exp":9.3e18,"scope":"recollect:read recollect:stream:finance"}|}) "GET" "/v1/keys") = 401);
+  check "nbf: -1e30 rejected (401)"
+    (status_of Grant_auth.All (mk_req ~tok:(mk_ovf_tok (Printf.sprintf {|{"iss":"uf-local","aud":"recollect","sub":"eve","nbf":-1e30,"exp":%Ld,"scope":"recollect:read recollect:stream:finance"}|} (Int64.add now 300L))) "GET" "/v1/keys") = 401);
   (* Missing / malformed / unknown route probing fail closed with 401 *)
   check "missing token -> 401" (status_of Grant_auth.All (mk_req "GET" "/v1/keys") = 401);
   check "unknown route without token -> 401" (status_of Grant_auth.All (mk_req "GET" "/v1/does-not-exist") = 401);
@@ -143,6 +158,16 @@ let test_live_raft_with_grants_and_admin_port () =
     let sink_tok = sign ~sub:"uf-subscription:v1:[\"prod\",\"readings\"]" [ "recollect:write"; "recollect:stream:uf.events" ] in
     let reader_tok = sign ~sub:"reader" [ "recollect:read"; "recollect:stream:uf.events" ] in
     let ops_tok = sign ~sub:"ops" [ "recollect:admin:read"; "recollect:admin:operate"; "recollect:admin:faults"; "recollect:otel:read" ] in
+    (* Static HTML console shell GET / works without token on data port while /v1/* enforces auth *)
+    let c_root, b_root = http_req ~port:hports.(0) ~meth:"GET" ~path:"/" () in
+    check "GET / returns 200 static HTML without token on data port" (c_root = 200 && String.length b_root > 100);
+    let has_sub hay needle =
+      let hl = String.length hay and nl = String.length needle in
+      let rec f i = if i + nl > hl then false else if String.sub hay i nl = needle then true else f (i + 1) in
+      f 0
+    in
+    check "GET / console includes bearer token input" (has_sub b_root "auth-token" && has_sub b_root "Authorization");
+    check "GET / returns 404 on admin port" (fst (http_req ~port:aports.(0) ~meth:"GET" ~path:"/" ()) = 404);
     (* Admin routes hidden on data port *)
     check "/v1/raft/status returns 404 on data port" (fst (http_req ~port:hports.(0) ~meth:"GET" ~path:"/v1/raft/status" ~headers:[ ("Authorization", "Bearer " ^ ops_tok) ] ()) = 404);
     (* Admin port enforces auth and grants *)

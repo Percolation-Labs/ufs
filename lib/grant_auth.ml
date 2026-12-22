@@ -50,8 +50,7 @@ let with_stream_grant stream_grant grants =
 
 let required_grants ?stream_grant ~meth ~path () =
   match (meth, path) with
-  | "GET", ("/health" | "/ready") -> Some (Public, [])
-  | "GET", "/" -> Some (Http, [ "recollect:read" ])
+  | "GET", ("/" | "/health" | "/ready") -> Some (Public, [])
   | "POST", ("/v1/append" | "/v1/append-batch") ->
       Some (Http, with_stream_grant stream_grant [ "recollect:write" ])
   | "POST", "/v1/checkpoint" ->

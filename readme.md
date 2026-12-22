@@ -50,10 +50,13 @@ automatic repair, cold tiering and broad query/code generation follow a correct
 single-node core. Reuse established libraries where appropriate; dependency count must not weaken
 the durability contract.
 
-## Run the simulation
+## Build prerequisites & quick start
 
-Use an OCaml toolchain supporting `Digest.BLAKE256` (for example OCaml 5.4.1) and Dune
-3.20 or later.
+Use an OCaml toolchain supporting `Digest.BLAKE256` (for example OCaml 5.4.1),
+Dune 3.20 or later, and a Rust toolchain (`cargo` and `rustc`) for building the
+embedded `tikv/raft-rs` C-ABI adapter (`raft-rs-ffi`). The first `dune build`
+downloads Rust crates from crates.io and compiles `raft-rs-ffi` (roughly 45s on
+a cold cache; subsequent incremental builds take ~1–2s).
 
 ```sh
 dune build
@@ -63,6 +66,64 @@ dune exec bin/recollect_spike.exe
 
 Simulation output describes model behavior. Performance evidence requires a
 measured workload on real storage and transport.
+
+## Run a single-node `recollectd` server
+
+Start a durable single-node server with the built-in Live Bitemporal Console on
+`GET /`:
+
+```sh
+dune exec bin/recollectd.exe -- --dir /tmp/recollect-data --port 7420
+```
+
+Open `http://127.0.0.1:7420/` in a browser for the Live Bitemporal Console, or
+use `curl` directly:
+
+```sh
+# 1. Append a bitemporal record
+curl -sS -X POST http://127.0.0.1:7420/v1/append \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "request_id": "req-1",
+    "schema": "example.sensor.temp@1",
+    "author": "cli:quickstart",
+    "entity_type": "sensor.temp",
+    "key": "node-1",
+    "commit_ts_ms": 1000,
+    "valid_from_ms": 1000,
+    "payload": "temp_c=42"
+  }'
+
+# 2. Read the latest entity state
+curl -sS 'http://127.0.0.1:7420/v1/entity?type=sensor.temp&key=node-1'
+
+# 3. Walk the entity's revision history
+curl -sS 'http://127.0.0.1:7420/v1/history?type=sensor.temp&key=node-1&limit=25'
+
+# 4. Reconstruct the relational snapshot at (known_at, valid_at)
+curl -sS 'http://127.0.0.1:7420/v1/reconstruct?known_at=1&valid_at=1000'
+```
+
+To enable UF-compatible grants authentication and separate the admin listener
+(shipped on `main`):
+
+```sh
+export UF_SECRET='0123456789abcdef0123456789abcdef'
+dune exec bin/recollectd.exe -- --dir /tmp/recollect-data --port 7420 \
+  --admin-port 7421 --auth-mode dev-hs256
+
+# Mint a dev HS256 bearer token (accepted via --token, RECOLLECT_TOKEN, UF_RECOLLECT_TOKEN, or UF_TOKEN)
+export RECOLLECT_TOKEN=$(dune exec bin/recollect_raft.exe -- token \
+  --sub dev-operator \
+  --grants 'recollect:read recollect:write recollect:verify recollect:otel:read recollect:admin:read')
+
+curl -sS -H "Authorization: Bearer $RECOLLECT_TOKEN" \
+  'http://127.0.0.1:7420/v1/entity?type=sensor.temp&key=node-1'
+```
+
+`GET /` serves the static Live Bitemporal Console HTML shell (zero store data)
+even with `--auth-mode dev-hs256`; paste your bearer token into the header bar
+to authorize `/v1/*` requests from the browser.
 
 ## Ways of working
 
@@ -83,9 +144,10 @@ agents start from [AGENTS.md](AGENTS.md) and the [engineering culture](docs/cult
   testing ideas, OpenTelemetry observability (`/ready`, `/v1/otel/*`, OTLP push),
   soak benchmarks, and copy-paste `recollect_raft` CLI guides for local and `kind`
   5-node clusters.
-- [Grants-based security design (fast follow)](docs/raft-security-grants-design.md):
-  UF grants model mapped onto Recollect HTTP endpoints and Raft peer mTLS.
-- [Architecture monograph](docs/recollect-architecture.html): scope, boundaries,
+- [Grants-based security design](docs/raft-security-grants-design.md):
+  UF grants model mapped onto Recollect HTTP endpoints (`--auth-mode dev-hs256`,
+  `--admin-port`, `recollect_raft token` shipped on `main`) and Raft peer mTLS.
+- [Architecture monograph (Download HTML)](docs/recollect-architecture.html): scope, boundaries,
   illustrative temporal trace and delivery gates.
 - [System elements and contracts](docs/system-elements.md): responsibility boundaries,
   interface contracts and failure semantics.

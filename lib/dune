@@ -5,7 +5,7 @@
   (language c)
   (names raft_rs_stubs))
  (foreign_archives raft_rs_ffi)
- (c_library_flags (:standard -lpthread -ldl))
+ (c_library_flags (:standard -ldl))
  (libraries unix threads))
 
 (rule

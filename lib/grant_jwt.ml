@@ -138,7 +138,8 @@ let has_unique_keys fields =
 
 let extract_int64 = function
   | JInt n -> Some n
-  | JFloat f when Float.is_finite f && Float.trunc f = f -> Some (Int64.of_float f)
+  | JFloat f when Float.is_finite f && Float.trunc f = f && f >= -9.0e18 && f <= 9.0e18 ->
+      Some (Int64.of_float f)
   | _ -> None
 
 let validate_claims ~issuer ~audience ~scope_claim ~now payload =

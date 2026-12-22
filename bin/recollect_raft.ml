@@ -12,12 +12,14 @@ let usage () =
 {|Usage: recollect_raft <command> [options]
 
 Local Topology:
-  local up      [--nodes 5] [--dir PATH] [--base-port 7421] [--raft-port 7521] [--fault-api] [--otel-endpoint URL]
+  local up      [--nodes 5] [--dir PATH] [--base-port 7421] [--raft-port 7521] [--admin-base-port PORT]
+                [--auth-mode off|dev-hs256] [--auth-secret SECRET] [--auth-stream-grant GRANT]
+                [--fault-api] [--otel-endpoint URL]
   local down    [--dir PATH] [--clean]
   local kill    <node-id> [--dir PATH]
   local restart <node-id> [--dir PATH]
   local logs    <node-id> [--dir PATH] [--lines 40]
-  local test    [--dir PATH] [--suite all|smoke|adversary] [--rounds 40] [--workers 4] [--seed 42]
+  local test    [--dir PATH] [--suite all|smoke|adversary] [--rounds 40] [--workers 4] [--seed 42] [--token JWT]
 
 Kubernetes (kind) Topology:
   kind up       [--cluster NAME] [--kubeconfig PATH] [--fault-api] [--skip-build]
@@ -25,7 +27,9 @@ Kubernetes (kind) Topology:
   kind kill     <node-id> [--cluster NAME] [--kubeconfig PATH]
   kind test     [--cluster NAME] [--kubeconfig PATH] [--suite all|smoke|adversary] [--rounds 40] [--workers 4] [--seed 42]
 
-Observability & Control (targets --dir local by default, or pass --kind or --nodes id@host:port,...):
+Observability & Control (targets --dir local by default, or pass --kind, --nodes, --admin-nodes, --token):
+  Common flags: [--nodes id@host:port,...] [--admin-nodes id@host:port,...] [--token JWT]
+  Token env   : RECOLLECT_TOKEN, UF_RECOLLECT_TOKEN, or UF_TOKEN (used when --token is omitted)
   status        Show live Raft role, leader, term, WAL, LSN, /ready & faults table
   watch         Live-refresh status dashboard [--interval 1.0]
   otel          Inspect OpenTelemetry OTLP metrics or traces [--traces] [--raw] [--node ID]
@@ -38,7 +42,8 @@ Observability & Control (targets --dir local by default, or pass --kind or --nod
   partition     Isolate two groups (--a 1,2 --b 3,4,5) [requires --fault-api]
   fault         Inject node faults (--node ID [--drop N] [--dup N] [--delay MS] [--pause|--unpause])
   heal          Clear all injected faults across the cluster
-  token         Mint a dev HS256 grant JWT (--sub S --grants "g1 g2" [--secret K | UF_SECRET] [--ttl 3600])
+  token         Mint a dev HS256 grant JWT (--sub S --grants "g1 g2" [--secret K | UF_SECRET]
+                [--issuer ISS] [--audience AUD] [--ttl 3600])
 |}
 
 let parse_int_csv s =
@@ -46,15 +51,20 @@ let parse_int_csv s =
   |> List.filter (fun x -> String.trim x <> "")
   |> List.map (fun x -> match int_of_string_opt (String.trim x) with Some n -> n | None -> fail ("bad int: " ^ x))
 
-let run_target ~use_kind ~dir ~cluster ~kubeconfig ~nodes_csv_opt f =
+let run_target ~use_kind ~dir ~cluster ~kubeconfig ~nodes_csv_opt ~admin_nodes_csv_opt f =
+  let admin_nodes = match admin_nodes_csv_opt with Some csv -> parse_nodes_csv csv | None -> [] in
   match (nodes_csv_opt, use_kind) with
-  | Some csv, _ -> f ~label:"Recollect Raft Cluster" (parse_nodes_csv csv)
+  | Some csv, _ ->
+      f ~label:"Recollect Raft Cluster" (merge_admin_nodes ~admin_nodes (parse_nodes_csv csv))
   | None, true ->
       Raft_ctl_kind.with_kind_forwards ~cluster ~kubeconfig (fun nodes ->
-          f ~label:(Printf.sprintf "kind Raft Cluster (%s)" cluster) nodes)
+          f ~label:(Printf.sprintf "kind Raft Cluster (%s)" cluster) (merge_admin_nodes ~admin_nodes nodes))
+  | None, false when admin_nodes <> [] && not (Sys.file_exists (Filename.concat dir "cluster.json")) ->
+      f ~label:"Recollect Raft Cluster" (merge_admin_nodes ~admin_nodes [])
   | None, false ->
       let c = Raft_ctl_local.load_cluster ~dir in
-      f ~label:(Printf.sprintf "Local Raft Cluster (%s)" dir) (List.map fst c.nodes)
+      f ~label:(Printf.sprintf "Local Raft Cluster (%s)" dir)
+        (merge_admin_nodes ~admin_nodes (List.map fst c.nodes))
 
 let parse_args argv specs =
   let pos = ref [] in
@@ -64,6 +74,7 @@ let parse_args argv specs =
 
 let run_local sub argv =
   let dir = ref default_dir and count = ref 5 and base_port = ref 7421 and raft_port = ref 7521 in
+  let admin_base_port = ref None and auth_mode = ref None and auth_secret = ref None and auth_stream_grant = ref None in
   let fault_api = ref false and clean = ref false and lines = ref 40 in
   let otel_endpoint = ref (Sys.getenv_opt "OTEL_EXPORTER_OTLP_ENDPOINT") in
   let suite = ref "all" and rounds = ref 40 and workers = ref 4 and seed = ref 42 in
@@ -71,6 +82,11 @@ let run_local sub argv =
   let specs = [
     ("--dir", Arg.Set_string dir, ""); ("--nodes", Arg.Set_int count, "");
     ("--base-port", Arg.Set_int base_port, ""); ("--raft-port", Arg.Set_int raft_port, "");
+    ("--admin-base-port", Arg.Int (fun n -> admin_base_port := Some n), "");
+    ("--auth-mode", Arg.String (fun s -> auth_mode := Some s), "");
+    ("--auth-secret", Arg.String (fun s -> auth_secret := Some s), "");
+    ("--auth-stream-grant", Arg.String (fun s -> auth_stream_grant := Some s), "");
+    ("--token", Arg.String (fun s -> bearer_token := Some s), "");
     ("--fault-api", Arg.Set fault_api, ""); ("--otel-endpoint", Arg.String (fun s -> otel_endpoint := Some s), "");
     ("--clean", Arg.Set clean, "");
     ("--lines", Arg.Set_int lines, ""); ("--suite", Arg.Set_string suite, "");
@@ -82,6 +98,8 @@ let run_local sub argv =
   match sub with
   | "up" ->
       Raft_ctl_local.local_up ~dir:!dir ~count:!count ~base_port:!base_port ~raft_base:!raft_port
+        ~admin_base_port:!admin_base_port ~auth_mode:!auth_mode ~auth_secret:!auth_secret
+        ~auth_stream_grant:!auth_stream_grant
         ~fault_api:!fault_api ~otel_endpoint:!otel_endpoint ~stream:!stream ~lineage:!lineage
   | "down" -> Raft_ctl_local.local_down ~dir:!dir ~clean:!clean
   | "kill" -> (
@@ -97,7 +115,7 @@ let run_local sub argv =
       | [ id ] -> Raft_ctl_local.local_logs ~dir:!dir ~node_id:(int_of_string id) ~lines:!lines
       | _ -> fail "usage: local logs <node-id> [--dir PATH] [--lines 40]")
   | "test" ->
-      Raft_ctl_local.local_test ~dir:!dir ~suite:!suite ~rounds:!rounds ~workers:!workers ~seed:!seed
+      Raft_ctl_local_test.local_test ~dir:!dir ~suite:!suite ~rounds:!rounds ~workers:!workers ~seed:!seed
   | other -> fail ("unknown local subcommand: " ^ other)
 
 let run_kind sub argv =
@@ -128,7 +146,7 @@ let run_kind sub argv =
 
 let run_ctl cmd argv =
   let use_kind = ref false and dir = ref default_dir and cluster = ref default_cluster in
-  let kubeconfig = ref default_kubeconfig and nodes_opt = ref None and node_opt = ref None in
+  let kubeconfig = ref default_kubeconfig and nodes_opt = ref None and admin_nodes_opt = ref None and node_opt = ref None in
   let interval = ref 1.0 and key = ref "" and payload = ref "" and req_id = ref None in
   let entity_type = ref "kv" and stale = ref false and target_id = ref 0 in
   let side_a = ref "" and side_b = ref "" and drop = ref None and dup = ref None in
@@ -138,6 +156,7 @@ let run_ctl cmd argv =
     ("--kind", Arg.Set use_kind, ""); ("--dir", Arg.Set_string dir, "");
     ("--cluster", Arg.Set_string cluster, ""); ("--kubeconfig", Arg.Set_string kubeconfig, "");
     ("--nodes", Arg.String (fun s -> nodes_opt := Some s), "");
+    ("--admin-nodes", Arg.String (fun s -> admin_nodes_opt := Some s), "");
     ("--token", Arg.String (fun s -> bearer_token := Some s), "");
     ("--node", Arg.Int (fun n -> node_opt := Some n), "");
     ("--traces", Arg.Set show_traces, ""); ("--raw", Arg.Set raw, "");
@@ -153,7 +172,8 @@ let run_ctl cmd argv =
     ("--unpause", Arg.Unit (fun () -> pause := Some false), "");
   ] in
   let pos = parse_args argv specs in
-  run_target ~use_kind:!use_kind ~dir:!dir ~cluster:!cluster ~kubeconfig:!kubeconfig ~nodes_csv_opt:!nodes_opt
+  run_target ~use_kind:!use_kind ~dir:!dir ~cluster:!cluster ~kubeconfig:!kubeconfig
+    ~nodes_csv_opt:!nodes_opt ~admin_nodes_csv_opt:!admin_nodes_opt
     (fun ~label nodes ->
       match cmd with
       | "status" -> print_status_table ~label nodes

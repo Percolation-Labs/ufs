@@ -129,7 +129,7 @@ let start ~dir ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~strea
           let exp =
             match otel_endpoint with
             | Some ep when String.trim ep <> "" ->
-                let tr = Otel.create_tracer ~resource_attrs:(Http_raft_otel.single_resource_attrs (Disk_store.stats store)) in
+                let tr = Otel.create_tracer ~scope:"recollect.store" ~resource_attrs:(Http_raft_otel.single_resource_attrs (Disk_store.stats store)) () in
                 (match Otel.start_exporter ~endpoint:ep ~interval_ms:otel_interval_ms ~tracer:tr
                          ~metrics_fn:(fun () -> Http_raft_otel.single_node_metrics_json store) with
                 | Ok e -> Some e | Error msg -> fail msg)

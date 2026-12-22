@@ -26,6 +26,16 @@ let rec read_exact fd buf off len =
     | 0 -> false
     | n -> read_exact fd buf (off + n) (len - n)
     | exception Unix.Unix_error (Unix.EINTR, _, _) -> read_exact fd buf off len
+    | exception Unix.Unix_error _ -> false
+
+let rec wait_readable ~stop_flag fd =
+  if !stop_flag then false
+  else
+    match Unix.select [ fd ] [] [] 0.25 with
+    | [], _, _ -> wait_readable ~stop_flag fd
+    | _ :: _, _, _ -> not !stop_flag
+    | exception Unix.Unix_error (Unix.EINTR, _, _) -> wait_readable ~stop_flag fd
+    | exception Unix.Unix_error _ -> false
 
 let write_frame fd ~tag payload =
   let len = String.length payload in

@@ -62,8 +62,19 @@
     }
     .header-actions {
       display: flex;
+      flex-wrap: wrap;
       gap: 10px;
       align-items: center;
+    }
+    .auth-bar {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .auth-bar input {
+      width: 240px;
+      padding: 6px 8px;
+      font-size: 12px;
     }
     main {
       max-width: 1240px;
@@ -248,6 +259,11 @@
       <span class="tag">Bitemporal Ledger v0</span>
     </div>
     <div class="header-actions">
+      <div class="auth-bar">
+        <label for="auth-token" style="margin:0;">Bearer</label>
+        <input id="auth-token" type="password" placeholder="Optional JWT (Authorization: Bearer)" oninput="saveToken()" />
+        <button class="ghost" type="button" onclick="clearToken()">Clear</button>
+      </div>
       <button class="ghost" type="button" onclick="loadHealth()">Refresh Health</button>
       <button class="slate" type="button" onclick="runVerify()">Verify Disk Segment</button>
     </div>
@@ -405,6 +421,37 @@
       return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     }
 
+    function getToken() {
+      return (document.getElementById("auth-token").value || "").trim();
+    }
+
+    function saveToken() {
+      try {
+        const tok = getToken();
+        if (tok) sessionStorage.setItem("recollect_bearer_token", tok);
+        else sessionStorage.removeItem("recollect_bearer_token");
+      } catch (_) {}
+    }
+
+    function clearToken() {
+      document.getElementById("auth-token").value = "";
+      saveToken();
+    }
+
+    function apiFetch(url, opts) {
+      const merged = Object.assign({}, opts || {});
+      const headers = Object.assign({}, merged.headers || {});
+      const tok = getToken();
+      if (tok) headers["Authorization"] = "Bearer " + tok;
+      merged.headers = headers;
+      return fetch(url, merged);
+    }
+
+    try {
+      const saved = sessionStorage.getItem("recollect_bearer_token");
+      if (saved) document.getElementById("auth-token").value = saved;
+    } catch (_) {}
+
     function fillNewReqId() {
       document.getElementById("a-reqid").value = "ui-" + Date.now() + "-" + Math.floor(Math.random() * 10000);
     }
@@ -432,7 +479,7 @@
       const out = document.getElementById("verify-out");
       out.textContent = "Verifying on-disk segment...";
       try {
-        const res = await fetch("/v1/verify");
+        const res = await apiFetch("/v1/verify");
         const data = await res.json();
         out.textContent = "HTTP " + res.status + "\n" + JSON.stringify(data, null, 2);
       } catch (err) {
@@ -467,7 +514,7 @@
         catch (e) { out.textContent = "Invalid refs JSON: " + String(e); return; }
       }
       try {
-        const res = await fetch("/v1/append", {
+        const res = await apiFetch("/v1/append", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body)
@@ -485,7 +532,7 @@
       const k = document.getElementById("q-key").value.trim();
       const out = document.getElementById("entity-out");
       try {
-        const res = await fetch("/v1/entity?type=" + encodeURIComponent(t) + "&key=" + encodeURIComponent(k));
+        const res = await apiFetch("/v1/entity?type=" + encodeURIComponent(t) + "&key=" + encodeURIComponent(k));
         const data = await res.json();
         out.textContent = "HTTP " + res.status + "\n" + JSON.stringify(data, null, 2);
       } catch (err) {
@@ -499,7 +546,7 @@
       const lim = document.getElementById("q-limit").value.trim() || "25";
       const out = document.getElementById("entity-out");
       try {
-        const res = await fetch("/v1/history?type=" + encodeURIComponent(t) + "&key=" + encodeURIComponent(k) + "&limit=" + encodeURIComponent(lim));
+        const res = await apiFetch("/v1/history?type=" + encodeURIComponent(t) + "&key=" + encodeURIComponent(k) + "&limit=" + encodeURIComponent(lim));
         const data = await res.json();
         out.textContent = "HTTP " + res.status + "\n" + JSON.stringify(data, null, 2);
       } catch (err) {
@@ -519,7 +566,7 @@
       const meta = document.getElementById("reconstruct-meta");
       const tbl = document.getElementById("reconstruct-table");
       try {
-        const res = await fetch("/v1/reconstruct?" + params.toString());
+        const res = await apiFetch("/v1/reconstruct?" + params.toString());
         const data = await res.json();
         out.textContent = "HTTP " + res.status + "\n" + JSON.stringify(data, null, 2);
         if (res.ok && Array.isArray(data.rows)) {
@@ -553,7 +600,7 @@
       document.getElementById("reconstruct-table").innerHTML = "";
       document.getElementById("reconstruct-meta").textContent = "Replay from after_lsn=0 (limit=200)";
       try {
-        const res = await fetch("/v1/replay?after_lsn=0&limit=200");
+        const res = await apiFetch("/v1/replay?after_lsn=0&limit=200");
         const data = await res.json();
         out.textContent = "HTTP " + res.status + "\n" + JSON.stringify(data, null, 2);
       } catch (err) {

@@ -75,7 +75,7 @@ let raft_resource_attrs ~node_id ~lineage : Otel.attr list =
 
 let single_node_metrics_json store =
   let st = Disk_store.stats store in
-  Otel.metrics_payload ~resource_attrs:(single_resource_attrs st)
+  Otel.metrics_payload ~scope:"recollect.store" ~resource_attrs:(single_resource_attrs st)
     [
       Otel.gauge_int ~name:"recollect.up" 1L;
       Otel.gauge_int ~name:"recollect.store.committed_lsn" st.committed_lsn;

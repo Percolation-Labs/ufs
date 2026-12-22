@@ -4,7 +4,7 @@
 open Recollect
 open Http_json
 
-type node = { id : int; host : string; port : int }
+type node = { id : int; host : string; port : int; admin : (string * int) option }
 type ack_rec = { key : string; payload : string; lsn : int64; req_id : string }
 
 type state = {
@@ -20,54 +20,26 @@ let add_fail st msg = with_lock st (fun () -> st.failures <- msg :: st.failures)
 let inc_net st = with_lock st (fun () -> st.net_errs <- st.net_errs + 1)
 let inc_unres st = with_lock st (fun () -> st.unresolved <- st.unresolved + 1)
 
+let bearer_token : string option ref = ref (Raft_http_client.first_token_env ())
+
 let parse_node s =
   try
     let at = String.index s '@' and col = String.rindex s ':' in
     let id = int_of_string (String.sub s 0 at) and host = String.sub s (at + 1) (col - at - 1) in
     let port = int_of_string (String.sub s (col + 1) (String.length s - col - 1)) in
     if id <= 0 || host = "" || port < 1 || port > 65535 then raise Exit;
-    { id; host; port }
+    { id; host; port; admin = None }
   with _ -> raise (Arg.Bad ("invalid node spec (want id@host:port): " ^ s))
 
+let is_admin_path path =
+  String.starts_with ~prefix:"/v1/raft/" path || path = "/v1/verify" || path = "/ready"
+
 let http_req n ~meth ~path ?(body = "") () =
-  try
-    match Unix.getaddrinfo n.host (string_of_int n.port) [ Unix.AI_SOCKTYPE Unix.SOCK_STREAM ] with
-    | [] -> Error ("no address for " ^ n.host)
-    | ai :: _ ->
-        let fd = Unix.socket ai.ai_family ai.ai_socktype ai.ai_protocol in
-        Fun.protect ~finally:(fun () -> try Unix.close fd with Unix.Unix_error _ -> ()) (fun () ->
-          Unix.setsockopt fd Unix.TCP_NODELAY true;
-          Unix.setsockopt_float fd Unix.SO_RCVTIMEO 3.5; Unix.setsockopt_float fd Unix.SO_SNDTIMEO 2.5;
-          let rec conn () = try Unix.connect fd ai.ai_addr with Unix.Unix_error (Unix.EINTR, _, _) -> conn () in
-          conn ();
-          let req = Printf.sprintf "%s %s HTTP/1.1\r\nHost: %s:%d\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
-            meth path n.host n.port (String.length body) body in
-          let rec send off =
-            if off < String.length req then
-              match Unix.write_substring fd req off (String.length req - off) with
-              | k -> send (off + k) | exception Unix.Unix_error (Unix.EINTR, _, _) -> send off
-          in
-          send 0;
-          let buf = Buffer.create 512 and tmp = Bytes.create 4096 in
-          let rec recv () =
-            match Unix.read fd tmp 0 4096 with
-            | 0 -> () | k -> Buffer.add_subbytes buf tmp 0 k; recv ()
-            | exception Unix.Unix_error (Unix.EINTR, _, _) -> recv ()
-          in
-          recv ();
-          let raw = Buffer.contents buf in
-          let rec find i =
-            if i + 3 >= String.length raw then None else if String.sub raw i 4 = "\r\n\r\n" then Some i else find (i + 1)
-          in
-          match find 0 with
-          | None -> Error "truncated HTTP response"
-          | Some idx ->
-              let hdr = String.sub raw 0 idx and b = String.sub raw (idx + 4) (String.length raw - idx - 4) in
-              let line = List.hd (String.split_on_char '\r' hdr) in
-              (match String.split_on_char ' ' line with
-              | _ :: code :: _ -> (match int_of_string_opt code with Some c -> Ok (c, b) | None -> Error ("bad status: " ^ line))
-              | _ -> Error ("malformed status: " ^ line)))
-  with Unix.Unix_error (e, fn, _) -> Error (Printf.sprintf "%s: %s" fn (Unix.error_message e))
+  let host, port =
+    if is_admin_path path then match n.admin with Some hp -> hp | None -> (n.host, n.port)
+    else (n.host, n.port)
+  in
+  Raft_http_client.request ~timeout:3.5 ?bearer_token:!bearer_token ~host ~port ~meth ~path ~body ()
 
 let jparse s = match Json_parser.parse s with Ok j -> Some j | Error _ -> None
 let jfield k = function JObject fs -> List.assoc_opt k fs | _ -> None
@@ -252,14 +224,30 @@ let verify_all_acked nodes st =
 
 let () =
   Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
-  let nodes_arg = ref "" and rounds = ref 40 and workers = ref 4 and seed = ref 42 in
+  let nodes_arg = ref "" and admin_arg = ref "" and rounds = ref 40 and workers = ref 4 and seed = ref 42 in
   Arg.parse
-    [ ("--nodes", Arg.Set_string nodes_arg, "LIST id@host:port,..."); ("--rounds", Arg.Set_int rounds, "N Min rounds/worker (default: 40)");
+    [ ("--nodes", Arg.Set_string nodes_arg, "LIST id@host:port,...");
+      ("--admin-nodes", Arg.Set_string admin_arg, "LIST Optional admin endpoints id@host:port,...");
+      ("--token", Arg.String (fun s -> bearer_token := Some s), "JWT Optional bearer token");
+      ("--rounds", Arg.Set_int rounds, "N Min rounds/worker (default: 40)");
       ("--workers", Arg.Set_int workers, "N Writer threads (default: 4)"); ("--seed", Arg.Set_int seed, "N RNG seed (default: 42)") ]
     (fun s -> raise (Arg.Bad ("unexpected argument: " ^ s)))
-    "raft_adversary --nodes id@host:port,... [--rounds 40] [--workers 4] [--seed 42]";
+    "raft_adversary --nodes id@host:port,... [--admin-nodes ...] [--token JWT] [--rounds 40] [--workers 4] [--seed 42]";
   if String.trim !nodes_arg = "" then fail_exit "--nodes is required";
-  let nodes = String.split_on_char ',' !nodes_arg |> List.map parse_node |> Array.of_list in
+  let admin_list =
+    if String.trim !admin_arg = "" then []
+    else String.split_on_char ',' !admin_arg |> List.filter (fun s -> String.trim s <> "") |> List.map parse_node
+  in
+  let nodes =
+    String.split_on_char ',' !nodes_arg
+    |> List.filter (fun s -> String.trim s <> "")
+    |> List.map (fun s ->
+           let n = parse_node s in
+           match List.find_opt (fun a -> a.id = n.id) admin_list with
+           | Some a -> { n with admin = Some (a.host, a.port) }
+           | None -> n)
+    |> Array.of_list
+  in
   let st =
     { mu = Mutex.create (); lineage = None; by_lsn = Hashtbl.create 256; by_req = Hashtbl.create 256;
       acked = Hashtbl.create 256; max_lsn = 0L; ok_writes = 0; unresolved = 0; net_errs = 0;

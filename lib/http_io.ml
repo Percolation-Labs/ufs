@@ -107,6 +107,37 @@ let contains_ci haystack needle =
     in
     loop 0
 
+let is_digits s =
+  s <> "" && String.for_all (fun c -> c >= '0' && c <= '9') s
+
+let parse_content_length headers =
+  let has_te = List.exists (fun (k, _) -> k = "transfer-encoding") headers in
+  let cl_vals =
+    headers
+    |> List.filter_map (fun (k, v) -> if k = "content-length" then Some v else None)
+    |> List.concat_map (fun v -> String.split_on_char ',' v |> List.map String.trim)
+  in
+  if has_te && cl_vals <> [] then
+    Error (400, "Bad Request", "conflicting Transfer-Encoding and Content-Length headers")
+  else
+    match cl_vals with
+    | [] -> Ok 0
+    | first :: rest -> (
+        if not (is_digits first && List.for_all is_digits rest) then
+          Error (400, "Bad Request", "invalid Content-Length header")
+        else
+          match int_of_string_opt first with
+          | None -> Error (400, "Bad Request", "invalid Content-Length header")
+          | Some n ->
+              let all_equal =
+                List.for_all (fun v -> match int_of_string_opt v with Some m -> m = n | None -> false) rest
+              in
+              if not all_equal then
+                Error (400, "Bad Request", "conflicting Content-Length headers")
+              else if n > max_body_bytes then
+                Error (413, "Payload Too Large", Printf.sprintf "Content-Length %d exceeds 16 MiB limit" n)
+              else Ok n)
+
 type read_result =
   | Empty_eof
   | Req of request
@@ -119,6 +150,8 @@ let read_http_request fd =
   let rec read_headers () =
     let s = Buffer.contents hdr_buf in
     match find_header_end s with
+    | Some sep when sep > max_header_bytes ->
+        Error (431, "Request Header Fields Too Large", "HTTP headers too large")
     | Some sep -> Ok (s, sep)
     | None ->
         if Buffer.length hdr_buf > max_header_bytes then
@@ -148,22 +181,7 @@ let read_http_request fd =
           match String.split_on_char ' ' req_line with
           | [ meth; target; _version ] when meth <> "" && target <> "" -> (
               let headers = parse_headers hdr_lines in
-              let cl_result =
-                match List.assoc_opt "content-length" headers with
-                | None -> Ok 0
-                | Some v -> (
-                    match int_of_string_opt v with
-                    | Some n when n >= 0 && n <= max_body_bytes -> Ok n
-                    | Some n when n > max_body_bytes ->
-                        Error
-                          ( 413,
-                            "Payload Too Large",
-                            Printf.sprintf "Content-Length %d exceeds 16 MiB limit" n
-                          )
-                    | _ -> Error (400, "Bad Request", "invalid Content-Length header")
-                    )
-              in
-              match cl_result with
+              match parse_content_length headers with
               | Error (code, reason, msg) -> Protocol_error (code, reason, msg)
               | Ok content_length -> (
                   let expects_continue =
@@ -201,6 +219,33 @@ let read_http_request fd =
                       Req { meth; path; query; headers; body }))
           | _ -> Protocol_error (400, "Bad Request", "malformed HTTP request line")))
 
+let drain_unread ?(max_bytes = 262_144) ?(timeout_s = 0.2) fd =
+  (try Unix.shutdown fd Unix.SHUTDOWN_SEND with Unix.Unix_error _ -> ());
+  let deadline = Unix.gettimeofday () +. timeout_s in
+  let sink = Bytes.create 8192 and total = ref 0 in
+  let rec loop () =
+    let rem = deadline -. Unix.gettimeofday () in
+    if !total >= max_bytes || rem <= 0.0 then ()
+    else
+      match Unix.select [ fd ] [] [] (min rem 0.05) with
+      | [], _, _ -> ()
+      | _ :: _, _, _ -> (
+          let chunk = min (Bytes.length sink) (max_bytes - !total) in
+          match Unix.read fd sink 0 chunk with
+          | 0 -> ()
+          | n -> total := !total + n; loop ()
+          | exception Unix.Unix_error (Unix.EINTR, _, _) -> loop ()
+          | exception Unix.Unix_error _ -> ())
+      | exception Unix.Unix_error (Unix.EINTR, _, _) -> loop ()
+      | exception Unix.Unix_error _ -> ()
+  in
+  loop ()
+
+let drain_and_close ?(max_bytes = 262_144) ?(timeout_s = 0.2) fd =
+  Fun.protect
+    ~finally:(fun () -> try Unix.close fd with Unix.Unix_error _ -> ())
+    (fun () -> drain_unread ~max_bytes ~timeout_s fd)
+
 let close_quietly fd =
   (try Unix.shutdown fd Unix.SHUTDOWN_SEND with Unix.Unix_error _ -> ());
   try Unix.close fd with Unix.Unix_error _ -> ()
@@ -218,7 +263,9 @@ let handle_client dispatch client_fd =
         | Empty_eof -> ()
         | Protocol_error (status, reason, msg) ->
             send_response client_fd
-              (json_response ~status ~reason (JObject [ ("error", JString msg) ]))
+              (json_response ~status ~reason (JObject [ ("error", JString msg) ]));
+            let timeout_s = if status = 408 then 0.05 else 0.2 in
+            drain_unread ~max_bytes:262_144 ~timeout_s client_fd
         | Req req ->
             let resp =
               try dispatch req
@@ -229,8 +276,7 @@ let handle_client dispatch client_fd =
             in
             send_response client_fd resp
       with
-      | Unix.Unix_error ((Unix.EPIPE | Unix.ECONNRESET | Unix.EAGAIN | Unix.EWOULDBLOCK), _, _) ->
-          ()
+      | Unix.Unix_error _ -> ()
       | exn ->
           (try
              send_response client_fd

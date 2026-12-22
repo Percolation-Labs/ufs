@@ -225,9 +225,55 @@ let test_ready_otel_and_concurrent_waiters () =
               check "/ready body says ready:false" (contains r_paused.body "\"ready\":false");
               ignore (Raft_node.set_faults node Raft_transport.default_faults)))
 
+let test_otel_nesting_and_single_scope () =
+  let open Http_json in
+  let jfield k = function JObject fs -> List.assoc_opt k fs | _ -> None in
+  let jstr k j = match jfield k j with Some (JString s) -> Some s | _ -> None in
+  let jlist k j = match jfield k j with Some (JArray xs) -> xs | _ -> [] in
+  let tr = Otel.create_tracer ~resource_attrs:[ ("recollect.mode", `Str "raft") ] () in
+  (* No incoming traceparent: with_request_headers must establish root traceId + parentSpanId
+     so nested spans (raft.forward_append inside raft.append) share traceId and link via parentSpanId. *)
+  let append_sid = Otel.new_span_id tr in
+  Otel.with_request_headers [] (fun () ->
+      let t0 = Otel.now_ns () in
+      Otel.with_child_span tr ~span_id:append_sid (fun () ->
+          Otel.record_span tr ~name:"raft.forward_append" ~kind:3 ~start_ns:t0 ~ok:true ~attrs:[] ());
+      Otel.record_span tr ~span_id:append_sid ~name:"raft.append" ~kind:2 ~start_ns:t0 ~ok:true ~attrs:[] ());
+  let spans =
+    Otel.recent_traces_json tr |> jlist "resourceSpans" |> List.concat_map (jlist "scopeSpans")
+    |> List.concat_map (jlist "spans")
+  in
+  let find_span name = List.find_opt (fun s -> jstr "name" s = Some name) spans in
+  (match (find_span "raft.append", find_span "raft.forward_append") with
+  | Some sp_app, Some sp_fwd ->
+      let tid_app = Option.value (jstr "traceId" sp_app) ~default:"" in
+      let tid_fwd = Option.value (jstr "traceId" sp_fwd) ~default:"" in
+      let sid_app = Option.value (jstr "spanId" sp_app) ~default:"" in
+      let pid_app = Option.value (jstr "parentSpanId" sp_app) ~default:"" in
+      let pid_fwd = Option.value (jstr "parentSpanId" sp_fwd) ~default:"" in
+      check "nested spans share non-empty 32-hex traceId without traceparent"
+        (String.length tid_app = 32 && tid_app = tid_fwd);
+      check "raft.forward_append links to raft.append via parentSpanId" (pid_fwd = sid_app && sid_app = append_sid);
+      check "raft.append carries request root parentSpanId" (String.length pid_app = 16)
+  | _ -> fail "expected both raft.append and raft.forward_append spans");
+  (* Single-node OTel metrics and traces must use scope recollect.store *)
+  let dir = mk_tmp "ufs-single-otel" in
+  Fun.protect ~finally:(fun () -> rm_rf dir) (fun () ->
+      let st = Result.get_ok (Disk_store.open_store ~dir ~stream:"s" ()) in
+      Fun.protect ~finally:(fun () -> Disk_store.close st) (fun () ->
+          let rm = Http_server.handle_request st (req "GET" "/v1/otel/metrics") in
+          check "single-node /v1/otel/metrics 200" (rm.status = 200);
+          check "single-node metrics scope is recollect.store"
+            (contains rm.body "\"recollect.store\"" && not (contains rm.body "\"recollect.raft\""));
+          let rt = Http_server.handle_request st (req "GET" "/v1/otel/traces") in
+          check "single-node /v1/otel/traces 200" (rt.status = 200);
+          check "single-node traces scope is recollect.store"
+            (contains rt.body "\"recollect.store\"" && not (contains rt.body "\"recollect.raft\""))))
+
 let () =
   Random.self_init ();
   test_peer_file_persistence ();
   test_invalid_timers ();
   test_ready_otel_and_concurrent_waiters ();
+  test_otel_nesting_and_single_scope ();
   Printf.printf "PASS: Raft operational hardening, /ready, OTel OTLP metrics/traces, peer persistence & waiters\n%!"
