@@ -52,6 +52,71 @@ let with_temp_dir f =
       Unix.rmdir dir)
     (fun () -> f dir)
 
+let write_all path data = Out_channel.with_open_bin path (fun oc -> output_string oc data)
+let read_all path = In_channel.with_open_bin path In_channel.input_all
+
+let test_binary_sidecar dir store vpath vectors v_tls v_cache v_billing v_auth (l_tls, r_tls) (l_cache, r_cache) t3_lsn =
+  let raw_bin = read_all vpath in
+  check (String.starts_with ~prefix:"VBIN" raw_bin) "vectors.rcl uses VBIN binary framing";
+  let q_body = json_to_string (JObject [ ("model_id", JString "matryoshka-256"); ("vector", jvec v_tls);
+    ("known_at", JInt t3_lsn); ("valid_at", JInt 2500L); ("k", JInt 5L) ]) in
+  let scores j = List.map (fun m -> (jstr "key" m, jfloat "score" m)) (jarr "matches" j) in
+  let _, orig_j = http store vectors "POST" "/v1/index/search" ~body:q_body in
+  let orig_hits = scores orig_j and orig_spaces = Vector_index.spaces vectors in
+  let reloaded = Vector_index.create ~path:vpath () in
+  let _, rel_j = http store reloaded "POST" "/v1/index/search" ~body:q_body in
+  check (Vector_index.spaces reloaded = orig_spaces && scores rel_j = orig_hits)
+    "binary sidecar reload preserves spaces, indexed_up_to_lsn, and exact search scores";
+  let signs = Vector_codec.deterministic_signs ~model_id:"matryoshka-256" ~pad_dims:256 in
+  let quantize v =
+    let u = ok (Vector_codec.normalize v) in
+    let bin = Vector_codec.encode_binary ~signs ~pad_dims:256 u and int8, scale = Vector_codec.encode_int8 u in
+    { Vector_codec.bin; int8; scale }
+  in
+  let sample = Vector_codec.encode_entry_frame ~model_id:"matryoshka-256" ~dims:256 ~stream:"main"
+      ~entity_type:"package" ~key:"torn-tail" ~rev:1L ~lsn:999L ~field:"summary" (quantize v_tls) in
+  let bad_crc = Bytes.of_string sample in
+  let last = Bytes.length bad_crc - 1 in
+  Bytes.set bad_crc last (Char.chr (Char.code (Bytes.get bad_crc last) lxor 0xFF));
+  List.iter (fun (label, tail) ->
+      let p = Filename.concat dir ("torn_" ^ label ^ ".rcl") in
+      write_all p (raw_bin ^ tail);
+      check (Vector_index.spaces (Vector_index.create ~path:p ()) = orig_spaces) ("binary torn-tail safe: " ^ label))
+    [ ("hdr", "VBIN\x00\x00"); ("body", String.sub sample 0 40);
+      ("crc", Bytes.to_string bad_crc); ("len", "VBIN\x7f\xff\xff\xff\x03\x00\x00\x00\x00") ];
+  let leg_path = Filename.concat dir "legacy.rcl" and bin_path = Filename.concat dir "compact.rcl" in
+  let batch = List.init 16 (fun i ->
+      let w = float_of_int (i + 1) /. 17.0 in
+      let vector = if i = 0 then v_tls else if i = 1 then v_cache
+        else if i mod 2 = 0 then mix_vec v_tls w v_billing (1.0 -. w)
+        else mix_vec v_cache w v_auth (1.0 -. w) in
+      let key, rev, lsn = if i = 0 then ("tls-core", r_tls, l_tls) else if i = 1 then ("redis-pool", r_cache, l_cache)
+        else (Printf.sprintf "pkg-%02d" i, 1L, Int64.of_int (20 + i)) in
+      { Vector_index.stream = "main"; entity_type = "package"; key; rev; lsn; field = "summary"; vector }) in
+  let leg_buf = Buffer.create 12000 in
+  List.iter (fun (e : Vector_index.entry_input) ->
+      Buffer.add_string leg_buf (Vector_codec.encode_entry_line ~model_id:"matryoshka-256" ~dims:256 ~stream:e.stream
+        ~entity_type:e.entity_type ~key:e.key ~rev:e.rev ~lsn:e.lsn ~field:e.field (quantize e.vector))) batch;
+  Buffer.add_string leg_buf (Vector_codec.encode_cursor_line ~model_id:"matryoshka-256" ~dims:256 ~lsn:100L);
+  write_all leg_path (Buffer.contents leg_buf);
+  let bin_idx = Vector_index.create ~path:bin_path () in
+  ignore (ok (Vector_index.upsert_batch bin_idx ~model_id:"matryoshka-256" ~dims:256 ~indexed_up_to_lsn:100L batch));
+  let leg_size = (Unix.stat leg_path).st_size and bin_size = (Unix.stat bin_path).st_size in
+  check (bin_size * 100 < leg_size * 60)
+    (Printf.sprintf "binary sidecar (%d B) must be < 60%% of legacy hex (%d B)" bin_size leg_size);
+  let leg_idx = Vector_index.create ~path:leg_path () and bin_rel = Vector_index.create ~path:bin_path () in
+  check (Vector_index.spaces leg_idx = Vector_index.spaces bin_rel) "legacy hex and binary sidecars match";
+  let _, leg_j = http store leg_idx "POST" "/v1/index/search" ~body:q_body in
+  let _, bin_j = http store bin_rel "POST" "/v1/index/search" ~body:q_body in
+  check (scores leg_j = scores bin_j && fst (List.hd (scores leg_j)) = "tls-core")
+    "legacy hex reload matches binary reload search scores exactly";
+  let extra : Vector_index.entry_input =
+    { stream = "main"; entity_type = "package"; key = "pkg-mixed"; rev = 1L; lsn = 101L; field = "summary"; vector = v_auth } in
+  ignore (ok (Vector_index.upsert_batch leg_idx ~model_id:"matryoshka-256" ~dims:256 ~indexed_up_to_lsn:101L [ extra ]));
+  match Vector_index.spaces (Vector_index.create ~path:leg_path ()) with
+  | [ s ] -> check (s.entry_count = 17 && s.indexed_up_to_lsn = 101L) "mixed legacy+binary sidecar replays all entries"
+  | _ -> failwith "expected 1 space in mixed sidecar"
+
 let run_suite dir =
   let store = ok (Disk_store.open_store ~dir ~stream:"main" ()) in
   let vpath = Filename.concat dir "vectors.rcl" in
@@ -176,6 +241,10 @@ let run_suite dir =
       check (st_exp = 200) "POST /v1/graph/expand 200";
       let ranked_keys = List.map (jstr "key") (jarr "nodes" exp_j) in
       check (List.hd ranked_keys = "invoice-lib") "hub-routing vector ranks invoice-lib first among checkout-api neighbors";
+
+      (* 6b. Compact binary framing round-trip, torn-tail, legacy hex compat & size ratio *)
+      test_binary_sidecar dir store vpath vectors v_tls v_cache v_billing v_auth
+        (l_tls, r_tls) (l_cache, r_cache) t3_lsn;
 
       (* 7. Sidecar crash recovery, empty space persistence, negative rev/lsn guard & huge k *)
       let st_neg, _ = http store vectors "POST" "/v1/vectors"

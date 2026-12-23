@@ -1,5 +1,5 @@
 (* Math, Walsh-Hadamard + 1-bit RaBitQ binary quantization, symmetric int8
-   encoding, and CRC32C-checked sidecar line codec for Vector_index. *)
+   encoding, and CRC32C-checked binary/legacy sidecar codec for Vector_index. *)
 
 type encoded_vec = { bin : int64 array; int8 : bytes; scale : float }
 
@@ -187,12 +187,109 @@ let decode_line line : decoded_line option =
                 let words = (next_pow2 dims + 63) / 64 in
                 match (hex_to_bin ~words bin_h, hex_to_bytes i8_h) with
                 | Some bin, Some int8 when Bytes.length int8 = dims ->
-                    Some
-                      (Entry
-                         {
-                           model_id; dims; stream; entity_type; key; rev; lsn; field;
-                           enc = { bin; int8; scale = Int64.float_of_bits scale_bits };
-                         })
+                    Some (Entry { model_id; dims; stream; entity_type; key; rev; lsn; field;
+                                  enc = { bin; int8; scale = Int64.float_of_bits scale_bits } })
                 | _ -> None)
             | _ -> None)
         | _ -> None)
+
+(* Compact binary framing: "VBIN" + u32_be payload_len + payload + u32_be crc32c(payload). *)
+let bin_magic = "VBIN"
+let tag_cursor = 0x02 and tag_entry = 0x03 and max_frame_payload = 16 * 1024 * 1024
+
+let put_uvarint buf v =
+  let rec loop x =
+    let b = Int64.to_int (Int64.logand x 0x7FL) and rest = Int64.shift_right_logical x 7 in
+    if rest = 0L then Buffer.add_char buf (Char.chr b)
+    else (Buffer.add_char buf (Char.chr (b lor 0x80)); loop rest)
+  in
+  loop v
+
+let put_str buf s = put_uvarint buf (Int64.of_int (String.length s)); Buffer.add_string buf s
+
+let read_uvarint s len pos =
+  let rec loop acc shift p =
+    if p >= len || shift > 63 then None
+    else
+      let b = Char.code s.[p] in
+      if shift = 63 && b > 1 then None
+      else
+        let v = Int64.logor acc (Int64.shift_left (Int64.of_int (b land 0x7F)) shift) in
+        if b land 0x80 = 0 then Some (v, p + 1) else loop v (shift + 7) (p + 1)
+  in
+  loop 0L 0 pos
+
+let read_uvarint_int s len pos =
+  match read_uvarint s len pos with
+  | Some (v, p) when v >= 0L && v <= Int64.of_int max_int -> Some (Int64.to_int v, p)
+  | _ -> None
+
+let read_str s len pos =
+  match read_uvarint_int s len pos with
+  | Some (n, p) when n >= 0 && n <= len - p -> Some (String.sub s p n, p + n)
+  | _ -> None
+
+let frame_binary payload =
+  let plen = String.length payload in
+  let out = Bytes.create (12 + plen) in
+  Bytes.blit_string bin_magic 0 out 0 4;
+  Bytes.set_int32_be out 4 (Int32.of_int plen);
+  Bytes.blit_string payload 0 out 8 plen;
+  Bytes.set_int32_be out (8 + plen) (Crc.crc32c payload);
+  Bytes.unsafe_to_string out
+
+let encode_cursor_frame ~model_id ~dims ~lsn =
+  let buf = Buffer.create (16 + String.length model_id) in
+  Buffer.add_char buf (Char.chr tag_cursor);
+  put_str buf model_id; put_uvarint buf (Int64.of_int dims); put_uvarint buf lsn;
+  frame_binary (Buffer.contents buf)
+
+let encode_entry_frame ~model_id ~dims ~stream ~entity_type ~key ~rev ~lsn ~field enc =
+  let buf = Buffer.create (64 + (Array.length enc.bin * 8) + dims) in
+  Buffer.add_char buf (Char.chr tag_entry);
+  put_str buf model_id; put_uvarint buf (Int64.of_int dims);
+  put_str buf stream; put_str buf entity_type; put_str buf key;
+  put_uvarint buf rev; put_uvarint buf lsn; put_str buf field;
+  Buffer.add_int64_be buf (Int64.bits_of_float enc.scale);
+  Array.iter (Buffer.add_int64_le buf) enc.bin;
+  Buffer.add_bytes buf enc.int8;
+  frame_binary (Buffer.contents buf)
+
+let decode_binary_payload s : decoded_line option =
+  let ( let* ) = Option.bind in
+  let len = String.length s in
+  if len < 1 then None
+  else
+    match Char.code s.[0] with
+    | t when t = tag_cursor ->
+        let* model_id, p = read_str s len 1 in
+        let* dims, p = read_uvarint_int s len p in
+        let* lsn, p = read_uvarint s len p in
+        if p = len && valid_token model_id && dims > 0 && dims <= 16384 && lsn >= 0L
+        then Some (Cursor { model_id; dims; lsn }) else None
+    | t when t = tag_entry ->
+        let* model_id, p = read_str s len 1 in
+        let* dims, p = read_uvarint_int s len p in
+        if dims <= 0 || dims > 16384 || not (valid_token model_id) then None
+        else
+          let* stream, p = read_str s len p in
+          let* entity_type, p = read_str s len p in
+          let* key, p = read_str s len p in
+          let* rev, p = read_uvarint s len p in
+          let* lsn, p = read_uvarint s len p in
+          let* field, p = read_str s len p in
+          let words = (next_pow2 dims + 63) / 64 in
+          let bin_bytes = words * 8 in
+          if rev <= 0L || lsn <= 0L || 8 + bin_bytes + dims <> len - p
+             || not (valid_token stream && valid_token entity_type && valid_token key && valid_token field)
+          then None
+          else
+            let scale = Int64.float_of_bits (String.get_int64_be s p) in
+            if not (Float.is_finite scale) then None
+            else
+              let bp = p + 8 in
+              let bin = Array.init words (fun i -> String.get_int64_le s (bp + (i * 8))) in
+              let int8 = Bytes.create dims in
+              Bytes.blit_string s (bp + bin_bytes) int8 0 dims;
+              Some (Entry { model_id; dims; stream; entity_type; key; rev; lsn; field; enc = { bin; int8; scale } })
+    | _ -> None

@@ -1,5 +1,5 @@
 (* Derived off-Raft vector predicate index backed by Vector_codec quantization
-   and a CRC32C-verified sidecar file (vectors.rcl). *)
+   and a compact CRC32C-verified binary sidecar file (vectors.rcl). *)
 
 open Vector_codec
 
@@ -45,13 +45,8 @@ let get_or_create_space t ~model_id ~dims : (space * bool, string) result =
         else Ok (sp, false)
     | None ->
         let pad_dims = next_pow2 dims in
-        let sp =
-          {
-            model_id; dims; pad_dims;
-            signs = deterministic_signs ~model_id ~pad_dims;
-            entries = Hashtbl.create 64; entry_count = 0; indexed_up_to_lsn = 0L;
-          }
-        in
+        let sp = { model_id; dims; pad_dims; signs = deterministic_signs ~model_id ~pad_dims;
+                   entries = Hashtbl.create 64; entry_count = 0; indexed_up_to_lsn = 0L } in
         Hashtbl.replace t.spaces model_id sp;
         Ok (sp, true)
 
@@ -63,40 +58,63 @@ let put_encoded sp (id : row_id) field enc =
   if not existed then sp.entry_count <- sp.entry_count + 1
 
 let space_to_stats sp : space_stats =
-  {
-    model_id = sp.model_id; dims = sp.dims; entry_count = sp.entry_count;
-    indexed_up_to_lsn = sp.indexed_up_to_lsn;
-    binary_bytes_per_vec = ((sp.pad_dims + 63) / 64) * 8;
-  }
+  { model_id = sp.model_id; dims = sp.dims; entry_count = sp.entry_count;
+    indexed_up_to_lsn = sp.indexed_up_to_lsn; binary_bytes_per_vec = ((sp.pad_dims + 63) / 64) * 8 }
 
-let append_lines path lines =
-  if lines <> [] then
+let append_frames path frames =
+  if frames <> [] then
     let oc = open_out_gen [ Open_creat; Open_append; Open_binary ] 0o644 path in
     Fun.protect ~finally:(fun () -> close_out_noerr oc) (fun () ->
-        List.iter (output_string oc) lines;
+        List.iter (output_string oc) frames;
         flush oc)
+
+let apply_record t = function
+  | Cursor { model_id; dims; lsn } -> (
+      match get_or_create_space t ~model_id ~dims with
+      | Ok (sp, _) when lsn > sp.indexed_up_to_lsn -> sp.indexed_up_to_lsn <- lsn | _ -> ())
+  | Entry { model_id; dims; stream; entity_type; key; rev; lsn; field; enc } -> (
+      match get_or_create_space t ~model_id ~dims with
+      | Ok (sp, _) ->
+          put_encoded sp (stream, entity_type, key, rev, lsn) field enc;
+          if lsn > sp.indexed_up_to_lsn then sp.indexed_up_to_lsn <- lsn
+      | Error _ -> ())
+
+let is_hex_byte b = (b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70)
+
+let read_binary_record ic pos file_len =
+  if file_len - pos < 13 then None
+  else
+    match really_input_string ic 7 with
+    | exception End_of_file -> None
+    | hdr when hdr.[0] = bin_magic.[1] && hdr.[1] = bin_magic.[2] && hdr.[2] = bin_magic.[3] -> (
+        match Int32.unsigned_to_int (String.get_int32_be hdr 3) with
+        | Some plen when plen >= 1 && plen <= max_frame_payload && plen + 4 <= file_len - pos_in ic -> (
+            match let p = really_input_string ic plen in let c = really_input_string ic 4 in (p, c) with
+            | exception End_of_file -> None
+            | p, c when String.get_int32_be c 0 = Crc.crc32c p -> decode_binary_payload p
+            | _ -> None)
+        | _ -> None)
+    | _ -> None
 
 let replay_sidecar t path =
   if Sys.file_exists path then
     let ic = open_in_bin path in
     Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
+        let file_len = in_channel_length ic in
         let rec loop () =
-          match input_line ic with
-          | exception End_of_file -> ()
-          | line ->
-              (match decode_line line with
-              | None -> ()
-              | Some (Cursor { model_id; dims; lsn }) -> (
-                  match get_or_create_space t ~model_id ~dims with
-                  | Ok (sp, _) when lsn > sp.indexed_up_to_lsn -> sp.indexed_up_to_lsn <- lsn
-                  | _ -> ())
-              | Some (Entry { model_id; dims; stream; entity_type; key; rev; lsn; field; enc }) -> (
-                  match get_or_create_space t ~model_id ~dims with
-                  | Ok (sp, _) ->
-                      put_encoded sp (stream, entity_type, key, rev, lsn) field enc;
-                      if lsn > sp.indexed_up_to_lsn then sp.indexed_up_to_lsn <- lsn
-                  | Error _ -> ()));
-              loop ()
+          let pos = pos_in ic in
+          if pos < file_len then
+            match input_byte ic with
+            | exception End_of_file -> ()
+            | b0 when b0 = Char.code bin_magic.[0] -> (
+                match read_binary_record ic pos file_len with
+                | Some r -> apply_record t r; loop () | None -> ())
+            | b0 when is_hex_byte b0 -> (
+                seek_in ic pos;
+                match input_line ic with
+                | exception End_of_file -> ()
+                | line -> Option.iter (apply_record t) (decode_line line); loop ())
+            | _ -> ()
         in
         loop ())
 
@@ -139,25 +157,25 @@ let upsert_batch t ~model_id ~dims ?indexed_up_to_lsn entries =
           (match validate [] entries with
           | Error _ as e -> e
           | Ok encoded ->
-              let lines = ref [] in
+              let frames = ref [] in
               List.iter
                 (fun ((e : entry_input), enc) ->
                   put_encoded sp (e.stream, e.entity_type, e.key, e.rev, e.lsn) e.field enc;
                   if e.lsn > sp.indexed_up_to_lsn then sp.indexed_up_to_lsn <- e.lsn;
-                  let l =
-                    encode_entry_line ~model_id ~dims ~stream:e.stream ~entity_type:e.entity_type
+                  let f =
+                    encode_entry_frame ~model_id ~dims ~stream:e.stream ~entity_type:e.entity_type
                       ~key:e.key ~rev:e.rev ~lsn:e.lsn ~field:e.field enc
                   in
-                  lines := l :: !lines)
+                  frames := f :: !frames)
                 encoded;
               (match indexed_up_to_lsn with
               | Some cursor when cursor > sp.indexed_up_to_lsn ->
                   sp.indexed_up_to_lsn <- cursor;
-                  lines := encode_cursor_line ~model_id ~dims ~lsn:cursor :: !lines
-              | _ when created && !lines = [] ->
-                  lines := encode_cursor_line ~model_id ~dims ~lsn:sp.indexed_up_to_lsn :: !lines
+                  frames := encode_cursor_frame ~model_id ~dims ~lsn:cursor :: !frames
+              | _ when created && !frames = [] ->
+                  frames := encode_cursor_frame ~model_id ~dims ~lsn:sp.indexed_up_to_lsn :: !frames
               | _ -> ());
-              Option.iter (fun p -> append_lines p (List.rev !lines)) t.path;
+              Option.iter (fun p -> append_frames p (List.rev !frames)) t.path;
               Ok (space_to_stats sp)))
 
 let spaces t =
