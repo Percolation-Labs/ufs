@@ -197,11 +197,19 @@ class RecollectClient:
         token: str | None = None,
         default_known_at: int | None = None,
         default_valid_at: int | None = None,
+        embed_provider: str | None = None,
+        embed_model: str | None = None,
+        embed_dims: int | None = None,
+        embed_base_url: str | None = None,
     ) -> None:
         self.url = url.rstrip("/")
         self.token = token
         self.default_known_at = default_known_at
         self.default_valid_at = default_valid_at
+        self.embed_provider = embed_provider
+        self.embed_model = embed_model
+        self.embed_dims = embed_dims
+        self.embed_base_url = embed_base_url
         self.observed_nodes: dict[tuple[str, str], tuple[int, int]] = {}
         self.expanded_nodes: set[tuple[str, str]] = set()
         self.observed_retracted: set[str] = set()
@@ -304,10 +312,24 @@ class RecollectClient:
             text = args.get("text")
             if not text:
                 return False, {"error": "text is required"}
-            model_id = args.get("model_id", "local-hash@256")
-            dims = int(args.get("dims", 256))
-            provider = "local-hash" if model_id.startswith("local-hash") else "openai"
-            vec = embed_worker.embed_texts([text], provider=provider, model_id=model_id, dims=dims)[0]
+            model_id = args.get("model_id") or self.embed_model or "local-hash@256"
+            dims = int(args.get("dims") or self.embed_dims or (int(model_id.split("@")[1]) if "@" in model_id and model_id.split("@")[1].isdigit() else 256))
+            provider = self.embed_provider
+            if not provider:
+                if model_id.startswith("local-hash"):
+                    provider = "local-hash"
+                elif "gemini" in model_id or model_id.startswith("text-embedding-004"):
+                    provider = "gemini"
+                else:
+                    provider = "openai"
+            vec = embed_worker.embed_texts(
+                [text],
+                provider=provider,
+                model_id=model_id,
+                dims=dims,
+                base_url=self.embed_base_url,
+                task_type="RETRIEVAL_QUERY",
+            )[0]
             body: dict[str, Any] = {
                 **self._temporal(args),
                 "model_id": model_id,
@@ -749,6 +771,10 @@ def main() -> int:
     ap.add_argument("--provider", choices=["openai", "anthropic", "gemini"], default=None)
     ap.add_argument("--model", default=None)
     ap.add_argument("--base-url", default=None, help="Override LLM API base URL (e.g. Ollama http://127.0.0.1:11434/v1)")
+    ap.add_argument("--embed-provider", choices=["gemini", "openai", "local-hash"], default=None)
+    ap.add_argument("--embed-model", default=None, help="Default embedding model_id for recollect_similar (e.g. gemini-embedding-001@768)")
+    ap.add_argument("--embed-dims", type=int, default=None)
+    ap.add_argument("--embed-base-url", default=None)
     ap.add_argument("--question", default="Why is checkout experiencing latency spikes, which hypothesis was retracted, and what approved decision governs the compromised package?")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
@@ -758,6 +784,10 @@ def main() -> int:
         token=args.token or env_token(),
         default_known_at=args.known_at,
         default_valid_at=args.valid_at,
+        embed_provider=args.embed_provider,
+        embed_model=args.embed_model,
+        embed_dims=args.embed_dims,
+        embed_base_url=args.embed_base_url,
     )
     if args.mode == "mcp":
         serve_mcp(client)
