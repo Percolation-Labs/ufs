@@ -44,6 +44,10 @@
       "proposals/readme.md",
       "proposals/write-once-keys.md",
       "proposals/vector-similarity-index.md",
+      "proposals/production-auth-and-mtls.md",
+      "proposals/vector-tier2-and-compaction.md",
+      "proposals/backup-restore-and-retention.md",
+      "proposals/multi-raft-sharding.md",
       "examples/raft-adversary/readme.md"
     ],
     "storage": [
@@ -166,6 +170,8 @@
     "reconstruct": [
       "lib/reconstruct.mli",
       "lib/reconstruct.ml",
+      "lib/snapshot_cache.mli",
+      "lib/snapshot_cache.ml",
       "lib/graph_walk.mli",
       "lib/graph_walk.ml",
       "lib/vector_codec.ml",
@@ -219,6 +225,7 @@
       "bin/raft_ctl_local_test.ml",
       "bin/raft_ctl_kind.ml",
       "bin/recollect_raft.ml",
+      "bin/recollect_scale_bench.ml",
       "examples/uf-events/uf.json",
       "examples/uf-events/functions.ml",
       "test/dune",
@@ -238,6 +245,7 @@
       "test/test_k8s_raft.ml",
       "test/test_graph_walk.ml",
       "test/test_vector_index.ml",
+      "test/test_snapshot_cache.ml",
       "test/test_source_limits.ml",
       "test/source_limits.txt"
     ]
