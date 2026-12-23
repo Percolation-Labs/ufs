@@ -1,1 +1,1 @@
-{"format":0,"event_kind":"card.claimed","operation_id":"92d405a2a06abcf499e218e9a9105352","expected_board":"d291f902de795fdcac9f9e8147a1758f389cec51","observed_at":1798051360,"request":{"args":["claim","ufs","ufs-lifeline-and-endpoint","gemini"],"attached":[]}}
+{"format":0,"event_kind":"card.claimed","operation_id":"907251ebd5fa665af0aa88493a27bf03","expected_board":"264a6949ed0a0213f6d3fefdeb788d9eb959a581","observed_at":1798051361,"request":{"args":["claim","ufs","ufs-postgres-continuous-feed","gemini"],"attached":[]}}
