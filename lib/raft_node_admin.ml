@@ -1,7 +1,27 @@
-(* Raft node control operations: status, leader transfer, snapshot, membership & faults. *)
+(* Raft node control operations: status, leader transfer, drain, snapshot, membership & faults. *)
 
 open Raft_core
 open Raft_node_apply
+
+let drain_mu = Mutex.create ()
+let draining_nodes : Raft_node_apply.t list ref = ref []
+
+let is_draining t =
+  Mutex.lock drain_mu;
+  let d = List.exists (fun x -> x == t) !draining_nodes in
+  Mutex.unlock drain_mu;
+  d
+
+let set_draining t =
+  Mutex.lock drain_mu;
+  if not (List.exists (fun x -> x == t) !draining_nodes) then
+    draining_nodes := t :: !draining_nodes;
+  Mutex.unlock drain_mu
+
+let clear_draining t =
+  Mutex.lock drain_mu;
+  draining_nodes := List.filter (fun x -> x != t) !draining_nodes;
+  Mutex.unlock drain_mu
 
 let fault_api_enabled t = t.fault_api_enabled
 
@@ -147,13 +167,88 @@ let propose_conf_change t ~action ~node_id ~host ~raft_port =
         in
         wait ()
 
+let drain ?(timeout_ms = 1500) t =
+  let t0 = Otel.now_ns () in
+  set_draining t;
+  Mutex.lock t.raft_mu;
+  let st = Raft_rs.status t.engine in
+  let cs = Raft_wal.conf_state t.wal in
+  let paused = t.faults.paused in
+  let blocked = t.faults.blocked_peers in
+  let peer_ids =
+    match t.transport with
+    | Some tr -> List.map (fun (p : Raft_transport.peer) -> p.id) (Raft_transport.list_peers tr)
+    | None -> []
+  in
+  Mutex.unlock t.raft_mu;
+  let current_status () =
+    Mutex.lock t.raft_mu;
+    let s = Raft_rs.status t.engine and stopped = t.stop_flag in
+    Mutex.unlock t.raft_mu;
+    (s, stopped)
+  in
+  let res =
+    if st.role <> Leader then Ok st.leader
+    else if paused then Error "node is paused"
+    else
+      let others = List.filter (fun id -> id <> t.node_id) cs.voters in
+      match others with
+      | [] -> Ok None
+      | _ ->
+          let unblocked = List.filter (fun id -> not (List.mem id blocked)) others in
+          let pool = if unblocked <> [] then unblocked else others in
+          let known, unknown = List.partition (fun id -> List.mem id peer_ids) pool in
+          let candidates = known @ unknown in
+          if timeout_ms <= 0 then (
+            ignore (transfer_leader t ~target_id:(List.hd candidates));
+            Ok None)
+          else
+            let timeout_s = float_of_int timeout_ms /. 1000.0 in
+            let deadline = Unix.gettimeofday () +. timeout_s in
+            let slice_s = max 0.15 (timeout_s /. float_of_int (List.length candidates)) in
+            let rec try_candidates = function
+              | [] ->
+                  let s, _ = current_status () in
+                  if s.role <> Leader then Ok s.leader else Error "drain leader transfer timeout"
+              | target :: rest -> (
+                  match transfer_leader t ~target_id:target with
+                  | Error "not leader" ->
+                      let s, _ = current_status () in
+                      Ok s.leader
+                  | Error e -> Error e
+                  | Ok () ->
+                      let sub_deadline = min deadline (Unix.gettimeofday () +. slice_s) in
+                      let rec poll () =
+                        let s, stopped = current_status () in
+                        if s.role <> Leader && s.leader <> None && s.leader <> Some t.node_id then
+                          Ok s.leader
+                        else if stopped then
+                          if s.role <> Leader then Ok s.leader else Error "raft node stopped"
+                        else if Unix.gettimeofday () >= deadline then
+                          if s.role <> Leader then Ok s.leader
+                          else Error "drain leader transfer timeout"
+                        else if Unix.gettimeofday () >= sub_deadline && rest <> [] then
+                          if s.role <> Leader then (Thread.delay 0.015; poll ())
+                          else try_candidates rest
+                        else (Thread.delay 0.015; poll ())
+                      in
+                      poll ())
+            in
+            try_candidates candidates
+  in
+  Otel.record_span t.tracer ~name:"raft.drain" ~start_ns:t0 ~ok:(Result.is_ok res)
+    ~status_msg:(match res with Ok _ -> "" | Error e -> e)
+    ~attrs:[ ("raft.node_id", `Int t.node_id) ] ();
+  res
+
 let admin_handler ~ready_check t =
   let ops : Http_raft.ops =
     {
       full_status = (fun () -> full_status t);
-      ready_check;
+      ready_check = (fun () -> if is_draining t then Error "node is draining" else ready_check ());
       otel_traces = (fun () -> Otel.recent_traces_json t.tracer);
       transfer_leader = transfer_leader t;
+      drain = (fun ?timeout_ms () -> drain ?timeout_ms t);
       trigger_snapshot = (fun () -> trigger_snapshot t);
       propose_conf_change = propose_conf_change t;
       set_faults = set_faults t;

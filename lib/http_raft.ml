@@ -37,6 +37,7 @@ type ops = {
   ready_check : unit -> (unit, string) result;
   otel_traces : unit -> Http_json.json;
   transfer_leader : target_id:Raft_core.node_id -> (unit, string) result;
+  drain : ?timeout_ms:int -> unit -> (Raft_core.node_id option, string) result;
   trigger_snapshot : unit -> (Raft_core.snapshot_meta, string) result;
   propose_conf_change :
     action:[ `Add_learner | `Add_voter | `Remove_node ] ->
@@ -123,8 +124,7 @@ let opt_id_list fields name =
   | Some _ -> Error (Printf.sprintf "field '%s' must be an array of positive integers" name)
 
 let service_unavailable msg =
-  json_response ~status:503 ~reason:"Service Unavailable"
-    (JObject [ ("ok", JBool false); ("error", JString msg) ])
+  json_response ~status:503 ~reason:"Service Unavailable" (JObject [ ("ok", JBool false); ("error", JString msg) ])
 
 let handle_status ops =
   let st = ops.full_status () in
@@ -171,6 +171,20 @@ let handle_transfer_leader ops (req : request) =
   | Ok target_id -> (
       match ops.transfer_leader ~target_id with
       | Ok () -> json_response (JObject [ ("ok", JBool true); ("target_id", JInt target_id) ])
+      | Error msg -> service_unavailable msg)
+
+let handle_drain ops (req : request) =
+  let parsed =
+    if String.trim req.body = "" then Ok None
+    else let* fields = parse_json_obj req.body in opt_int_range fields "timeout_ms" ~lo:0 ~hi:60000
+  in
+  match parsed with
+  | Error msg -> bad_request msg
+  | Ok timeout_ms -> (
+      match ops.drain ?timeout_ms () with
+      | Ok lid ->
+          json_response (JObject [ ("ok", JBool true); ("draining", JBool true);
+                                   ("leader", Option.fold ~none:JNull ~some:(fun id -> JInt id) lid) ])
       | Error msg -> service_unavailable msg)
 
 let handle_snapshot ops (req : request) =
@@ -274,11 +288,12 @@ let handle ops (req : request) =
   | "GET", "/v1/otel/traces" -> Some (json_response (ops.otel_traces ()))
   | "GET", "/v1/raft/status" -> Some (handle_status ops)
   | "POST", "/v1/raft/transfer-leader" -> Some (handle_transfer_leader ops req)
+  | "POST", "/v1/raft/drain" -> Some (handle_drain ops req)
   | "POST", "/v1/raft/snapshot" -> Some (handle_snapshot ops req)
   | "POST", "/v1/raft/conf-change" -> Some (handle_conf_change ops req)
   | "POST", "/v1/raft/faults" -> Some (handle_faults ops req)
   | _, ("/ready" | "/v1/otel/metrics" | "/v1/otel/traces" | "/v1/raft/status"
-       | "/v1/raft/transfer-leader" | "/v1/raft/snapshot" | "/v1/raft/conf-change"
-       | "/v1/raft/faults") ->
+       | "/v1/raft/transfer-leader" | "/v1/raft/drain" | "/v1/raft/snapshot"
+       | "/v1/raft/conf-change" | "/v1/raft/faults") ->
       Some (method_not_allowed ())
   | _ -> None

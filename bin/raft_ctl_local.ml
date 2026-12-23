@@ -212,6 +212,15 @@ let local_kill ~dir ~node_id =
   | None -> fail (Printf.sprintf "node %d not found in %s" node_id dir)
   | Some (_, pid) -> stop_pid Sys.sigkill pid; Printf.printf "Sent SIGKILL to local node %d (pid %d)\n%!" node_id pid
 
+let wait_pid_exit ~timeout_s pid =
+  let deadline = Unix.gettimeofday () +. timeout_s in
+  let rec loop () =
+    if not (pid_alive pid) then ()
+    else if Unix.gettimeofday () >= deadline then (stop_pid Sys.sigkill pid; Unix.sleepf 0.1)
+    else (Unix.sleepf 0.05; loop ())
+  in
+  loop ()
+
 let local_restart ~dir ~node_id =
   let c = load_cluster ~dir in
   let peers = List.map fst c.nodes and restarted = ref None in
@@ -220,7 +229,7 @@ let local_restart ~dir ~node_id =
       (fun (n, pid) ->
         if n.id <> node_id then (n, pid)
         else (
-          restarted := Some n; stop_pid Sys.sigterm pid; Unix.sleepf 0.15;
+          restarted := Some n; stop_pid Sys.sigterm pid; wait_pid_exit ~timeout_s:3.0 pid;
           let new_pid =
             spawn_node ~dir:c.dir ~lineage:c.lineage ~stream:c.stream ~fault_api:c.fault_api
               ~otel_endpoint:c.otel_endpoint ~auth_mode:c.auth_mode ~auth_secret:c.auth_secret

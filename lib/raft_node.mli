@@ -62,6 +62,8 @@ val start :
 val raft_port : t -> int
 val status : t -> Raft_core.status
 val full_status : t -> full_status
+val is_draining : t -> bool
+val drain : ?timeout_ms:int -> t -> (Raft_core.node_id option, string) result
 val transfer_leader : t -> target_id:Raft_core.node_id -> (unit, string) result
 val trigger_snapshot : t -> (Raft_core.snapshot_meta, string) result
 

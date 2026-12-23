@@ -40,6 +40,8 @@ let fault_api_enabled = Raft_node_admin.fault_api_enabled
 let get_faults = Raft_node_admin.get_faults
 let set_faults = Raft_node_admin.set_faults
 let full_status = Raft_node_admin.full_status
+let is_draining = Raft_node_admin.is_draining
+let drain = Raft_node_admin.drain
 let transfer_leader = Raft_node_admin.transfer_leader
 let trigger_snapshot = Raft_node_admin.trigger_snapshot
 let propose_conf_change = Raft_node_admin.propose_conf_change
@@ -281,6 +283,7 @@ let start ~node_id ~lineage ~stream ~dir ~host ~raft_port ~peers ?max_bytes
               | _ -> Ok t)))
 
 let stop t =
+  Raft_node_admin.clear_draining t;
   Option.iter Otel.stop_exporter t.otel_exporter;
   t.stop_flag <- true; Option.iter Raft_transport.stop t.transport;
   Thread.delay 0.06; Raft_wal.close t.wal; with_store t Disk_store.close

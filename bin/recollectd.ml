@@ -50,11 +50,25 @@ let parse_raft_id raw =
     | Some id when id > 0L -> id
     | _ -> raise (Arg.Bad "--raft-id requires a positive integer or 'auto'")
 
-let serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir store backend close =
+let serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir ~on_drain store backend close =
   let stop = ref false in
+  let sig_received = Atomic.make false in
   List.iter
-    (fun signal -> Sys.set_signal signal (Sys.Signal_handle (fun _ -> stop := true)))
+    (fun signal -> Sys.set_signal signal (Sys.Signal_handle (fun _ -> Atomic.set sig_received true)))
     [ Sys.sigint; Sys.sigterm ];
+  let sig_thread =
+    Thread.create
+      (fun () ->
+        let rec watch () =
+          if !stop then ()
+          else if Atomic.get sig_received then (
+            (try on_drain () with _ -> ());
+            stop := true)
+          else (Thread.delay 0.02; watch ())
+        in
+        watch ())
+      ()
+  in
   let on_ready bound_port =
     let st = Disk_store.stats store in
     Printf.printf
@@ -78,6 +92,7 @@ let serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir store 
   Fun.protect
     ~finally:(fun () ->
       stop := true;
+      (try Thread.join sig_thread with _ -> ());
       Option.iter (fun th -> try Thread.join th with _ -> ()) admin_thread;
       close ())
     (fun () ->
@@ -96,7 +111,7 @@ let build_auth ~mode ~secret ~issuer ~audience ~stream_grant =
       | Ok cfg -> cfg | Error e -> fail e)
   | other -> fail ("unsupported --auth-mode (use off or dev-hs256): " ^ other)
 
-let start ~dir ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~stream ~max_bytes
+let start ~dir ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~drain_ms ~stream ~max_bytes
     ~max_segment_bytes ~max_retry_entries
     ~raft_id ~raft_port ~raft_peers ~raft_lineage ~raft_compact_after ~raft_fault_api
     ~raft_tick_ms ~raft_election_ticks ~raft_heartbeat_ticks
@@ -120,8 +135,13 @@ let start ~dir ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~strea
       with
       | Error e -> fail e
       | Ok node ->
-          serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir (Raft_node.store node)
-            (Some (Raft_node.backend node)) (fun () -> Raft_node.stop node))
+          let on_drain () =
+            match Raft_node.drain ~timeout_ms:(max 0 drain_ms) node with
+            | Ok _ -> ()
+            | Error e -> Printf.eprintf "recollectd: graceful drain warning: %s\n%!" e
+          in
+          serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir ~on_drain
+            (Raft_node.store node) (Some (Raft_node.backend node)) (fun () -> Raft_node.stop node))
   | None -> (
       match Disk_store.open_store ~dir ?max_bytes ?max_segment_bytes ?max_retry_entries ~stream () with
       | Error e -> fail e
@@ -135,7 +155,7 @@ let start ~dir ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~strea
                 | Ok e -> Some e | Error msg -> fail msg)
             | _ -> None
           in
-          serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir store None
+          serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir ~on_drain:ignore store None
             (fun () -> Option.iter Otel.stop_exporter exp; Disk_store.close store))
 
 let () =
@@ -143,7 +163,7 @@ let () =
   let port = ref 7420 and admin_host = ref "127.0.0.1" and admin_port = ref None in
   let auth_mode = ref "off" and auth_secret = ref None and auth_issuer = ref "uf-local" in
   let auth_audience = ref "recollect" and auth_stream_grant = ref None in
-  let stream = ref "uf.events" and max_connections = ref 128 in
+  let stream = ref "uf.events" and max_connections = ref 128 and drain_ms = ref 1500 in
   let max_bytes = ref None and max_segment_bytes = ref None and max_retry_entries = ref (Some 100_000) in
   let raft_id = ref None and raft_port = ref 7520 and raft_peers = ref [] in
   let raft_lineage = ref None and raft_compact_after = ref None and raft_fault_api = ref false in
@@ -163,6 +183,7 @@ let () =
       ("--auth-audience", Arg.Set_string auth_audience, "AUD Expected JWT audience (default: recollect)");
       ("--auth-stream-grant", Arg.String (fun s -> auth_stream_grant := Some s), "GRANT Optional extra stream grant required on data routes");
       ("--max-connections", Arg.Set_int max_connections, "N Max concurrent HTTP connections before 503 backpressure (default: 128)");
+      ("--drain-ms", Arg.Set_int drain_ms, "MS Graceful Raft drain and leader step-down timeout on shutdown (default: 1500)");
       ("--stream", Arg.Set_string stream, "NAME Stream identifier (default: uf.events)");
       ("--max-bytes", Arg.Int (fun n -> max_bytes := Some n), "BYTES Store capacity");
       ("--max-segment-bytes", Arg.Int (fun n -> max_segment_bytes := Some n), "BYTES Segment rolling threshold");
@@ -189,7 +210,7 @@ let () =
     ~audience:!auth_audience ~stream_grant:!auth_stream_grant in
   Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
   start ~dir:!dir ~host:!host ~port:!port ~admin_host:!admin_host ~admin_port:!admin_port ~auth
-    ~max_connections:!max_connections ~stream:!stream ~max_bytes:!max_bytes
+    ~max_connections:!max_connections ~drain_ms:!drain_ms ~stream:!stream ~max_bytes:!max_bytes
     ~max_segment_bytes:!max_segment_bytes ~max_retry_entries:!max_retry_entries
     ~raft_id:!raft_id ~raft_port:!raft_port ~raft_peers:!raft_peers
     ~raft_lineage:!raft_lineage ~raft_compact_after:!raft_compact_after

@@ -4,19 +4,13 @@
 
 open Recollect
 
-let fail msg =
-  Printf.eprintf "FAIL: %s\n%!" msg;
-  exit 1
-
+let fail msg = Printf.eprintf "FAIL: %s\n%!" msg; exit 1
 let check msg cond = if not cond then fail msg
 
 let mk_tmp prefix =
-  let base =
-    Filename.concat (Filename.get_temp_dir_name ())
-      (Printf.sprintf "%s-%d-%06x" prefix (Unix.getpid ()) (Random.int 0xffffff))
-  in
-  Unix.mkdir base 0o755;
-  base
+  let base = Filename.concat (Filename.get_temp_dir_name ())
+    (Printf.sprintf "%s-%d-%06x" prefix (Unix.getpid ()) (Random.int 0xffffff)) in
+  Unix.mkdir base 0o755; base
 
 let rec rm_rf path =
   if Sys.file_exists path then
@@ -27,18 +21,19 @@ let rec rm_rf path =
 
 let contains hay needle =
   let hl = String.length hay and nl = String.length needle in
-  if nl = 0 then true
-  else if nl > hl then false
-  else
-    let rec loop i =
-      if i + nl > hl then false
-      else if String.sub hay i nl = needle then true
-      else loop (i + 1)
-    in
-    loop 0
+  if nl = 0 then true else if nl > hl then false
+  else let rec loop i = i + nl <= hl && (String.sub hay i nl = needle || loop (i + 1)) in loop 0
 
-let req ?(headers = []) meth path =
-  { Http_server.meth; path; query = []; headers; body = "" }
+let req ?(headers = []) ?(body = "") meth path =
+  { Http_server.meth; path; query = []; headers; body }
+
+let free_ports n =
+  let fds = List.init n (fun _ ->
+    let fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+    Unix.setsockopt fd Unix.SO_REUSEADDR true;
+    Unix.bind fd (Unix.ADDR_INET (Unix.inet_addr_loopback, 0)); fd) in
+  let ps = List.map (fun fd -> match Unix.getsockname fd with Unix.ADDR_INET (_, p) -> p | _ -> fail "no port") fds in
+  List.iter Unix.close fds; ps
 
 let start_mock_otlp_collector () =
   let fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
@@ -80,20 +75,9 @@ let test_peer_file_persistence () =
   let dir = mk_tmp "ufs-raft-peers" in
   Fun.protect ~finally:(fun () -> rm_rf dir) (fun () ->
       Unix.mkdir (Filename.concat dir "raft") 0o755;
-      let cli_peers : Raft_transport.peer list =
-        [
-          { id = 1L; host = "127.0.0.1"; port = 7521 };
-          { id = 2L; host = "127.0.0.1"; port = 7522 };
-          { id = 3L; host = "127.0.0.1"; port = 7523 };
-        ]
-      in
-      let dynamic_peers : Raft_transport.peer list =
-        [
-          { id = 2L; host = "127.0.0.1"; port = 7522 };
-          { id = 3L; host = "127.0.0.1"; port = 7523 };
-          { id = 4L; host = "10.0.0.4"; port = 7524 };
-        ]
-      in
+      let mk id host port : Raft_transport.peer = { id; host; port } in
+      let cli_peers = [ mk 1L "127.0.0.1" 7521; mk 2L "127.0.0.1" 7522; mk 3L "127.0.0.1" 7523 ] in
+      let dynamic_peers = [ mk 2L "127.0.0.1" 7522; mk 3L "127.0.0.1" 7523; mk 4L "10.0.0.4" 7524 ] in
       Raft_node_files.save_peers_file dir dynamic_peers;
       let cs : Raft_core.conf_state =
         { voters = [ 2L; 3L; 4L ]; learners = []; voters_outgoing = []; learners_next = []; auto_leave = false }
@@ -101,8 +85,7 @@ let test_peer_file_persistence () =
       let merged = Raft_node_files.merge_startup_peers ~dir ~cli_peers ~conf_state:cs in
       check "dynamic peer 4 preserved across restart"
         (List.exists (fun (p : Raft_transport.peer) -> p.id = 4L && p.host = "10.0.0.4" && p.port = 7524) merged);
-      check "removed peer 1 pruned across restart"
-        (not (List.exists (fun (p : Raft_transport.peer) -> p.id = 1L) merged));
+      check "removed peer 1 pruned across restart" (not (List.exists (fun (p : Raft_transport.peer) -> p.id = 1L) merged));
       check "merged peer count is 3" (List.length merged = 3))
 
 let test_invalid_timers () =
@@ -156,51 +139,24 @@ let test_ready_otel_and_concurrent_waiters () =
               check "/ready returns 200 when quorum is healthy" (r_ok.status = 200);
               check "/ready body says ready:true" (contains r_ok.body "\"ready\":true");
               let inp : Disk_store.append_input =
-                {
-                  request_id = "dup-inflight-1";
-                  commit_ts_ms = 1000L;
-                  valid_from_ms = 1000L;
-                  valid_to_ms = None;
-                  entity_type = "item";
-                  key = "same-req";
-                  kind = Frame.Live;
-                  schema = "uf.ops:test@1";
-                  author = "test:ops";
-                  basis = [];
-                  refs = [];
-                  payload = "hello-concurrent";
-                }
+                { request_id = "dup-inflight-1"; commit_ts_ms = 1000L; valid_from_ms = 1000L;
+                  valid_to_ms = None; entity_type = "item"; key = "same-req"; kind = Frame.Live;
+                  schema = "uf.ops:test@1"; author = "test:ops"; basis = []; refs = []; payload = "hello-concurrent" }
               in
               let results = Array.make 4 None in
-              let threads =
-                Array.init 4 (fun i ->
-                    Thread.create (fun () -> results.(i) <- Some (Raft_node.append node inp)) ())
-              in
+              let threads = Array.init 4 (fun i -> Thread.create (fun () -> results.(i) <- Some (Raft_node.append node inp)) ()) in
               Array.iter Thread.join threads;
-              let lsns =
-                Array.to_list results
-                |> List.map (function
-                     | Some (Disk_store.Committed r) -> r.lsn
-                     | Some (Disk_store.Unresolved { reason; _ }) ->
-                         fail ("concurrent identical request_id unresolved: " ^ reason)
-                     | Some (Disk_store.Rejected msg) ->
-                         fail ("concurrent identical request_id rejected: " ^ msg)
-                     | None -> fail "missing thread result")
-              in
-              let first_lsn = List.hd lsns in
-              check "all 4 concurrent callers received same committed LSN"
-                (List.for_all (fun l -> l = first_lsn) lsns);
+              let lsns = Array.to_list results |> List.map (function
+                | Some (Disk_store.Committed r) -> r.lsn
+                | Some (Disk_store.Unresolved { reason; _ }) -> fail ("concurrent identical request_id unresolved: " ^ reason)
+                | Some (Disk_store.Rejected msg) -> fail ("concurrent identical request_id rejected: " ^ msg)
+                | None -> fail "missing thread result") in
+              check "all 4 concurrent callers received same committed LSN" (List.for_all (fun l -> l = List.hd lsns) lsns);
               let om = Http_server.handle_request ~backend st (req "GET" "/v1/otel/metrics") in
               check "/v1/otel/metrics returns 200" (om.status = 200);
-              List.iter
-                (fun tok -> check ("/v1/otel/metrics contains " ^ tok) (contains om.body tok))
-                [
-                  "\"resourceMetrics\"";
-                  "\"recollect.raft.term\"";
-                  "\"recollect.raft.proposals\"";
-                  "\"recollect.raft.read_barriers\"";
-                  "\"recollect.store.committed_lsn\"";
-                ];
+              List.iter (fun tok -> check ("/v1/otel/metrics contains " ^ tok) (contains om.body tok))
+                [ "\"resourceMetrics\""; "\"recollect.raft.term\""; "\"recollect.raft.proposals\"";
+                  "\"recollect.raft.read_barriers\""; "\"recollect.store.committed_lsn\"" ];
               let ot = Http_server.handle_request ~backend st (req "GET" "/v1/otel/traces") in
               check "/v1/otel/traces returns 200" (ot.status = 200);
               check "/v1/otel/traces has resourceSpans" (contains ot.body "\"resourceSpans\"");
@@ -270,10 +226,65 @@ let test_otel_nesting_and_single_scope () =
           check "single-node traces scope is recollect.store"
             (contains rt.body "\"recollect.store\"" && not (contains rt.body "\"recollect.raft\""))))
 
+let test_graceful_drain_3node () =
+  let dir = mk_tmp "ufs-raft-drain" in
+  let ports = free_ports 3 in
+  let peers = List.mapi (fun i port -> { Raft_transport.id = Int64.of_int (i + 1); host = "127.0.0.1"; port }) ports in
+  let started = ref [] in
+  Fun.protect ~finally:(fun () -> List.iter Raft_node.stop !started; rm_rf dir) (fun () ->
+      let nodes = Array.of_list (List.mapi (fun i port ->
+        let ndir = Filename.concat dir (Printf.sprintf "n%d" (i + 1)) in
+        Unix.mkdir ndir 0o755;
+        match Raft_node.start ~node_id:(Int64.of_int (i + 1)) ~lineage:"drain-v1" ~stream:"ops" ~dir:ndir
+          ~host:"127.0.0.1" ~raft_port:port ~peers ~tick_ms:25 ~election_ticks:6 ~heartbeat_ticks:2
+          ~write_timeout_ms:2500 ~read_timeout_ms:1500 () with
+        | Error e -> fail ("start drain node failed: " ^ e)
+        | Ok n -> started := n :: !started; n) ports) in
+      let find_leader () =
+        let found = ref None in
+        for i = 0 to 2 do if (Raft_node.status nodes.(i)).role = Raft_core.Leader then found := Some i done;
+        !found
+      in
+      let deadline = Unix.gettimeofday () +. 6.0 in
+      let rec wait_leader () =
+        match find_leader () with
+        | Some idx ->
+            let r = Http_server.handle_request ~backend:(Raft_node.backend nodes.(idx)) (Raft_node.store nodes.(idx)) (req "GET" "/ready") in
+            if r.status = 200 then idx
+            else if Unix.gettimeofday () >= deadline then fail "3-node leader /ready timeout"
+            else (Thread.delay 0.03; wait_leader ())
+        | None when Unix.gettimeofday () >= deadline -> fail "3-node leader election timeout"
+        | None -> Thread.delay 0.03; wait_leader ()
+      in
+      let lidx = wait_leader () in
+      let lnode = nodes.(lidx) in
+      let lb = Raft_node.backend lnode and ls = Raft_node.store lnode in
+      check "GET /v1/raft/drain returns 405" ((Http_server.handle_request ~backend:lb ls (req "GET" "/v1/raft/drain")).status = 405);
+      let dr = Http_server.handle_request ~backend:lb ls (req ~body:{|{"timeout_ms":3000}|} "POST" "/v1/raft/drain") in
+      check "POST /v1/raft/drain returns 200" (dr.status = 200);
+      check "drain body reports ok and draining" (contains dr.body "\"ok\":true" && contains dr.body "\"draining\":true");
+      check "leader marked draining" (Raft_node.is_draining lnode);
+      let rr = Http_server.handle_request ~backend:lb ls (req "GET" "/ready") in
+      check "drained leader /ready returns 503" (rr.status = 503 && contains rr.body "\"ready\":false" && contains rr.body "draining");
+      check "drained leader stepped down" ((Raft_node.status lnode).role <> Raft_core.Leader);
+      let d2 = Unix.gettimeofday () +. 3.0 in
+      let rec wait_new_leader () =
+        match find_leader () with
+        | Some j when j <> lidx ->
+            let r = Http_server.handle_request ~backend:(Raft_node.backend nodes.(j)) (Raft_node.store nodes.(j)) (req "GET" "/ready") in
+            if r.status = 200 then ()
+            else if Unix.gettimeofday () >= d2 then fail "new leader /ready timeout"
+            else (Thread.delay 0.03; wait_new_leader ())
+        | _ when Unix.gettimeofday () >= d2 -> fail "leadership did not transfer to another voter"
+        | _ -> Thread.delay 0.03; wait_new_leader ()
+      in
+      wait_new_leader ())
+
 let () =
   Random.self_init ();
   test_peer_file_persistence ();
   test_invalid_timers ();
   test_ready_otel_and_concurrent_waiters ();
   test_otel_nesting_and_single_scope ();
-  Printf.printf "PASS: Raft operational hardening, /ready, OTel OTLP metrics/traces, peer persistence & waiters\n%!"
+  test_graceful_drain_3node ();
+  Printf.printf "PASS: Raft operational hardening, /ready, OTel OTLP metrics/traces, peer persistence, waiters & graceful drain\n%!"

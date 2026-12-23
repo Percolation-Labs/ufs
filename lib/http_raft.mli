@@ -34,6 +34,7 @@ type ops = {
   ready_check : unit -> (unit, string) result;
   otel_traces : unit -> Http_json.json;
   transfer_leader : target_id:Raft_core.node_id -> (unit, string) result;
+  drain : ?timeout_ms:int -> unit -> (Raft_core.node_id option, string) result;
   trigger_snapshot : unit -> (Raft_core.snapshot_meta, string) result;
   propose_conf_change :
     action:[ `Add_learner | `Add_voter | `Remove_node ] ->
@@ -48,5 +49,5 @@ type ops = {
 
 val handle : ops -> Http_types.request -> Http_types.response option
 (** Dispatch [/ready], [/v1/otel/metrics], [/v1/otel/traces], [/v1/raft/status],
-    [/v1/raft/transfer-leader], [/v1/raft/snapshot], [/v1/raft/conf-change],
-    and [/v1/raft/faults]. *)
+    [/v1/raft/transfer-leader], [/v1/raft/drain], [/v1/raft/snapshot],
+    [/v1/raft/conf-change], and [/v1/raft/faults]. *)

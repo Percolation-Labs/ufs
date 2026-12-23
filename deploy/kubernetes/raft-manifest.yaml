@@ -100,6 +100,8 @@ spec:
             - "7420"
             - "--max-connections"
             - "128"
+            - "--drain-ms"
+            - "3000"
             - "--max-retry-entries"
             - "100000"
             - "--stream"
@@ -148,6 +150,13 @@ spec:
             timeoutSeconds: 5
             periodSeconds: 20
             failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - "/bin/bash"
+                  - "-c"
+                  - 'if exec 3<>/dev/tcp/127.0.0.1/7420; then printf "POST /v1/raft/drain HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" >&3; cat <&3 >/dev/null 2>&1 || true; fi; sleep 2'
           volumeMounts:
             - name: data
               mountPath: /data
