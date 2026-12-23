@@ -375,6 +375,14 @@ let resolve_inet_addr host =
     | { Unix.ai_addr = Unix.ADDR_INET (addr, _); _ } :: _ -> Ok addr
     | _ -> Error (Printf.sprintf "failed to resolve host '%s'" host))
 
+let env_token () =
+  let get k = match Sys.getenv_opt k with Some v when String.trim v <> "" -> Some v | _ -> None in
+  match get "RECOLLECT_TOKEN" with
+  | Some _ as t -> t
+  | None -> ( match get "UF_RECOLLECT_TOKEN" with Some _ as t -> t | None -> get "UF_TOKEN" )
+
+let auth_token : string option ref = ref (env_token ())
+
 let http_get (u : parsed_url) (path_and_query : string) :
     (int * string, string) result =
   let* addr = resolve_inet_addr u.host in
@@ -389,11 +397,16 @@ let http_get (u : parsed_url) (path_and_query : string) :
         (try Unix.setsockopt_float fd Unix.SO_SNDTIMEO 30.0
          with Unix.Unix_error _ -> ());
         Unix.connect fd (Unix.ADDR_INET (addr, u.port));
+        let auth =
+          match !auth_token with
+          | Some t when String.trim t <> "" -> "Authorization: Bearer " ^ t ^ "\r\n"
+          | _ -> ""
+        in
         let req =
           Printf.sprintf
-            "GET %s HTTP/1.1\r\nHost: %s:%d\r\nAccept: \
+            "GET %s HTTP/1.1\r\nHost: %s:%d\r\n%sAccept: \
              application/json\r\nConnection: close\r\n\r\n"
-            target u.host u.port
+            target u.host u.port auth
         in
         write_all_bytes fd (Bytes.unsafe_of_string req) 0 (String.length req);
         let raw = read_all_to_eof fd in
@@ -996,7 +1009,12 @@ let run_rebuild ~url ~out ~sql_dir ~feed_cursor ~limit =
     Ok ()
 
 let () =
-  let url = ref "http://127.0.0.1:7420" in
+  let url =
+    ref
+      (match Sys.getenv_opt "UF_RECOLLECT_URL" with
+      | Some u when String.trim u <> "" -> u
+      | _ -> "http://127.0.0.1:7420")
+  in
   let out = ref "" in
   let known_at = ref None in
   let valid_at = ref None in
@@ -1017,7 +1035,8 @@ let () =
   in
   let specs =
     [
-      ("--url", Arg.Set_string url, "URL recollectd base URL (default: http://127.0.0.1:7420)");
+      ("--url", Arg.Set_string url, "URL recollectd base URL (default: UF_RECOLLECT_URL or http://127.0.0.1:7420)");
+      ("--token", Arg.String (fun s -> auth_token := Some s), "TOK Optional bearer token (default: RECOLLECT_TOKEN or UF_RECOLLECT_TOKEN)");
       ("--out", Arg.Set_string out, "PATH Output PostgreSQL SQL file (required in snapshot mode)");
       ("--known-at", Arg.String (set_i64 known_at), "LSN Optional known_at LSN");
       ("--valid-at", Arg.String (set_i64 valid_at), "TS Optional valid_at timestamp (ms)");

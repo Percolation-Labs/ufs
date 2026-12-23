@@ -182,7 +182,12 @@ let usage () =
   exit 2
 
 let () =
-  let url = ref "http://127.0.0.1:7420" in
+  let url =
+    ref
+      (match Sys.getenv_opt "UF_RECOLLECT_URL" with
+      | Some u when String.trim u <> "" -> u
+      | _ -> "http://127.0.0.1:7420")
+  in
   let out_dir = ref "" in
   let known_at = ref None and valid_at = ref None and policy = ref "reappear" in
   let token = ref (env_token ()) in
