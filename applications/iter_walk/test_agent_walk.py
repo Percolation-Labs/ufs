@@ -292,6 +292,76 @@ def test_subtle_vector_entry_walk(url: str, t3: int) -> None:
     assert ok_exp and exp_data["found"] is True and any(o["status"] == "retracted" for o in exp_data["ref_observations"])
 
 
+def test_gemini_embeddings_wire_format(url: str, t3: int) -> None:
+    """Verify Google Gemini batchEmbedContents REST contract + Matryoshka truncation end-to-end."""
+    captured: list[dict] = []
+
+    class GeminiEmbedHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args) -> None:  # noqa: A002
+            return
+
+        def do_POST(self) -> None:
+            assert self.path == "/v1beta/models/gemini-embedding-001:batchEmbedContents", f"bad path {self.path}"
+            assert self.headers.get("x-goog-api-key") == "test-gemini-key"
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+            captured.append(body)
+            embs = []
+            for req in body["requests"]:
+                assert req["model"] == "models/gemini-embedding-001"
+                dims = req["outputDimensionality"]
+                text = req["content"]["parts"][0]["text"]
+                # Return unnormalized vector to verify client-side L2 normalization
+                raw = [x * 3.5 for x in embed_worker.embed_local_hash(text, dims=dims)]
+                embs.append({"values": raw})
+            resp = json.dumps({"embeddings": embs}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), GeminiEmbedHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    gem_url = f"http://127.0.0.1:{srv.server_address[1]}/v1beta"
+    prev_key = os.environ.get("GEMINI_API_KEY")
+    os.environ["GEMINI_API_KEY"] = "test-gemini-key"
+    try:
+        sync = embed_worker.sync_once(
+            url=url,
+            fields=["summary"],
+            provider="gemini",
+            model_id="gemini-embedding-001@256",
+            dims=256,
+            base_url=gem_url,
+        )
+        assert sync["model_id"] == "gemini-embedding-001@256" and sync["indexed"] >= 10
+        assert captured[0]["requests"][0]["taskType"] == "RETRIEVAL_DOCUMENT"
+
+        client = agent_walk.RecollectClient(
+            url=url,
+            default_known_at=t3,
+            default_valid_at=2500,
+            embed_provider="gemini",
+            embed_model="gemini-embedding-001@256",
+            embed_dims=256,
+            embed_base_url=gem_url,
+        )
+        ok_sim, sim_data = client.call_tool(
+            "recollect_similar",
+            {"text": "payments stall during certificate rotation", "k": 5},
+        )
+        assert ok_sim and sim_data["model_id"] == "gemini-embedding-001@256"
+        assert captured[1]["requests"][0]["taskType"] == "RETRIEVAL_QUERY"
+        assert "inc-404" in [m["key"] for m in sim_data["matches"][:3]]
+    finally:
+        if prev_key is None:
+            os.environ.pop("GEMINI_API_KEY", None)
+        else:
+            os.environ["GEMINI_API_KEY"] = prev_key
+        srv.shutdown()
+
+
 def main() -> int:
     recollectd = os.environ.get("RECOLLECTD_EXE", str(HERE.parent.parent / "_build/default/bin/recollectd.exe"))
     walk_exe = os.environ.get("RECOLLECT_WALK_EXE", str(HERE.parent.parent / "_build/default/applications/iter_walk/recollect_walk.exe"))
@@ -310,7 +380,8 @@ def main() -> int:
         test_llm_hard_budget(url, t3)
         test_mcp_stdio(url, t3)
         test_subtle_vector_entry_walk(url, t3)
-        print("PASS: agent_walk.py LLM tool loop + stdio MCP server + off-Raft /v1/replay vector entry walk verified live")
+        test_gemini_embeddings_wire_format(url, t3)
+        print("PASS: agent_walk.py LLM tool loop + stdio MCP server + Gemini & local-hash vector entry walks verified live")
         return 0
     finally:
         srv.terminate()

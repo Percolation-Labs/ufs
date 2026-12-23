@@ -86,22 +86,73 @@ def embed_openai(texts: list[str], model: str, dims: int, base_url: str, api_key
     return [it["embedding"][:dims] if dims > 0 else it["embedding"] for it in items]
 
 
+def embed_gemini(
+    texts: list[str],
+    model: str,
+    dims: int,
+    base_url: str,
+    api_key: str,
+    task_type: str = "RETRIEVAL_DOCUMENT",
+) -> list[list[float]]:
+    """Google Gemini batchEmbedContents (Matryoshka outputDimensionality + taskType)."""
+    bare_model = model.removeprefix("models/")
+    full_model = f"models/{bare_model}"
+    out: list[list[float]] = []
+    # Gemini batchEmbedContents accepts up to 100 requests per batch.
+    for start in range(0, len(texts), 100):
+        chunk = texts[start : start + 100]
+        reqs = []
+        for t in chunk:
+            item: dict[str, Any] = {
+                "model": full_model,
+                "content": {"parts": [{"text": t}]},
+                "taskType": task_type,
+            }
+            if dims > 0:
+                item["outputDimensionality"] = dims
+            reqs.append(item)
+        req = urllib.request.Request(
+            f"{base_url.rstrip('/')}/models/{urllib.parse.quote(bare_model, safe='')}:batchEmbedContents",
+            data=json.dumps({"requests": reqs}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        for emb in data["embeddings"]:
+            vals = emb["values"]
+            # Normalize truncated Matryoshka vectors per Google Gemini guidance.
+            norm = math.sqrt(sum(x * x for x in vals))
+            out.append([x / norm for x in vals] if norm > 1e-12 else vals)
+    return out
+
+
 def embed_texts(
     texts: list[str],
     provider: str,
     model_id: str,
     dims: int,
     base_url: str | None = None,
+    task_type: str = "RETRIEVAL_DOCUMENT",
 ) -> list[list[float]]:
     if not texts:
         return []
     if provider == "local-hash":
         return [embed_local_hash(t, dims=dims) for t in texts]
+    if provider == "gemini":
+        api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
+        if not api_key and not base_url:
+            raise RuntimeError("GEMINI_API_KEY (or GOOGLE_API_KEY) is required for --provider gemini")
+        url = base_url or os.environ.get("GEMINI_BASE_URL") or "https://generativelanguage.googleapis.com/v1beta"
+        # Strip optional "@dims" namespace suffix when calling Google's model name.
+        api_model = model_id.split("@", 1)[0]
+        return embed_gemini(texts, model=api_model, dims=dims, base_url=url, api_key=api_key, task_type=task_type)
     if provider == "openai":
         api_key = os.environ.get("OPENAI_API_KEY", "local-no-key")
         url = base_url or os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1"
-        return embed_openai(texts, model=model_id, dims=dims, base_url=url, api_key=api_key)
-    raise ValueError(f"Unsupported embedding provider '{provider}' (use local-hash or openai)")
+        api_model = model_id.split("@", 1)[0]
+        return embed_openai(texts, model=api_model, dims=dims, base_url=url, api_key=api_key)
+    raise ValueError(f"Unsupported embedding provider '{provider}' (use gemini, openai, or local-hash)")
 
 
 def _http_json(url: str, path: str, token: str | None = None, payload: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -189,14 +240,22 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Off-Raft async /v1/replay embedding worker for Recollect")
     ap.add_argument("--url", default="http://127.0.0.1:7420")
     ap.add_argument("--fields", default="summary,notes", help="Comma-separated JSON text fields to embed")
-    ap.add_argument("--provider", choices=["local-hash", "openai"], default="local-hash")
-    ap.add_argument("--model", default="local-hash@256")
-    ap.add_argument("--dims", type=int, default=256)
+    ap.add_argument("--provider", choices=["gemini", "openai", "local-hash"], default="local-hash")
+    ap.add_argument("--model", default=None, help="Embedding model ID (default: gemini-embedding-001@768 for gemini, text-embedding-3-small@256 for openai, local-hash@256 for local-hash)")
+    ap.add_argument("--dims", type=int, default=None, help="Output dimensionality (Matryoshka truncation supported on gemini & openai)")
     ap.add_argument("--base-url", default=None)
     ap.add_argument("--once", action="store_true", help="Run one sync pass and exit")
     ap.add_argument("--poll-seconds", type=float, default=1.0)
     args = ap.parse_args()
 
+    default_dims = {"gemini": 768, "openai": 256, "local-hash": 256}[args.provider]
+    dims = args.dims or default_dims
+    default_models = {
+        "gemini": f"gemini-embedding-001@{dims}",
+        "openai": f"text-embedding-3-small@{dims}",
+        "local-hash": f"local-hash@{dims}",
+    }
+    model_id = args.model or default_models[args.provider]
     token = os.environ.get("RECOLLECT_TOKEN") or os.environ.get("UF_RECOLLECT_TOKEN") or os.environ.get("UF_TOKEN")
     fields = [f.strip() for f in args.fields.split(",") if f.strip()]
     while True:
@@ -204,8 +263,8 @@ def main() -> int:
             url=args.url,
             fields=fields,
             provider=args.provider,
-            model_id=args.model,
-            dims=args.dims,
+            model_id=model_id,
+            dims=dims,
             base_url=args.base_url,
             token=token,
         )
