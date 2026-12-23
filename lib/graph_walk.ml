@@ -65,6 +65,10 @@ let summarize_row ~out_deg ~in_deg ~include_payload (r : Reconstruct.rel_row) =
     payload = if include_payload then Some r.payload else None;
   }
 
+let summarize_rows ?(include_payload = false) (snap : Reconstruct.snapshot) rows =
+  let out_deg, in_deg = degree_tables snap in
+  List.map (summarize_row ~out_deg ~in_deg ~include_payload) rows
+
 let catalog (snap : Reconstruct.snapshot) : catalog =
   let type_counts = Hashtbl.create 16 and type_fields = Hashtbl.create 16 in
   List.iter

@@ -34,7 +34,7 @@ type space = {
 
 type t = { path : string option; mu : Mutex.t; spaces : (string, space) Hashtbl.t }
 
-let get_or_create_space t ~model_id ~dims : (space, string) result =
+let get_or_create_space t ~model_id ~dims : (space * bool, string) result =
   if not (valid_token model_id) then Error "invalid model_id"
   else if dims <= 0 || dims > 16384 then Error "dims must be in 1..16384"
   else
@@ -42,7 +42,7 @@ let get_or_create_space t ~model_id ~dims : (space, string) result =
     | Some sp ->
         if sp.dims <> dims then
           Error (Printf.sprintf "model '%s' expects dims=%d, got %d" model_id sp.dims dims)
-        else Ok sp
+        else Ok (sp, false)
     | None ->
         let pad_dims = next_pow2 dims in
         let sp =
@@ -53,7 +53,7 @@ let get_or_create_space t ~model_id ~dims : (space, string) result =
           }
         in
         Hashtbl.replace t.spaces model_id sp;
-        Ok sp
+        Ok (sp, true)
 
 let put_encoded sp (id : row_id) field enc =
   let prev = Option.value (Hashtbl.find_opt sp.entries id) ~default:[] in
@@ -88,11 +88,11 @@ let replay_sidecar t path =
               | None -> ()
               | Some (Cursor { model_id; dims; lsn }) -> (
                   match get_or_create_space t ~model_id ~dims with
-                  | Ok sp when lsn > sp.indexed_up_to_lsn -> sp.indexed_up_to_lsn <- lsn
+                  | Ok (sp, _) when lsn > sp.indexed_up_to_lsn -> sp.indexed_up_to_lsn <- lsn
                   | _ -> ())
               | Some (Entry { model_id; dims; stream; entity_type; key; rev; lsn; field; enc }) -> (
                   match get_or_create_space t ~model_id ~dims with
-                  | Ok sp ->
+                  | Ok (sp, _) ->
                       put_encoded sp (stream, entity_type, key, rev, lsn) field enc;
                       if lsn > sp.indexed_up_to_lsn then sp.indexed_up_to_lsn <- lsn
                   | Error _ -> ()));
@@ -111,14 +111,19 @@ let with_lock t f =
 
 let upsert_batch t ~model_id ~dims ?indexed_up_to_lsn entries =
   with_lock t (fun () ->
+      match indexed_up_to_lsn with
+      | Some c when c < 0L -> Error "indexed_up_to_lsn must be >= 0"
+      | _ ->
       match get_or_create_space t ~model_id ~dims with
       | Error _ as e -> e
-      | Ok sp ->
+      | Ok (sp, created) ->
           let rec validate acc = function
             | [] -> Ok (List.rev acc)
             | (e : entry_input) :: rest ->
-                if not (valid_token e.stream && valid_token e.entity_type
-                        && valid_token e.key && valid_token e.field) then
+                if e.rev <= 0L || e.lsn <= 0L then
+                  Error (Printf.sprintf "entry %s:%s rev and lsn must be positive" e.entity_type e.key)
+                else if not (valid_token e.stream && valid_token e.entity_type
+                             && valid_token e.key && valid_token e.field) then
                   Error "entry identifiers must be non-empty and free of tabs/newlines"
                 else if Array.length e.vector <> dims then
                   Error (Printf.sprintf "entry %s:%s vector length %d <> dims %d"
@@ -149,6 +154,8 @@ let upsert_batch t ~model_id ~dims ?indexed_up_to_lsn entries =
               | Some cursor when cursor > sp.indexed_up_to_lsn ->
                   sp.indexed_up_to_lsn <- cursor;
                   lines := encode_cursor_line ~model_id ~dims ~lsn:cursor :: !lines
+              | _ when created && !lines = [] ->
+                  lines := encode_cursor_line ~model_id ~dims ~lsn:sp.indexed_up_to_lsn :: !lines
               | _ -> ());
               Option.iter (fun p -> append_lines p (List.rev !lines)) t.path;
               Ok (space_to_stats sp)))
@@ -201,7 +208,7 @@ let search_rows t ~model_id ~query_vector ?vector_field ?(k = 10) rows =
                     flist;
                   Option.iter (fun (h, field, enc) -> stage1 := (h, r, field, enc) :: !stage1) !best)
             rows;
-          let k = max 0 k in
+          let k = min 10_000 (max 0 k) in
           let shortlist =
             !stage1
             |> List.sort (fun (h1, (r1 : Reconstruct.rel_row), _, _) (h2, r2, _, _) ->

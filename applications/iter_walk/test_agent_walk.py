@@ -266,8 +266,11 @@ def test_mcp_stdio(url: str, t3: int) -> None:
 
 def test_subtle_vector_entry_walk(url: str, t3: int) -> None:
     """Zero-keyword-overlap query enters the log via vector predicate, then walks the graph."""
-    sync = embed_worker.sync_once(url=url, fields=["summary"], provider="local-hash", model_id="local-hash@256", dims=256)
-    assert sync["indexed"] >= 10, f"expected >=10 embedded live frames, got {sync}"
+    # Use small batch_limit=5 to verify multi-batch pagination catches up across all frames
+    sync = embed_worker.sync_once(
+        url=url, fields=["summary"], provider="local-hash", model_id="local-hash@256", dims=256, batch_limit=5
+    )
+    assert sync["indexed"] >= 10 and sync["indexed_up_to_lsn"] == t3, f"expected full multi-batch catchup to {t3}, got {sync}"
 
     client = agent_walk.RecollectClient(url=url, default_known_at=t3, default_valid_at=2500)
     # 1. Pure keyword probe with divergent phrasing finds ZERO matches

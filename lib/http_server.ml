@@ -91,7 +91,9 @@ let handle_request_with ?backend ?(auth = Grant_auth.off) ?(surface = Grant_auth
   | "GET", "/v1/index" -> guarded_read backend req (fun s -> handle_index (index_for s) s req)
   | "POST", "/v1/index/search" -> guarded_read backend req (fun s -> Http_vector.handle_index_search (vectors_for s) s req)
   | "GET", "/v1/vectors" -> guarded_read backend req (fun s -> Http_vector.handle_vectors_list (vectors_for s) s)
-  | "POST", "/v1/vectors" -> backend.with_store (fun s -> Http_vector.handle_vectors_upsert (vectors_for s) s req)
+  | "POST", "/v1/vectors" ->
+      let vecs, default_stream = backend.with_store (fun s -> (vectors_for s, (Disk_store.stats s).stream)) in
+      Http_vector.handle_vectors_upsert vecs ~default_stream req
   | "GET", "/v1/graph" -> guarded_read backend req (fun s -> handle_graph s req)
   | "POST", "/v1/graph/expand" -> guarded_read backend req (fun s -> Http_vector.handle_graph_expand (vectors_for s) s req)
   | "GET", "/v1/checkpoints" -> guarded_read backend req handle_checkpoints_list

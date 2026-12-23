@@ -42,27 +42,6 @@ let build_snapshot store ~known_at ~valid_at ~retraction_policy =
   Reconstruct.reconstruct_at_time ~scope:(st.lineage, st.stream) ~known_at ~valid_at
     ~retraction_policy (Disk_store.frames_at store ~valid_at)
 
-let node_summary_to_json (n : Graph_walk.node_summary) =
-  let payload_field =
-    match n.payload with None -> [] | Some p -> [ ("payload", JString p) ]
-  in
-  JObject
-    ([
-       ("stream", JString n.stream);
-       ("entity_type", JString n.entity_type);
-       ("key", JString n.key);
-       ("rev", JInt n.rev);
-       ("lsn", JInt n.lsn);
-       ("valid_from_ms", JInt n.valid_from_ms);
-       ("valid_to_ms", (match n.valid_to_ms with None -> JNull | Some v -> JInt v));
-       ("schema", JString n.schema);
-       ("author", JString n.author);
-       ("out_degree", JInt (Int64.of_int n.out_degree));
-       ("in_degree", JInt (Int64.of_int n.in_degree));
-       ("payload_preview", JString n.payload_preview);
-     ]
-    @ payload_field)
-
 let handle_catalog index ?vectors store (req : request) =
   match parse_temporal store req.query with
   | Error msg -> bad_request msg
@@ -103,7 +82,7 @@ let handle_catalog index ?vectors store (req : request) =
                JArray
                  (match vectors with
                  | None -> []
-                 | Some v -> List.map Http_vector.space_stats_to_json (Vector_index.spaces v)) );
+                 | Some v -> List.map space_stats_to_json (Vector_index.spaces v)) );
              ("entity_types", JArray (List.map type_j cat.entity_types));
              ("edge_kinds", JArray (List.map edge_j cat.edge_kinds));
            ])

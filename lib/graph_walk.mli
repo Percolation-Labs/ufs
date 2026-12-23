@@ -78,6 +78,14 @@ type expand_result = {
 
 val catalog : Reconstruct.snapshot -> catalog
 
+val summarize_rows :
+  ?include_payload:bool ->
+  Reconstruct.snapshot ->
+  Reconstruct.rel_row list ->
+  node_summary list
+(** Build lightweight routing summaries (with degrees from [snap.edges]) for
+    only the specified [rows], avoiding O(|V|) work on top-k results. *)
+
 val search :
   ?entity_type:string ->
   ?field:string ->
