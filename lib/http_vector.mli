@@ -11,7 +11,9 @@ val handle_vectors_upsert :
   Vector_index.t -> default_stream:string -> Http_types.request -> Http_types.response
 
 val handle_index_search :
-  Vector_index.t -> Disk_store.t -> Http_types.request -> Http_types.response
+  ?cache:Snapshot_cache.t -> Vector_index.t -> Disk_store.t ->
+  Http_types.request -> Http_types.response
 
 val handle_graph_expand :
-  Vector_index.t -> Disk_store.t -> Http_types.request -> Http_types.response
+  ?cache:Snapshot_cache.t -> Vector_index.t -> Disk_store.t ->
+  Http_types.request -> Http_types.response

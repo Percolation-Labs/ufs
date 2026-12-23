@@ -4,10 +4,12 @@
     - [GET /v1/graph]: bidirectional, edge-kind-filtered node expansion with routing summaries *)
 
 val handle_catalog :
-  Secondary_index_live.t -> ?vectors:Vector_index.t -> Disk_store.t ->
-  Http_types.request -> Http_types.response
+  ?cache:Snapshot_cache.t -> Secondary_index_live.t -> ?vectors:Vector_index.t ->
+  Disk_store.t -> Http_types.request -> Http_types.response
 
 val handle_index :
-  Secondary_index_live.t -> Disk_store.t -> Http_types.request -> Http_types.response
+  ?cache:Snapshot_cache.t -> Secondary_index_live.t -> Disk_store.t ->
+  Http_types.request -> Http_types.response
 
-val handle_graph : Disk_store.t -> Http_types.request -> Http_types.response
+val handle_graph :
+  ?cache:Snapshot_cache.t -> Disk_store.t -> Http_types.request -> Http_types.response

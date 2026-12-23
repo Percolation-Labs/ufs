@@ -106,6 +106,10 @@ let load_file (path : string) : (checkpoint, string) result =
 let is_checkpoint_filename name =
   String.length name > 9 && String.starts_with ~prefix:"ckpt-" name && String.ends_with ~suffix:".rcl" name
 
+let checkpoint_lsn_of_filename name =
+  if not (is_checkpoint_filename name) then None
+  else Int64.of_string_opt (String.sub name 5 (String.length name - 9))
+
 let compare_opt_i64 a b =
   match (a, b) with None, None -> 0 | None, Some _ -> -1 | Some _, None -> 1 | Some x, Some y -> Int64.compare x y
 
@@ -129,14 +133,24 @@ let list ~dir : checkpoint list =
 
 let load_latest ~dir ~lineage ~stream ~projector_version ~max_lsn ~valid_at ~retraction_policy :
     checkpoint option =
-  list ~dir
-  |> List.filter (fun (c : checkpoint) ->
-         c.lineage = lineage && c.stream = stream && c.projector_version = projector_version
-         && c.cursor_lsn <= max_lsn && c.valid_at = valid_at && c.retraction_policy = retraction_policy)
-  |> List.fold_left
-       (fun best (c : checkpoint) ->
-         match best with None -> Some c | Some prev -> if c.cursor_lsn >= prev.cursor_lsn then Some c else best)
-       None
+  let cdir = checkpoints_dir ~dir in
+  let entries =
+    try Array.to_list (Sys.readdir cdir) with Sys_error _ | Unix.Unix_error _ -> []
+  in
+  entries
+  |> List.filter_map (fun name ->
+         match checkpoint_lsn_of_filename name with
+         | Some lsn when lsn <= max_lsn -> Some (lsn, name)
+         | _ -> None)
+  |> List.sort (fun (l1, _) (l2, _) -> Int64.compare l2 l1)
+  |> List.find_map (fun (_lsn, name) ->
+         match load_file (Filename.concat cdir name) with
+         | Ok c
+           when c.lineage = lineage && c.stream = stream
+                && c.projector_version = projector_version && c.cursor_lsn <= max_lsn
+                && c.valid_at = valid_at && c.retraction_policy = retraction_policy ->
+             Some c
+         | _ -> None)
 
 let find_matching_checkpoint ~dir ~lineage ~stream ~projector_version ~known_at ~valid_at ~retraction_policy =
   match

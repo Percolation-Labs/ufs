@@ -1,6 +1,6 @@
 (executables
- (names recollectd recollect_export uf_event_demo)
- (modules recollectd recollect_export uf_event_demo)
+ (names recollectd recollect_export uf_event_demo recollect_scale_bench)
+ (modules recollectd recollect_export uf_event_demo recollect_scale_bench)
  (libraries recollect unix))
 
 (executable

@@ -37,16 +37,15 @@ let parse_temporal store query =
       Option.value valid_opt ~default:Int64.max_int,
       policy )
 
-let build_snapshot store ~known_at ~valid_at ~retraction_policy =
-  let st = Disk_store.stats store in
-  Reconstruct.reconstruct_at_time ~scope:(st.lineage, st.stream) ~known_at ~valid_at
-    ~retraction_policy (Disk_store.frames_at store ~valid_at)
+let build_snapshot ?cache store ~known_at ~valid_at ~retraction_policy =
+  let c = match cache with Some c -> c | None -> Snapshot_cache.create ~max_entries:1 () in
+  (Snapshot_cache.get c store ~known_at ~valid_at ~retraction_policy).snapshot
 
-let handle_catalog index ?vectors store (req : request) =
+let handle_catalog ?cache index ?vectors store (req : request) =
   match parse_temporal store req.query with
   | Error msg -> bad_request msg
   | Ok (known_at, valid_at, retraction_policy) ->
-      let snap = build_snapshot store ~known_at ~valid_at ~retraction_policy in
+      let snap = build_snapshot ?cache store ~known_at ~valid_at ~retraction_policy in
       let cat = Graph_walk.catalog snap in
       let idx = Secondary_index_live.index index in
       let type_j (t : Graph_walk.type_summary) =
@@ -91,7 +90,7 @@ let is_live_indexed idx field =
   field = "entity_type" || field = "kind"
   || List.mem field (Secondary_index.indexed_fields idx)
 
-let handle_index index store (req : request) =
+let handle_index ?cache index store (req : request) =
   let st = Disk_store.stats store in
   let idx = Secondary_index_live.index index in
   let field_opt = query_nonempty req.query "field" in
@@ -145,7 +144,7 @@ let handle_index index store (req : request) =
       match parsed with
       | Error msg -> bad_request msg
       | Ok (known_at, valid_at, retraction_policy, limit) ->
-          let snap = build_snapshot store ~known_at ~valid_at ~retraction_policy in
+          let snap = build_snapshot ?cache store ~known_at ~valid_at ~retraction_policy in
           let res =
             Graph_walk.search ?entity_type ?field:field_opt ?value:value_opt ?query:q_opt
               ~limit ~include_payload snap
@@ -171,7 +170,7 @@ let handle_index index store (req : request) =
                  ("matches", JArray (List.map node_summary_to_json res.matches));
                ]))
 
-let handle_graph store (req : request) =
+let handle_graph ?cache store (req : request) =
   match (query_nonempty req.query "type", query_nonempty req.query "key") with
   | Some start_type, Some start_key -> (
       let parsed =
@@ -196,7 +195,7 @@ let handle_graph store (req : request) =
       match parsed with
       | Error msg -> bad_request msg
       | Ok (known_at, valid_at, retraction_policy, max_depth, limit, direction, edge_kinds, include_payload) ->
-          let snap = build_snapshot store ~known_at ~valid_at ~retraction_policy in
+          let snap = build_snapshot ?cache store ~known_at ~valid_at ~retraction_policy in
           let res =
             Graph_walk.expand ~direction ~edge_kinds ?limit ~include_payload snap ~start_type
               ~start_key ~max_depth

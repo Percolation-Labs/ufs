@@ -7,7 +7,7 @@ open Http_response
 
 let ( let* ) = Result.bind
 
-let handle_reconstruct store (req : request) =
+let handle_reconstruct ?cache store (req : request) =
   let st = Disk_store.stats store in
   let parsed =
     let* known_opt = query_int64_opt req.query "known_at" in
@@ -29,16 +29,31 @@ let handle_reconstruct store (req : request) =
   match parsed with
   | Error msg -> bad_request msg
   | Ok (known_at, valid_at, retraction_policy) ->
-      let frames = Disk_store.frames_at store ~valid_at in
-      let snap =
-        Reconstruct.reconstruct_at_time
-          ~scope:(st.lineage, st.stream)
-          ~known_at
-          ~valid_at
-          ~retraction_policy
-          frames
+      let snap, src_opt =
+        match cache with
+        | Some c ->
+            let r = Snapshot_cache.get c store ~known_at ~valid_at ~retraction_policy in
+            (r.snapshot, Some r.source)
+        | None ->
+            let c = Snapshot_cache.create ~max_entries:1 () in
+            let r = Snapshot_cache.get c store ~known_at ~valid_at ~retraction_policy in
+            (r.snapshot, Some r.source)
       in
-      json_response ~status:200 ~reason:"OK" (snapshot_to_json snap)
+      let body =
+        match (snapshot_to_json snap, src_opt) with
+        | JObject fields, Some src ->
+            let ckpt_used =
+              match src with Snapshot_cache.Checkpoint | Snapshot_cache.Delta_cache -> true | _ -> false
+            in
+            JObject
+              (fields
+              @ [
+                  ("cache_source", JString (Snapshot_cache.source_to_string src));
+                  ("checkpoint_used", JBool ckpt_used);
+                ])
+        | j, _ -> j
+      in
+      json_response ~status:200 ~reason:"OK" body
 
 let handle_replay store (req : request) =
   let parsed =

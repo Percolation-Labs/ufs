@@ -111,6 +111,11 @@
  (libraries recollect unix))
 
 (test
+ (name test_snapshot_cache)
+ (modules test_snapshot_cache)
+ (libraries recollect unix))
+
+(test
  (name test_source_limits)
  (modules test_source_limits)
  (deps

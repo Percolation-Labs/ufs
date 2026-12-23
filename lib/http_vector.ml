@@ -142,7 +142,11 @@ let fuse_rrf ~sum_tbl ~kw_matches ~vec_hits ~k =
          in
          JObject (node_summary_fields ns @ extra))
 
-let handle_index_search vectors store (req : request) =
+let build_snapshot ?cache store ~known_at ~valid_at ~retraction_policy =
+  let c = match cache with Some c -> c | None -> Snapshot_cache.create ~max_entries:1 () in
+  (Snapshot_cache.get c store ~known_at ~valid_at ~retraction_policy).snapshot
+
+let handle_index_search ?cache vectors store (req : request) =
   let st = Disk_store.stats store in
   let parsed =
     let* body = Json_parser.parse req.body in
@@ -164,10 +168,7 @@ let handle_index_search vectors store (req : request) =
   match parsed with
   | Error msg -> bad_request msg
   | Ok (known_at, valid_at, policy, entity_type, field, value, q, model_id, vec_opt, vector_field, k, include_payload) -> (
-      let snap =
-        Reconstruct.reconstruct_at_time ~scope:(st.lineage, st.stream) ~known_at ~valid_at
-          ~retraction_policy:policy (Disk_store.frames_at store ~valid_at)
-      in
+      let snap = build_snapshot ?cache store ~known_at ~valid_at ~retraction_policy:policy in
       let prefiltered = List.filter (row_matches_prefilter ~entity_type ~field ~value) snap.rows in
       match (vec_opt, model_id) with
       | None, _ ->
@@ -219,7 +220,7 @@ let handle_index_search vectors store (req : request) =
                    ]))
       | Some _, None -> bad_request "'model_id' is required")
 
-let handle_graph_expand vectors store (req : request) =
+let handle_graph_expand ?cache vectors store (req : request) =
   let st = Disk_store.stats store in
   let parsed =
     let* body = Json_parser.parse req.body in
@@ -243,10 +244,7 @@ let handle_graph_expand vectors store (req : request) =
   match parsed with
   | Error msg -> bad_request msg
   | Ok (start_type, start_key, known_at, valid_at, policy, max_depth, limit, direction, edge_kinds, vec_opt, model_id, vector_field, include_payload) -> (
-      let snap =
-        Reconstruct.reconstruct_at_time ~scope:(st.lineage, st.stream) ~known_at ~valid_at
-          ~retraction_policy:policy (Disk_store.frames_at store ~valid_at)
-      in
+      let snap = build_snapshot ?cache store ~known_at ~valid_at ~retraction_policy:policy in
       let res = Graph_walk.expand ~direction ~edge_kinds ?limit ~include_payload snap ~start_type ~start_key ~max_depth in
       let nodes_res =
         match (vec_opt, model_id) with
