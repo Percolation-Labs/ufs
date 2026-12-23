@@ -19,6 +19,8 @@
       ".gitignore",
       ".dockerignore",
       ".github/workflows/ci.yml",
+      ".github/workflows/release.yml",
+      "Formula/recollectd.rb",
       "AGENTS.md",
       "deploy/kubernetes/dockerfile",
       "deploy/kubernetes/manifest.yaml",

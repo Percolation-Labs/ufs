@@ -4,17 +4,159 @@
 
 **Universal Function Storage** is a general-purpose bitemporal record engine. It
 keeps an append-only, durable record of typed assertions and answers two
-questions about any of them: what was recorded as of a given log position, and
-what was asserted to hold at a given valid time. Each record names the schema
-that interprets it and the author that asserted it.
+questions about any of them: what was recorded as of a given log position
+(`known_at`), and what was asserted to hold at a given valid time (`valid_at`).
+Each record names the schema that interprets it and the author that asserted it.
 
-The same contract serves event and topic retention, audit trails, entity
-history with retroactive correction, change feeds into relational and columnar
-stores, and agentic memory: observations, plans, tool results and decisions
-recorded with what their writer had read. Decision tracking is one
-application of the engine, not its purpose.
+## What ships today
 
-**Work in progress. These documents describe the target design; implementation and verification progress live on the board.**
+- **Durable bitemporal log**: CRC-protected append-only segments, crash
+  recovery, retry idempotency (`request_id`), point-in-time reconstruction at
+  `(known_at, valid_at)`, and BLAKE2B-256 disk verification (`/v1/verify`).
+- **Conditional CAS & atomic batches**: per-event `expected_rev` /
+  `expected_lsn` checks and all-or-nothing `POST /v1/append-batch`
+  (`"atomic": true`) with `"pin_latest": true` server-side reference pinning
+  (including intra-batch targets).
+- **Bitemporal graph & drift observations**: `GET /v1/graph` bidirectional
+  neighborhood traversal with `ref_observations` (`changed`, `retracted`,
+  `unavailable`, `outside_coverage`), plus `/v1/catalog` and `/v1/index`.
+- **Raft consensus (`raft-rs-ffi`)**: embedded `tikv/raft-rs` replication
+  (`--raft-id`, `--raft-peers`, `--raft-lineage`), linearizable reads, graceful
+  leader drain, and automatic checkpoints.
+- **Embedded UF mode**: ephemeral `--port 0`, atomic `--endpoint-file`, and
+  Unix-socket `--lifeline` with idle grace shutdown (`--idle-shutdown-ms`).
+- **Live Bitemporal Console**: built-in web UI served on `GET /`, with optional
+  `--auth-mode dev-hs256` grants auth and `--admin-port` separation.
+
+## 60-second quickstart
+
+### Install or build
+
+Download prebuilt `recollectd` + `recollect_project` binaries from GitHub
+Releases, install via Homebrew (`brew install --HEAD ./Formula/recollectd.rb`),
+or build from source with OCaml 5.4+, Dune 3.20+, Rust (`cargo`/`rustc`), and
+`protoc`:
+
+```sh
+dune build --profile release bin/recollectd.exe applications/postgres/recollect_project.exe
+```
+
+*(The first `dune build` compiles `raft-rs-ffi` via Cargo, ~45s on a cold cache;
+incremental builds take ~1–2s.)*
+
+### 1. Run standalone `recollectd`
+
+```sh
+dune exec bin/recollectd.exe -- --dir /tmp/recollect-data --port 7420
+```
+
+Open `http://127.0.0.1:7420/` in a browser for the Live Bitemporal Console.
+
+### 2. Atomic batch append (`pin_latest`) & graph drift query
+
+```sh
+# Create service/billing (CAS expected_rev=0) and policy/sla pinned to its latest rev
+curl -sS -X POST http://127.0.0.1:7420/v1/append-batch \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "atomic": true,
+    "events": [
+      {
+        "schema": "svc@1",
+        "author": "cli:quickstart",
+        "entity_type": "service",
+        "key": "billing",
+        "expected_rev": 0,
+        "payload": {"tier": 1}
+      },
+      {
+        "schema": "pol@1",
+        "author": "cli:quickstart",
+        "entity_type": "policy",
+        "key": "sla",
+        "payload": {"ms": 50},
+        "refs": [
+          {"edge_kind": "governs", "target_type": "service", "target_key": "billing", "pin_latest": true}
+        ]
+      }
+    ]
+  }'
+
+# Update service/billing from rev 1 -> rev 2 (creating pin drift against policy/sla)
+curl -sS -X POST http://127.0.0.1:7420/v1/append \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "schema": "svc@1",
+    "author": "cli:quickstart",
+    "entity_type": "service",
+    "key": "billing",
+    "expected_rev": 1,
+    "payload": {"tier": 2}
+  }'
+
+# Walk the graph from policy/sla and inspect drift in ref_observations
+curl -sS 'http://127.0.0.1:7420/v1/graph?type=policy&key=sla&direction=out&depth=2'
+```
+
+You can also inspect point-in-time state with `/v1/entity`, `/v1/history`, and
+`/v1/reconstruct?known_at=1&valid_at=...`.
+
+### 3. Connect via UF (`"recollect": "local"`)
+
+Add `"recollect": "local"` to your UF project's `uf.json`:
+
+```json
+{
+  "recollect": "local"
+}
+```
+
+UF starts a local `recollectd` using `--port 0`, `--endpoint-file`, and
+`--lifeline`, exports `UF_RECOLLECT_URL` to functions, and shuts the daemon down
+after the idle grace period once no clients remain connected.
+
+### 4. Grants authentication (optional)
+
+```sh
+export UF_SECRET='0123456789abcdef0123456789abcdef'
+dune exec bin/recollectd.exe -- --dir /tmp/recollect-data --port 7420 \
+  --admin-port 7421 --auth-mode dev-hs256
+
+# Mint a dev HS256 bearer token (accepted via --token, RECOLLECT_TOKEN, UF_RECOLLECT_TOKEN, or UF_TOKEN)
+export RECOLLECT_TOKEN=$(dune exec bin/recollect_raft.exe -- token \
+  --sub dev-operator \
+  --grants 'recollect:read recollect:write recollect:verify recollect:otel:read recollect:admin:read')
+
+curl -sS -H "Authorization: Bearer $RECOLLECT_TOKEN" \
+  'http://127.0.0.1:7420/v1/entity?type=service&key=billing'
+```
+
+`GET /` serves the static Live Bitemporal Console HTML shell (zero store data)
+even with `--auth-mode dev-hs256`; paste your bearer token into the header bar
+to authorize `/v1/*` requests from the browser.
+
+## Optional downstream projections
+
+Core UFS stays pure OCaml + `raft-rs-ffi` with no external database
+dependencies. Two optional downstream projectors consume committed UFS history:
+
+- **PostgreSQL continuous feed** ([applications/postgres/readme.md](applications/postgres/readme.md)):
+  `recollect_project` tails `GET /v1/replay` and emits cursor-fenced atomic SQL
+  transactions into the `recollect.*` schema (`recollect.<entity_type>`,
+  `recollect.entities`, `recollect.refs` graph-edge view, `recollect.feed_log`,
+  `recollect.feed_cursor`). Run continuously with automatic reconnect backoff
+  via [`applications/postgres/apply_feed.sh`](applications/postgres/apply_feed.sh):
+
+  ```sh
+  DATABASE_URL=postgres://user:pass@localhost/app \
+    RECOLLECT_PROJECT=_build/default/applications/postgres/recollect_project.exe \
+    applications/postgres/apply_feed.sh
+  ```
+
+- **KuzuDB temporal graph** ([applications/kuzu/readme.md](applications/kuzu/readme.md)):
+  `applications/kuzu/` exports any `(known_at, valid_at)` snapshot to typed
+  node/relationship/observation CSVs and executable `load.cypher` for multi-hop
+  Cypher forensics.
 
 ## The boundary
 
@@ -32,31 +174,7 @@ it never concludes what that change means for the record that cited it.
 BotBoard remains a Git-backed protocol with no new backend requirement; UFS may
 consume exported records or support separate applications.
 
-## The core journey
-
-One node, one durable append/replay contract, one worked example:
-
-1. Append records under a schema and author, some citing earlier records.
-2. Append a retroactive correction without changing the earlier record.
-3. Kill and restart the process, recover acknowledged writes and retry safely.
-4. Reconstruct the view a writer had at its declared read basis and a later
-   corrected view.
-5. Report changed references; let an application choose whether to act.
-
-[PostgreSQL](applications/postgres/readme.md) is an optional application example
-that consumes committed records; it is outside the UFS storage core.
-Replication, placement gossip,
-automatic repair, cold tiering and broad query/code generation follow a correct
-single-node core. Reuse established libraries where appropriate; dependency count must not weaken
-the durability contract.
-
-## Build prerequisites & quick start
-
-Use an OCaml toolchain supporting `Digest.BLAKE256` (for example OCaml 5.4.1),
-Dune 3.20 or later, and a Rust toolchain (`cargo` and `rustc`) for building the
-embedded `tikv/raft-rs` C-ABI adapter (`raft-rs-ffi`). The first `dune build`
-downloads Rust crates from crates.io and compiles `raft-rs-ffi` (roughly 45s on
-a cold cache; subsequent incremental builds take ~1–2s).
+## Build and test
 
 ```sh
 dune build
@@ -66,64 +184,6 @@ dune exec bin/recollect_spike.exe
 
 Simulation output describes model behavior. Performance evidence requires a
 measured workload on real storage and transport.
-
-## Run a single-node `recollectd` server
-
-Start a durable single-node server with the built-in Live Bitemporal Console on
-`GET /`:
-
-```sh
-dune exec bin/recollectd.exe -- --dir /tmp/recollect-data --port 7420
-```
-
-Open `http://127.0.0.1:7420/` in a browser for the Live Bitemporal Console, or
-use `curl` directly:
-
-```sh
-# 1. Append a bitemporal record
-curl -sS -X POST http://127.0.0.1:7420/v1/append \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "request_id": "req-1",
-    "schema": "example.sensor.temp@1",
-    "author": "cli:quickstart",
-    "entity_type": "sensor.temp",
-    "key": "node-1",
-    "commit_ts_ms": 1000,
-    "valid_from_ms": 1000,
-    "payload": "temp_c=42"
-  }'
-
-# 2. Read the latest entity state
-curl -sS 'http://127.0.0.1:7420/v1/entity?type=sensor.temp&key=node-1'
-
-# 3. Walk the entity's revision history
-curl -sS 'http://127.0.0.1:7420/v1/history?type=sensor.temp&key=node-1&limit=25'
-
-# 4. Reconstruct the relational snapshot at (known_at, valid_at)
-curl -sS 'http://127.0.0.1:7420/v1/reconstruct?known_at=1&valid_at=1000'
-```
-
-To enable UF-compatible grants authentication and separate the admin listener
-(shipped on `main`):
-
-```sh
-export UF_SECRET='0123456789abcdef0123456789abcdef'
-dune exec bin/recollectd.exe -- --dir /tmp/recollect-data --port 7420 \
-  --admin-port 7421 --auth-mode dev-hs256
-
-# Mint a dev HS256 bearer token (accepted via --token, RECOLLECT_TOKEN, UF_RECOLLECT_TOKEN, or UF_TOKEN)
-export RECOLLECT_TOKEN=$(dune exec bin/recollect_raft.exe -- token \
-  --sub dev-operator \
-  --grants 'recollect:read recollect:write recollect:verify recollect:otel:read recollect:admin:read')
-
-curl -sS -H "Authorization: Bearer $RECOLLECT_TOKEN" \
-  'http://127.0.0.1:7420/v1/entity?type=sensor.temp&key=node-1'
-```
-
-`GET /` serves the static Live Bitemporal Console HTML shell (zero store data)
-even with `--auth-mode dev-hs256`; paste your bearer token into the header bar
-to authorize `/v1/*` requests from the browser.
 
 ## Ways of working
 
