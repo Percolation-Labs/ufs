@@ -115,6 +115,8 @@
       "lib/http_views.ml",
       "lib/http_walk.mli",
       "lib/http_walk.ml",
+      "lib/http_vector.mli",
+      "lib/http_vector.ml",
       "lib/http_write.mli",
       "lib/http_write.ml",
       "lib/http_raft.mli",
@@ -165,6 +167,9 @@
       "lib/reconstruct.ml",
       "lib/graph_walk.mli",
       "lib/graph_walk.ml",
+      "lib/vector_codec.ml",
+      "lib/vector_index.mli",
+      "lib/vector_index.ml",
       "applications/postgres/dune",
       "applications/postgres/pg_projector.mli",
       "applications/postgres/pg_projector.ml",
@@ -194,6 +199,7 @@
       "applications/iter_walk/recollect_walk.ml",
       "applications/iter_walk/test_iter_walk.ml",
       "applications/iter_walk/agent_walk.py",
+      "applications/iter_walk/embed_worker.py",
       "applications/iter_walk/test_agent_walk.py",
       "tools/source_digest.ml"
     ],
@@ -230,6 +236,7 @@
       "test/test_chaos_and_cli.ml",
       "test/test_k8s_raft.ml",
       "test/test_graph_walk.ml",
+      "test/test_vector_index.ml",
       "test/test_source_limits.ml",
       "test/source_limits.txt"
     ]

@@ -1,6 +1,17 @@
 # Vector predicates as a subtle way into the log
 
-**Status:** exploratory.
+**Status:** accepted (v0 implemented — BotBoard card `vector-predicates-v0`).
+
+> **v0 Decision:** Shipped Tier 1 as a lean, pure-OCaml derived index
+> (`lib/vector_index.ml`, `lib/http_vector.ml`) completely off the Raft write
+> path: CRC32C-checked `<dir>/vectors.rcl` sidecar, strict `(model_id, dims)`
+> space isolation, deterministic Walsh-Hadamard + 1-bit RaBitQ binary
+> quantization with symmetric int8 rescoring, pre-filtered bitemporal
+> `POST /v1/index/search` (with RRF hybrid fusion and honest `indexed_up_to_lsn`
+> / `unindexed_tail_count` disclosure), hub-routing `POST /v1/graph/expand`,
+> and an async `/v1/replay` embedder worker in `applications/iter_walk/`.
+> Tiers 2–3 (immutable segment-aligned IVF/SPFresh sidecars and sharded read
+> pools) and UF `[@embed]` PPX attributes remain follow-on phases.
 
 ## Problem and benefit
 
