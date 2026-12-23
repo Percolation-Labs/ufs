@@ -1,0 +1,110 @@
+# Cost and Capacity Planning for Recollect (`ufs`)
+
+This guide helps UF/S operators and future UFS planning agents estimate
+**write costs, read costs, RAM, disk, and monthly infrastructure spend** across
+Recollect's storage core, Raft replication, and vector-predicate deployment
+options.
+
+> **Measurement & pricing basis:** Micro-benchmark figures were measured on
+> `ufs` `main` (`lib/vector_index.ml`, OCaml 5.5 native, local Apple Silicon)
+> and cloud/API list prices were checked on **23 December 2026** (AWS US-East
+> On-Demand, OpenAI, Google Gemini API, and Turbopuffer published rates).
+
+## 1. Core `ufs` baseline (without vector predicates)
+
+Core Recollect stores compact, CRC32C-chained `RCL1` frames in rolling sealed
+segments (`Disk_store`) with optional Raft consensus (`recollect_raft`) and cold
+Arrow/Parquet export (`Cold_exporter`):
+
+- **Disk per committed record:** roughly `200–500 B` for typical typed UF JSON
+  events (`~250–500 MB` per 1M records before cold Parquet compression).
+- **Sustained write throughput (measured):** `12,938 events/s` on a 5-node local
+  Raft cluster (`applications/graph_bench`), `23,692 frames/s` forward replay.
+- **Compute floor (AWS Graviton3 `m7g`, US-East On-Demand):**
+  - Single-node dev/small prod: `1× m7g.medium` (1 vCPU, 4 GiB RAM) ≈ **$29/mo** + EBS `gp3` ($0.08/GB-mo).
+  - 3-node Raft HA cluster: `3× m7g.medium` ≈ **$87/mo** + 3× EBS `gp3`.
+  - 5-node Raft HA cluster: `5× m7g.large` (2 vCPU, 8 GiB RAM) ≈ **$300/mo** + 5× EBS `gp3`.
+
+Because embeddings live **off the Raft write path** in derived projections
+built by tailing `GET /v1/replay`, vector predicates add **zero consensus
+latency, zero Raft WAL amplification, and zero snapshot bloat** to the core.
+
+## 2. Measured `ufs` v0 vector predicate footprint (`Vector_index`)
+
+Measured directly against [lib/vector_index.ml](../lib/vector_index.ml)
+(deterministic Walsh-Hadamard + 1-bit RaBitQ binary shortlist + symmetric `int8`
+rescore + CRC32C-checked `<dir>/vectors.rcl` sidecar):
+
+| Scale & Dimensions | Ingest Rate | RAM Footprint | Disk (`vectors.rcl`) | Pre-Filtered Search | Cold Reload |
+|---|---:|---:|---:|---:|---:|
+| **10K records @ 256-dim** | 76,500 vec/s | 7.8 MB (814 B/vec) | 6.2 MB (646 B/vec) | **2.13 ms** | 48 ms |
+| **10K records @ 768-dim** | 30,400 vec/s | 16.3 MB (1,711 B/vec) | 17.8 MB (1,862 B/vec) | **2.43 ms** | 126 ms |
+| **50K records @ 256-dim** | 91,000 vec/s | 38.8 MB (813 B/vec) | 30.9 MB (647 B/vec) | **17.24 ms** | 264 ms |
+| **1M records @ 256-dim** *(extrap.)* | ~80K vec/s | ~814 MB | ~647 MB | ~340 ms *(linear)* | ~5.3 s |
+
+### Sizing formulas (v0 linear binary+int8)
+
+For `N` live embedded field entries at dimension `D` (`pad = next_pow2(D)`):
+
+- **Binary code size:** `bin_bytes = ((pad + 63) / 64) * 8` (`32 B` at 256-dim, `128 B` at 768-dim).
+- **v0 RAM estimate:** `~815 B/vec` at 256-dim, `~1,710 B/vec` at 768-dim (includes `int8` rescore bytes, OCaml `Hashtbl` overhead, and row keys).
+- **v0 Disk estimate (`vectors.rcl` hex sidecar):** `~650 B/vec` at 256-dim, `~1,860 B/vec` at 768-dim. Switching `vectors.rcl` to raw binary framing halves disk; a binary-only mode (dropping `int8` rescore) drops RAM to `~100–150 B/vec`.
+- **Latency scaling:** Stage 1 is linear bitwise `XOR + POPCNT` (`~0.34 ms` per 1,000 live candidate rows at 256-dim); Stage 2 only rescores the top `max(32, 4*k)` shortlist, so 768-dim adds only `~0.3 ms` over 256-dim at 10K rows. Pre-filtering by `entity_type`, `field=value`, or `(known_at, valid_at)` reduces scanned candidates proportionally.
+
+## 3. Write costs vs. Read costs
+
+Assuming an average of **100 tokens** per embedded record summary/notes and
+**20 tokens** per vector query prompt:
+
+| Cost Line Item | Unit Rate | 100K records | 1M records | 10M records |
+|---|---|---:|---:|---:|
+| **Write embed — OpenAI `text-embedding-3-small`** | $0.02/1M ($0.01 batch) | **$0.20** ($0.10) | **$2.00** ($1.00) | **$20.00** ($10.00) |
+| **Write embed — Google `gemini-embedding-001`** | $0.15/1M (~$0.075 batch) | **$1.50** ($0.75) | **$15.00** ($7.50) | **$150.00** ($75.00) |
+| **Write embed — Self-hosted (Ollama / TEI)** | $0 API (VM/GPU compute) | **$0 API** | **$0 API** | **$0 API** |
+| **Read embed — 1M vector probes** (20M tokens) | same rates | **$0.40** OpenAI / **$3.00** Gemini | same | same |
+| **Disk — EBS `gp3`** (256-dim `vectors.rcl`) | $0.08/GB-mo | **$0.005/mo** | **$0.05/mo** | **$0.52/mo** |
+| **Cold disk — S3 Standard** (256-dim sidecars) | $0.023/GB-mo | **$0.0015/mo** | **$0.015/mo** | **$0.15/mo** |
+| **Cold range reads — 1M S3 queries** (4 GETs/q) | $0.0004/1K GETs | — | **$1.60** *(cold only)* | **$1.60** *(cold only)* |
+
+### The real read-time cost driver: agent LLM tokens
+
+Up to millions of records, Recollect disk storage is pennies per month and
+embedding writes are single-digit dollars. In an agentic investigation loop,
+the dominant read cost is almost always the **LLM frontier policy (`π`)**: a
+6-turn walk typically consumes `5K–15K` LLM tokens (`~$0.002–$0.05` per
+investigation depending on model tier and prompt caching).
+
+Recollect's **lazy-then-load** design directly optimizes this line item:
+`POST /v1/index/search` and `GET /v1/graph` return compact `payload_preview`
+envelopes and routing degrees (`in_degree`, `out_degree`), hydrating full
+payloads via `/v1/entity` only for the verified witness nodes—cutting prompt
+tokens roughly `5×–10×` compared to stuffing full RAG chunks into every turn.
+
+## 4. Comparing deployment options
+
+| Option | Infra Monthly Floor | 1M Vecs (256d) RAM / Disk | Read Latency | Bitemporal & Grant Safety | Recommended Scale |
+|---|---:|---:|---:|---|---|
+| **A. Recollect v0 built-in** *(shipped: `vectors.rcl` binary+int8)* | **$29/mo** (1× `m7g.medium`) or **$87/mo** (3-node Raft); **$0 extra DB** | ~814 MB RAM / ~647 MB disk | **2–17 ms** (10K–50K), ~170 ms (500K) | Exact pre-filter (0 temporal/grant leakage, 0 graph starvation) | **1K – 500K live records/stream** |
+| **B. Tier-2 Segment IVF/SPFresh sidecars on S3** *(Turbopuffer pattern)* | Same Recollect nodes + **~$1–$5/mo** S3 + NVMe cache | ~50 MB hot tail RAM / ~300 MB S3 | **5–20 ms** warm NVMe, **80–150 ms** cold S3 | Exact per-segment + hot-tail bitemporal filter | **500K – 50M records** |
+| **C. Recollect + External Serverless Vector Store** *(e.g. Turbopuffer via `/v1/replay`)* | Recollect + **$16/mo** Launch min ($256/mo Scale) | Managed (~$0.33/GB-mo, ~$2/GB write, ~$1/PB scan) | **10–40 ms** + 1 Recollect hop | Post-filter against Recollect `(known_at, valid_at)` | **10M – 1B+ records** or multi-tenant SaaS |
+| **D. Traditional RAM-resident HNSW DB** *(float32 Pinecone / Qdrant / pgvector HNSW)* | **$100–$300+/mo** per 1M × 1536d vectors | **~9–12 GB RAM** (float32 + HNSW graph) | **5–15 ms** unfiltered (degrades under strict filters) | Hard (filtered HNSW cliffs; no native retractions/history) | Only when pure vector RAG is the primary product |
+
+## 5. Planning decision matrix (when to pick or upgrade)
+
+1. **Default start (Option A — `ufs` v0):** Use `embed_worker.py` with OpenAI
+   `text-embedding-3-small` at 256-dim ($0.01–$0.02/1M tokens) or Google
+   `gemini-embedding-001` at 256–768-dim ($0.075–$0.15/1M tokens). Zero extra
+   database to operate; fits easily on the existing `recollectd` host(s) up to
+   `~250K–500K` live records per stream.
+2. **Trigger to optimize v0 or move to Option B (Segment IVF sidecars):**
+   - Pre-filtered `POST /v1/index/search` p95 exceeds `50–100 ms`, **or**
+   - `vectors.rcl` RAM exceeds ~25% of the `recollectd` host memory budget, **or**
+   - Cold sidecar reload exceeds your restart SLO (`>5 s`).
+3. **Trigger to add Option C (External serverless vector consumer):**
+   - Total indexed vectors cross `10M+` across many tenants and you prefer
+     managed elastic scan capacity while keeping Recollect as the bitemporal
+     truth, graph, and witness authority.
+
+Because vector indexes are strictly derived from `GET /v1/replay`, migrating
+from Option A to Option B or Option C requires **zero changes to committed
+Recollect records or UF topics**.

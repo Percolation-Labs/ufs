@@ -10,8 +10,10 @@
 > `POST /v1/index/search` (with RRF hybrid fusion and honest `indexed_up_to_lsn`
 > / `unindexed_tail_count` disclosure), hub-routing `POST /v1/graph/expand`,
 > and an async `/v1/replay` embedder worker in `applications/iter_walk/`.
-> Tiers 2–3 (immutable segment-aligned IVF/SPFresh sidecars and sharded read
-> pools) and UF `[@embed]` PPX attributes remain follow-on phases.
+> See [docs/cost-and-capacity-planning.md](../docs/cost-and-capacity-planning.md)
+> for measured RAM/disk/latency baselines and dollar cost comparisons across
+> deployment tiers. Tiers 2–3 (immutable segment-aligned IVF/SPFresh sidecars
+> and sharded read pools) and UF `[@embed]` PPX attributes remain follow-on phases.
 
 ## Problem and benefit
 

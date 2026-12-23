@@ -37,6 +37,7 @@
       "docs/system-elements.md",
       "docs/testing-distributed-recollect.md",
       "docs/raft-security-grants-design.md",
+      "docs/cost-and-capacity-planning.md",
       "docs/culture.md",
       "applications/redis/readme.md",
       "applications/postgres/readme.md",
