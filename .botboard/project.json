@@ -191,6 +191,7 @@
       "applications/postgres/pg_feed_codec.mli",
       "applications/postgres/pg_feed_codec.ml",
       "applications/postgres/recollect_project.ml",
+      "applications/postgres/apply_feed.sh",
       "applications/postgres/test_pg_projector.ml",
       "applications/graph_bench/dune",
       "applications/graph_bench/readme.md",

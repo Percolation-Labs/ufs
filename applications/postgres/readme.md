@@ -65,6 +65,13 @@ monotonic LSNs (`WHERE recollect_entities.lsn < EXCLUDED.lsn` and
 `Live`, `Tombstone`, and `Retract` frames, and advances `recollect_feed_cursor`
 inside the same `BEGIN; ... COMMIT;` block as the row mutations.
 
+```sh
+# Pipe continuous delta SQL directly into psql with automatic reconnect backoff:
+DATABASE_URL=postgres://user:pass@localhost/app \
+  RECOLLECT_PROJECT=_build/default/applications/postgres/recollect_project.exe \
+  uf exec -- applications/postgres/apply_feed.sh
+```
+
 ## Export a point-in-time snapshot
 
 ```sh

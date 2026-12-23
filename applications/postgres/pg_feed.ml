@@ -43,7 +43,11 @@ let emit_ddl buf tables =
     \  PRIMARY KEY (lineage, stream, lsn)\n\
      );\n\
      CREATE OR REPLACE VIEW recollect_messages AS\n\
-    \  SELECT * FROM recollect_entities WHERE entity_type = 'message';\n";
+    \  SELECT * FROM recollect_entities WHERE entity_type = 'message';\n\
+     CREATE INDEX IF NOT EXISTS recollect_entities_type_lsn_idx\n\
+    \  ON recollect_entities (lineage, stream, entity_type, lsn);\n\
+     CREATE INDEX IF NOT EXISTS recollect_feed_log_type_lsn_idx\n\
+    \  ON recollect_feed_log (lineage, stream, entity_type, lsn);\n";
   List.iter (fun tbl -> Buffer.add_string buf (entity_ddl tbl)) tables
 
 let emit_upsert buf tbl (f : Frame.t) refs_s =
