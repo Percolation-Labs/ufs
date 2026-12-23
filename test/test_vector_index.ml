@@ -177,15 +177,25 @@ let run_suite dir =
       let ranked_keys = List.map (jstr "key") (jarr "nodes" exp_j) in
       check (List.hd ranked_keys = "invoice-lib") "hub-routing vector ranks invoice-lib first among checkout-api neighbors";
 
-      (* 7. Sidecar crash recovery: append corrupt torn line, reload, verify vectors survive *)
+      (* 7. Sidecar crash recovery, empty space persistence, negative rev/lsn guard & huge k *)
+      let st_neg, _ = http store vectors "POST" "/v1/vectors"
+          ~body:(json_to_string (JObject [ ("model_id", JString "matryoshka-256"); ("dims", JInt 256L);
+            ("entries", JArray [ entry "package" "tls-core" (-1L) 1L "summary" v_tls ]) ])) in
+      check (st_neg = 400) "negative rev rejected with 400";
+      let st_es, _ = http store vectors "POST" "/v1/vectors"
+          ~body:(json_to_string (JObject [ ("model_id", JString "empty-space"); ("dims", JInt 8L);
+            ("indexed_up_to_lsn", JInt 0L); ("entries", JArray []) ])) in
+      check (st_es = 200) "empty space registration succeeds";
       let oc = open_out_gen [ Open_append; Open_binary ] 0o644 vpath in
       output_string oc "deadbeef\tV\tcorrupt_torn_tail_without_valid_crc\n";
       close_out oc;
       let reloaded = Vector_index.create ~path:vpath () in
+      check (List.exists (fun (s : Vector_index.space_stats) -> s.model_id = "empty-space") (Vector_index.spaces reloaded))
+        "empty space persists across restart";
       let st_r, r_j = http store reloaded "POST" "/v1/index/search"
-          ~body:(json_to_string (JObject [ ("model_id", JString "matryoshka-256"); ("vector", jvec v_cache); ("k", JInt 1L) ])) in
+          ~body:(json_to_string (JObject [ ("model_id", JString "matryoshka-256"); ("vector", jvec v_cache); ("k", JInt 4611686018427387900L) ])) in
       check (st_r = 200 && jstr "key" (List.hd (jarr "matches" r_j)) = "redis-pool")
-        "sidecar replay skips corrupt torn tail and preserves indexed vectors";
+        "sidecar replay skips corrupt torn tail, preserves vectors, and clamps huge k";
 
       (* 8. UF grants auth on /v1/vectors, /v1/index/search, /v1/graph/expand *)
       let secret = "0123456789abcdef0123456789abcdef" in

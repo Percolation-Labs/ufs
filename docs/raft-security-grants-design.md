@@ -50,8 +50,8 @@ Every grant uses UF's single-token, non-whitespace naming convention
 | Surface | Endpoint(s) | Exposure | Required Grant(s) | Notes |
 | --- | --- | --- | --- | --- |
 | Probes & UI shell | `GET /health`, `GET /ready`, `GET /` | `Public` (status / static HTML shell only) | *(none — zero record data)* | K8s probes and the static Live Bitemporal Console shell (console API calls send `Authorization: Bearer`). |
-| Data write | `POST /v1/append`, `POST /v1/append-batch` | `Http` | `recollect:write` (+ optional `recollect:stream:<name>`) | Matches UF `Recollect.record` sending `UF_RECOLLECT_TOKEN`. |
-| Data read | `GET /v1/entity`, `/v1/keys`, `/v1/index`, `/v1/graph`, `/v1/history`, `/v1/reconstruct`, `/v1/replay`, `/v1/checkpoints` | `Http` | `recollect:read` (+ optional `recollect:stream:<name>`) | Linearizable by default; `?stale=true` requires no extra grant. |
+| Data write | `POST /v1/append`, `POST /v1/append-batch`, `POST /v1/vectors` | `Http` | `recollect:write` (+ optional `recollect:stream:<name>`) | Matches UF `Recollect.record` sending `UF_RECOLLECT_TOKEN` and off-Raft `/v1/replay` embedder workers. |
+| Data read | `GET /v1/entity`, `/v1/keys`, `/v1/catalog`, `/v1/index`, `/v1/vectors`, `/v1/graph`, `/v1/history`, `/v1/reconstruct`, `/v1/replay`, `/v1/checkpoints`; `POST /v1/index/search`, `/v1/graph/expand` | `Http` | `recollect:read` (+ optional `recollect:stream:<name>`) | Linearizable by default; `?stale=true` requires no extra grant. |
 | Checkpoint write | `POST /v1/checkpoint` | `Http` | `recollect:write`, `recollect:checkpoint` | Persists materialized checkpoint snapshots. |
 | Chain verify | `GET /v1/verify` | `Internal` | `recollect:verify` | Full disk verification; can be I/O-intensive. |
 | OTel inspection | `GET /v1/otel/metrics`, `GET /v1/otel/traces` | `Internal` | `recollect:otel:read` | Pushed OTLP export uses its own collector credentials. |

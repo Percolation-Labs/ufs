@@ -187,53 +187,63 @@ def sync_once(
             cursor = int(sp.get("indexed_up_to_lsn", 0))
             break
 
-    rep = _http_json(url, f"/v1/replay?after_lsn={cursor}&limit={batch_limit}", token=token)
-    frames = rep.get("frames") or []
-    if not frames:
-        return {"model_id": model_id, "replayed": 0, "indexed": 0, "indexed_up_to_lsn": cursor}
+    total_replayed = 0
+    total_indexed = 0
+    last_res: dict[str, Any] = {"model_id": model_id, "dims": dims, "indexed_up_to_lsn": cursor}
+    while True:
+        rep = _http_json(url, f"/v1/replay?after_lsn={cursor}&limit={batch_limit}", token=token)
+        frames = rep.get("frames") or []
+        if not frames:
+            break
+        pending: list[tuple[dict[str, Any], str, str]] = []
+        max_lsn = cursor
+        for f in frames:
+            lsn = int(f["lsn"])
+            if lsn > max_lsn:
+                max_lsn = lsn
+            if f.get("kind") != "live":
+                continue
+            raw_payload = f.get("payload", "")
+            try:
+                obj = json.loads(raw_payload)
+            except Exception:
+                obj = None
+            if isinstance(obj, dict):
+                for field in fields:
+                    val = obj.get(field)
+                    if isinstance(val, str) and val.strip():
+                        pending.append((f, field, f"{f.get('entity_type', '')} {f.get('key', '')}: {val}"))
+            elif isinstance(raw_payload, str) and raw_payload.strip():
+                pending.append((f, "payload", f"{f.get('entity_type', '')} {f.get('key', '')}: {raw_payload}"))
 
-    pending: list[tuple[dict[str, Any], str, str]] = []
-    max_lsn = cursor
-    for f in frames:
-        lsn = int(f["lsn"])
-        if lsn > max_lsn:
-            max_lsn = lsn
-        if f.get("kind") != "live":
-            continue
-        raw_payload = f.get("payload", "")
-        try:
-            obj = json.loads(raw_payload)
-        except Exception:
-            obj = None
-        if isinstance(obj, dict):
-            for field in fields:
-                val = obj.get(field)
-                if isinstance(val, str) and val.strip():
-                    pending.append((f, field, f"{f.get('entity_type', '')} {f.get('key', '')}: {val}"))
-        elif isinstance(raw_payload, str) and raw_payload.strip():
-            pending.append((f, "payload", f"{f.get('entity_type', '')} {f.get('key', '')}: {raw_payload}"))
-
-    vecs = embed_texts([t for _, _, t in pending], provider=provider, model_id=model_id, dims=dims, base_url=base_url)
-    entries = [
-        {
-            "stream": f["stream"],
-            "entity_type": f["entity_type"],
-            "key": f["key"],
-            "rev": int(f["rev"]),
-            "lsn": int(f["lsn"]),
-            "field": field,
-            "vector": vec,
-        }
-        for (f, field, _), vec in zip(pending, vecs)
-    ]
-    res = _http_json(
-        url,
-        "/v1/vectors",
-        token=token,
-        payload={"model_id": model_id, "dims": dims, "indexed_up_to_lsn": max_lsn, "entries": entries},
-    )
-    res["replayed"] = len(frames)
-    return res
+        vecs = embed_texts([t for _, _, t in pending], provider=provider, model_id=model_id, dims=dims, base_url=base_url)
+        entries = [
+            {
+                "stream": f["stream"],
+                "entity_type": f["entity_type"],
+                "key": f["key"],
+                "rev": int(f["rev"]),
+                "lsn": int(f["lsn"]),
+                "field": field,
+                "vector": vec,
+            }
+            for (f, field, _), vec in zip(pending, vecs)
+        ]
+        last_res = _http_json(
+            url,
+            "/v1/vectors",
+            token=token,
+            payload={"model_id": model_id, "dims": dims, "indexed_up_to_lsn": max_lsn, "entries": entries},
+        )
+        total_replayed += len(frames)
+        total_indexed += len(entries)
+        if max_lsn <= cursor or len(frames) < batch_limit:
+            cursor = max_lsn
+            break
+        cursor = max_lsn
+    last_res["replayed"] = total_replayed
+    last_res["indexed"] = total_indexed
+    return last_res
 
 
 def main() -> int:

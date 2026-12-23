@@ -52,26 +52,6 @@ let parse_policy_opt j =
   | Some "suppress" -> Ok Reconstruct.Suppress
   | Some other -> Error (Printf.sprintf "invalid policy '%s'" other)
 
-let space_stats_to_json (s : Vector_index.space_stats) =
-  JObject
-    [
-      ("model_id", JString s.model_id); ("dims", JInt (Int64.of_int s.dims));
-      ("entry_count", JInt (Int64.of_int s.entry_count));
-      ("indexed_up_to_lsn", JInt s.indexed_up_to_lsn);
-      ("binary_bytes_per_vec", JInt (Int64.of_int s.binary_bytes_per_vec));
-    ]
-
-let node_summary_fields (n : Graph_walk.node_summary) =
-  let payload_f = match n.payload with None -> [] | Some p -> [ ("payload", JString p) ] in
-  [
-    ("stream", JString n.stream); ("entity_type", JString n.entity_type); ("key", JString n.key);
-    ("rev", JInt n.rev); ("lsn", JInt n.lsn); ("valid_from_ms", JInt n.valid_from_ms);
-    ("valid_to_ms", (match n.valid_to_ms with None -> JNull | Some v -> JInt v));
-    ("schema", JString n.schema); ("author", JString n.author);
-    ("out_degree", JInt (Int64.of_int n.out_degree)); ("in_degree", JInt (Int64.of_int n.in_degree));
-    ("payload_preview", JString n.payload_preview);
-  ] @ payload_f
-
 let handle_vectors_list vectors store =
   let st = Disk_store.stats store in
   json_response ~status:200 ~reason:"OK"
@@ -82,8 +62,7 @@ let handle_vectors_list vectors store =
          ("spaces", JArray (List.map space_stats_to_json (Vector_index.spaces vectors)));
        ])
 
-let handle_vectors_upsert vectors store (req : request) =
-  let st = Disk_store.stats store in
+let handle_vectors_upsert vectors ~default_stream (req : request) =
   let parsed =
     let* body = Json_parser.parse req.body in
     let* model_id = req_str "model_id" body in
@@ -98,7 +77,7 @@ let handle_vectors_upsert vectors store (req : request) =
           let* entity_type = req_str "entity_type" item and* key = req_str "key" item in
           let* rev = req_int64 "rev" item and* lsn = req_int64 "lsn" item in
           let field = Option.value (jstr_opt "field" item) ~default:"payload" in
-          let stream = Option.value (jstr_opt "stream" item) ~default:st.stream in
+          let stream = Option.value (jstr_opt "stream" item) ~default:default_stream in
           let* vector = match parse_float_array "vector" item with Ok (Some v) -> Ok v | Ok None -> Error "entry missing 'vector'" | Error e -> Error e in
           parse_entries ({ Vector_index.stream; entity_type; key; rev; lsn; field; vector } :: acc) rest
     in
@@ -127,10 +106,11 @@ let row_matches_prefilter ~entity_type ~field ~value (r : Reconstruct.rel_row) =
          | _ -> List.exists (fun (k, vl) -> k = f && vl = v) (Secondary_index.extract_payload_fields r.payload))
      | _ -> true
 
-let build_summary_table ~include_payload (snap : Reconstruct.snapshot) =
-  let res = Graph_walk.search ~limit:(max 1 (List.length snap.rows)) ~include_payload snap in
-  let tbl = Hashtbl.create (max 16 (List.length res.matches)) in
-  List.iter (fun (n : Graph_walk.node_summary) -> Hashtbl.replace tbl (n.entity_type, n.key) n) res.matches;
+let summarize_hits ~include_payload (snap : Reconstruct.snapshot) (hits : Vector_index.scored_row list) =
+  let rows = List.map (fun (h : Vector_index.scored_row) -> h.row) hits in
+  let summaries = Graph_walk.summarize_rows ~include_payload snap rows in
+  let tbl = Hashtbl.create (max 8 (List.length summaries)) in
+  List.iter (fun (n : Graph_walk.node_summary) -> Hashtbl.replace tbl (n.entity_type, n.key) n) summaries;
   tbl
 
 let rec take n acc = function _ when n <= 0 -> List.rev acc | [] -> List.rev acc | x :: xs -> take (n - 1) (x :: acc) xs
@@ -177,7 +157,7 @@ let handle_index_search vectors store (req : request) =
     let q = jstr_opt "q" body and model_id = jstr_opt "model_id" body and vector_field = jstr_opt "vector_field" body in
     let* () = match (vec_opt, model_id) with Some _, None -> Error "'model_id' is required when 'vector' is supplied" | _ -> Ok () in
     let include_payload = Option.value (jbool_opt "include_payload" body) ~default:false in
-    let k = max 0 (Option.value k_opt ~default:(Option.value lim_opt ~default:10)) in
+    let k = min 10_000 (max 0 (Option.value k_opt ~default:(Option.value lim_opt ~default:10))) in
     Ok (Option.value known_opt ~default:st.committed_lsn, Option.value valid_opt ~default:Int64.max_int,
         policy, entity_type, field, value, q, model_id, vec_opt, vector_field, k, include_payload)
   in
@@ -189,7 +169,6 @@ let handle_index_search vectors store (req : request) =
           ~retraction_policy:policy (Disk_store.frames_at store ~valid_at)
       in
       let prefiltered = List.filter (row_matches_prefilter ~entity_type ~field ~value) snap.rows in
-      let sum_tbl = build_summary_table ~include_payload snap in
       match (vec_opt, model_id) with
       | None, _ ->
           let res = Graph_walk.search ?entity_type ?field ?value ?query:q ~limit:k ~include_payload snap in
@@ -203,10 +182,11 @@ let handle_index_search vectors store (req : request) =
                  ("matches", JArray (List.map (fun n -> JObject (node_summary_fields n)) res.matches));
                ])
       | Some query_vector, Some mid -> (
-          let vec_k = match q with None -> k | Some _ -> max 20 (k * 3) in
+          let vec_k = match q with None -> k | Some _ -> min 10_000 (max 20 (k * 3)) in
           match Vector_index.search_rows vectors ~model_id:mid ~query_vector ?vector_field ~k:vec_k prefiltered with
           | Error msg -> bad_request msg
           | Ok vres ->
+              let sum_tbl = summarize_hits ~include_payload snap vres.hits in
               let mode, match_objs =
                 match q with
                 | None ->

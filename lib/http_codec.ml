@@ -168,3 +168,24 @@ let checkpoint_to_json (c : Checkpoint.checkpoint) =
       ("canonical_hash", JString c.canonical_hash);
       ("row_count", JInt (Int64.of_int (List.length c.rows)));
     ]
+
+let node_summary_fields (n : Graph_walk.node_summary) =
+  let payload_f = match n.payload with None -> [] | Some p -> [ ("payload", JString p) ] in
+  [
+    ("stream", JString n.stream); ("entity_type", JString n.entity_type); ("key", JString n.key);
+    ("rev", JInt n.rev); ("lsn", JInt n.lsn); ("valid_from_ms", JInt n.valid_from_ms);
+    ("valid_to_ms", opt_int64 n.valid_to_ms); ("schema", JString n.schema); ("author", JString n.author);
+    ("out_degree", JInt (Int64.of_int n.out_degree)); ("in_degree", JInt (Int64.of_int n.in_degree));
+    ("payload_preview", JString n.payload_preview);
+  ] @ payload_f
+
+let node_summary_to_json n = JObject (node_summary_fields n)
+
+let space_stats_to_json (s : Vector_index.space_stats) =
+  JObject
+    [
+      ("model_id", JString s.model_id); ("dims", JInt (Int64.of_int s.dims));
+      ("entry_count", JInt (Int64.of_int s.entry_count));
+      ("indexed_up_to_lsn", JInt s.indexed_up_to_lsn);
+      ("binary_bytes_per_vec", JInt (Int64.of_int s.binary_bytes_per_vec));
+    ]
