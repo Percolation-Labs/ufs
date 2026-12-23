@@ -42,6 +42,7 @@
       "applications/postgres/readme.md",
       "proposals/readme.md",
       "proposals/write-once-keys.md",
+      "proposals/vector-similarity-index.md",
       "examples/raft-adversary/readme.md"
     ],
     "storage": [
