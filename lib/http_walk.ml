@@ -63,7 +63,7 @@ let node_summary_to_json (n : Graph_walk.node_summary) =
      ]
     @ payload_field)
 
-let handle_catalog index store (req : request) =
+let handle_catalog index ?vectors store (req : request) =
   match parse_temporal store req.query with
   | Error msg -> bad_request msg
   | Ok (known_at, valid_at, retraction_policy) ->
@@ -99,6 +99,11 @@ let handle_catalog index store (req : request) =
              ("node_count", JInt (Int64.of_int cat.node_count));
              ("edge_count", JInt (Int64.of_int cat.edge_count));
              ("indexed_fields", JArray (List.map (fun s -> JString s) (Secondary_index.indexed_fields idx)));
+             ( "vector_spaces",
+               JArray
+                 (match vectors with
+                 | None -> []
+                 | Some v -> List.map Http_vector.space_stats_to_json (Vector_index.spaces v)) );
              ("entity_types", JArray (List.map type_j cat.entity_types));
              ("edge_kinds", JArray (List.map edge_j cat.edge_kinds));
            ])

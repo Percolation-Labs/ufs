@@ -51,12 +51,13 @@ let with_stream_grant stream_grant grants =
 let required_grants ?stream_grant ~meth ~path () =
   match (meth, path) with
   | "GET", ("/" | "/health" | "/ready") -> Some (Public, [])
-  | "POST", ("/v1/append" | "/v1/append-batch") ->
+  | "POST", ("/v1/append" | "/v1/append-batch" | "/v1/vectors") ->
       Some (Http, with_stream_grant stream_grant [ "recollect:write" ])
   | "POST", "/v1/checkpoint" ->
       Some (Http, with_stream_grant stream_grant [ "recollect:checkpoint"; "recollect:write" ])
-  | "GET", ("/v1/entity" | "/v1/keys" | "/v1/catalog" | "/v1/index" | "/v1/graph"
-           | "/v1/checkpoints" | "/v1/history" | "/v1/reconstruct" | "/v1/replay") ->
+  | "GET", ("/v1/entity" | "/v1/keys" | "/v1/catalog" | "/v1/index" | "/v1/vectors" | "/v1/graph"
+           | "/v1/checkpoints" | "/v1/history" | "/v1/reconstruct" | "/v1/replay")
+  | "POST", ("/v1/index/search" | "/v1/graph/expand") ->
       Some (Http, with_stream_grant stream_grant [ "recollect:read" ])
   | "GET", "/v1/verify" -> Some (Internal, [ "recollect:verify" ])
   | "GET", ("/v1/otel/metrics" | "/v1/otel/traces") -> Some (Internal, [ "recollect:otel:read" ])

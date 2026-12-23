@@ -89,3 +89,21 @@ python3 applications/iter_walk/agent_walk.py \
 python3 applications/iter_walk/agent_walk.py \
   --mode mcp --url http://127.0.0.1:7420
 ```
+
+## Vector predicates as a subtle way into the log (v0)
+
+When a question uses different vocabulary from stored records (e.g. *"payments
+stall during certificate rotation"* vs *"Checkout latency spike and TLS
+handshake resets"*), run the off-Raft async `/v1/replay` embedder worker to
+populate Recollect's derived quantized sidecar (`<dir>/vectors.rcl`) and use
+`POST /v1/index/search` (or `recollect_similar` in `agent_walk.py`) to enter
+the graph:
+
+```sh
+# 1. Tail /v1/replay -> embed 'summary' -> POST /v1/vectors (offline local-hash or --provider openai)
+python3 applications/iter_walk/embed_worker.py \
+  --url http://127.0.0.1:7420 --fields summary --provider local-hash --once
+
+# 2. Query via agent_walk.py (recollect_similar lands on inc-404, then walks /v1/graph)
+python3 applications/iter_walk/agent_walk.py --mode mcp --url http://127.0.0.1:7420
+```

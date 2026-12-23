@@ -45,7 +45,7 @@ let guarded_read (backend : backend) req f =
           (Http_json.JObject
              [ ("outcome", Http_json.JString "unresolved"); ("error", Http_json.JString reason) ])
 
-let handle_request_with ?backend ?(auth = Grant_auth.off) ?(surface = Grant_auth.All) ~index_for store (req : request) =
+let handle_request_with ?backend ?(auth = Grant_auth.off) ?(surface = Grant_auth.All) ~index_for ~vectors_for store (req : request) =
   Otel.with_request_headers req.headers (fun () ->
   match Grant_auth.authorize auth ~surface req with
   | Error resp -> resp
@@ -87,9 +87,13 @@ let handle_request_with ?backend ?(auth = Grant_auth.off) ?(surface = Grant_auth
   | "POST", "/v1/append-batch" -> handle_append_batch backend store req
   | "GET", "/v1/entity" -> guarded_read backend req (fun s -> handle_entity s req)
   | "GET", "/v1/keys" -> guarded_read backend req (fun s -> handle_keys s req)
-  | "GET", "/v1/catalog" -> guarded_read backend req (fun s -> Http_walk.handle_catalog (index_for s) s req)
+  | "GET", "/v1/catalog" -> guarded_read backend req (fun s -> Http_walk.handle_catalog (index_for s) ~vectors:(vectors_for s) s req)
   | "GET", "/v1/index" -> guarded_read backend req (fun s -> handle_index (index_for s) s req)
+  | "POST", "/v1/index/search" -> guarded_read backend req (fun s -> Http_vector.handle_index_search (vectors_for s) s req)
+  | "GET", "/v1/vectors" -> guarded_read backend req (fun s -> Http_vector.handle_vectors_list (vectors_for s) s)
+  | "POST", "/v1/vectors" -> backend.with_store (fun s -> Http_vector.handle_vectors_upsert (vectors_for s) s req)
   | "GET", "/v1/graph" -> guarded_read backend req (fun s -> handle_graph s req)
+  | "POST", "/v1/graph/expand" -> guarded_read backend req (fun s -> Http_vector.handle_graph_expand (vectors_for s) s req)
   | "GET", "/v1/checkpoints" -> guarded_read backend req handle_checkpoints_list
   | "POST", "/v1/checkpoint" -> guarded_read backend req (fun s -> handle_checkpoint_save s req)
   | "GET", "/v1/history" -> guarded_read backend req (fun s -> handle_history s req)
@@ -98,22 +102,33 @@ let handle_request_with ?backend ?(auth = Grant_auth.off) ?(surface = Grant_auth
   | "GET", "/v1/verify" -> handle_verify backend
   | _, ("/" | "/health" | "/ready" | "/v1/otel/metrics" | "/v1/otel/traces"
        | "/v1/append" | "/v1/append-batch" | "/v1/entity"
-       | "/v1/keys" | "/v1/catalog" | "/v1/index" | "/v1/graph" | "/v1/checkpoints" | "/v1/checkpoint"
+       | "/v1/keys" | "/v1/catalog" | "/v1/index" | "/v1/index/search" | "/v1/vectors"
+       | "/v1/graph" | "/v1/graph/expand" | "/v1/checkpoints" | "/v1/checkpoint"
        | "/v1/history" | "/v1/reconstruct" | "/v1/replay" | "/v1/verify") ->
       method_not_allowed ()
   | _ -> not_found ())
 
-let handle_request ?backend ?index ?auth ?surface store (req : request) =
+let vectors_path_for s =
+  let dir = Filename.dirname (Disk_store.stats s).segment_path in
+  Filename.concat dir "vectors.rcl"
+
+let handle_request ?backend ?index ?vectors ?auth ?surface store (req : request) =
   let index_for s =
     match index with
     | Some idx when s == store -> idx
     | _ -> Secondary_index_live.create s
   in
-  handle_request_with ?backend ?auth ?surface ~index_for store req
+  let vectors_for s =
+    match vectors with
+    | Some v when s == store -> v
+    | _ -> Vector_index.create ~path:(vectors_path_for s) ()
+  in
+  handle_request_with ?backend ?auth ?surface ~index_for ~vectors_for store req
 
 let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ?backend ?auth ?surface ?(max_connections = 128) ~port store =
   let idx_mu = Mutex.create () in
   let idx_cache = ref (store, Secondary_index_live.create store) in
+  let vec_cache = ref (store, Vector_index.create ~path:(vectors_path_for store) ()) in
   let conn_mu = Mutex.create () and active_conns = ref 0 and reject_conns = ref 0 in
   let max_conns = max 1 max_connections and max_rejectors = 64 in
   let busy_resp =
@@ -160,7 +175,19 @@ let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ?backend ?auth ?su
           idx_cache := (s, next);
           next))
   in
-  let dispatch = handle_request_with ?backend ?auth ?surface ~index_for store in
+  let vectors_for s =
+    Mutex.lock idx_mu;
+    Fun.protect
+      ~finally:(fun () -> Mutex.unlock idx_mu)
+      (fun () ->
+        let cur_store, cur_vec = !vec_cache in
+        if s == cur_store then cur_vec
+        else (
+          let next = Vector_index.create ~path:(vectors_path_for s) () in
+          vec_cache := (s, next);
+          next))
+  in
+  let dispatch = handle_request_with ?backend ?auth ?surface ~index_for ~vectors_for store in
   let addr = Unix.inet_addr_of_string host in
   let server_fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
   Fun.protect

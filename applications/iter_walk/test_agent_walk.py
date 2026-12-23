@@ -26,6 +26,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import agent_walk  # noqa: E402
+import embed_worker  # noqa: E402
 
 
 def free_port() -> int:
@@ -211,6 +212,7 @@ def test_mcp_stdio(url: str, t3: int) -> None:
         assert tool_names == [
             "recollect_catalog",
             "recollect_index",
+            "recollect_similar",
             "recollect_expand",
             "recollect_entity",
             "recollect_history",
@@ -262,6 +264,34 @@ def test_mcp_stdio(url: str, t3: int) -> None:
         proc.wait(timeout=5)
 
 
+def test_subtle_vector_entry_walk(url: str, t3: int) -> None:
+    """Zero-keyword-overlap query enters the log via vector predicate, then walks the graph."""
+    sync = embed_worker.sync_once(url=url, fields=["summary"], provider="local-hash", model_id="local-hash@256", dims=256)
+    assert sync["indexed"] >= 10, f"expected >=10 embedded live frames, got {sync}"
+
+    client = agent_walk.RecollectClient(url=url, default_known_at=t3, default_valid_at=2500)
+    # 1. Pure keyword probe with divergent phrasing finds ZERO matches
+    ok_kw, kw_data = client.call_tool("recollect_index", {"q": "payments stall certificate"})
+    assert ok_kw and kw_data["count"] == 0, f"expected 0 keyword hits for divergent phrasing, got {kw_data}"
+
+    # 2. Vector entry probe (POST /v1/index/search) lands on inc-404 / tls-core with zero word overlap!
+    ok_sim, sim_data = client.call_tool(
+        "recollect_similar",
+        {"text": "payments stall during certificate rotation", "model_id": "local-hash@256", "k": 5},
+    )
+    assert ok_sim and sim_data["mode"] == "vector" and sim_data["unindexed_tail_count"] == 0
+    top_keys = [m["key"] for m in sim_data["matches"]]
+    assert "inc-404" in top_keys[:3], f"expected inc-404 in top-3 semantic entry points, got {top_keys}"
+    assert "clm-cache-regression" not in top_keys, "retracted claim must not leak into vector entry hits"
+
+    # 3. Immediately hand the semantic anchor into deterministic /v1/graph expansion
+    ok_exp, exp_data = client.call_tool(
+        "recollect_expand",
+        {"entity_type": "incident", "key": "inc-404", "direction": "both", "depth": 1},
+    )
+    assert ok_exp and exp_data["found"] is True and any(o["status"] == "retracted" for o in exp_data["ref_observations"])
+
+
 def main() -> int:
     recollectd = os.environ.get("RECOLLECTD_EXE", str(HERE.parent.parent / "_build/default/bin/recollectd.exe"))
     walk_exe = os.environ.get("RECOLLECT_WALK_EXE", str(HERE.parent.parent / "_build/default/applications/iter_walk/recollect_walk.exe"))
@@ -279,7 +309,8 @@ def main() -> int:
         test_llm_verified_walk(url, t3)
         test_llm_hard_budget(url, t3)
         test_mcp_stdio(url, t3)
-        print("PASS: agent_walk.py LLM tool loop (with witness verification & hard budget) + stdio MCP server verified live")
+        test_subtle_vector_entry_walk(url, t3)
+        print("PASS: agent_walk.py LLM tool loop + stdio MCP server + off-Raft /v1/replay vector entry walk verified live")
         return 0
     finally:
         srv.terminate()

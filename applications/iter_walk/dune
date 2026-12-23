@@ -20,6 +20,7 @@
   ../../bin/recollectd.exe
   recollect_walk.exe
   agent_walk.py
+  embed_worker.py
   test_agent_walk.py)
  (action
   (setenv RECOLLECTD_EXE ../../bin/recollectd.exe
