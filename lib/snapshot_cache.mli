@@ -13,6 +13,12 @@ type entry_result = {
   base_lsn : int64 option;
 }
 
+type walk_result = {
+  walk : Walk_index.t;
+  source : source;
+  base_lsn : int64 option;
+}
+
 type stats = {
   hits : int;
   delta_hits : int;
@@ -47,6 +53,16 @@ val get :
     3. Durable on-disk [Checkpoint] resume + delta fold when compatible and no
        delta frame retracts a pre-checkpoint LSN.
     4. Full [Reconstruct.reconstruct_at_time] fallback. *)
+
+val get_walk :
+  t ->
+  Disk_store.t ->
+  known_at:int64 ->
+  valid_at:int64 ->
+  retraction_policy:Reconstruct.retraction_policy ->
+  walk_result
+(** Same as {!get}, also returning a lazily constructed and cached
+    {!Walk_index.t} shared across all reads on that snapshot. *)
 
 val stats : t -> stats
 val clear : t -> unit

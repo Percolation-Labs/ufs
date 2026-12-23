@@ -37,16 +37,16 @@ let parse_temporal store query =
       Option.value valid_opt ~default:Int64.max_int,
       policy )
 
-let build_snapshot ?cache store ~known_at ~valid_at ~retraction_policy =
+let build_walk ?cache store ~known_at ~valid_at ~retraction_policy =
   let c = match cache with Some c -> c | None -> Snapshot_cache.create ~max_entries:1 () in
-  (Snapshot_cache.get c store ~known_at ~valid_at ~retraction_policy).snapshot
+  (Snapshot_cache.get_walk c store ~known_at ~valid_at ~retraction_policy).walk
 
 let handle_catalog ?cache index ?vectors store (req : request) =
   match parse_temporal store req.query with
   | Error msg -> bad_request msg
   | Ok (known_at, valid_at, retraction_policy) ->
-      let snap = build_snapshot ?cache store ~known_at ~valid_at ~retraction_policy in
-      let cat = Graph_walk.catalog snap in
+      let widx = build_walk ?cache store ~known_at ~valid_at ~retraction_policy in
+      let cat = Walk_index.catalog widx in
       let idx = Secondary_index_live.index index in
       let type_j (t : Graph_walk.type_summary) =
         JObject
@@ -144,10 +144,11 @@ let handle_index ?cache index store (req : request) =
       match parsed with
       | Error msg -> bad_request msg
       | Ok (known_at, valid_at, retraction_policy, limit) ->
-          let snap = build_snapshot ?cache store ~known_at ~valid_at ~retraction_policy in
+          let widx = build_walk ?cache store ~known_at ~valid_at ~retraction_policy in
+          let snap = Walk_index.snapshot widx in
           let res =
-            Graph_walk.search ?entity_type ?field:field_opt ?value:value_opt ?query:q_opt
-              ~limit ~include_payload snap
+            Walk_index.search ?entity_type ?field:field_opt ?value:value_opt ?query:q_opt
+              ~limit ~include_payload widx
           in
           let opt_str = function None -> JNull | Some s -> JString s in
           json_response ~status:200 ~reason:"OK"
@@ -195,9 +196,10 @@ let handle_graph ?cache store (req : request) =
       match parsed with
       | Error msg -> bad_request msg
       | Ok (known_at, valid_at, retraction_policy, max_depth, limit, direction, edge_kinds, include_payload) ->
-          let snap = build_snapshot ?cache store ~known_at ~valid_at ~retraction_policy in
+          let widx = build_walk ?cache store ~known_at ~valid_at ~retraction_policy in
+          let snap = Walk_index.snapshot widx in
           let res =
-            Graph_walk.expand ~direction ~edge_kinds ?limit ~include_payload snap ~start_type
+            Walk_index.expand ~direction ~edge_kinds ?limit ~include_payload widx ~start_type
               ~start_key ~max_depth
           in
           let seed_json = match res.seed with None -> JNull | Some n -> node_summary_to_json n in

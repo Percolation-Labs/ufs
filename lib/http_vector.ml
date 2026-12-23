@@ -106,9 +106,9 @@ let row_matches_prefilter ~entity_type ~field ~value (r : Reconstruct.rel_row) =
          | _ -> List.exists (fun (k, vl) -> k = f && vl = v) (Secondary_index.extract_payload_fields r.payload))
      | _ -> true
 
-let summarize_hits ~include_payload (snap : Reconstruct.snapshot) (hits : Vector_index.scored_row list) =
+let summarize_hits ~include_payload widx (hits : Vector_index.scored_row list) =
   let rows = List.map (fun (h : Vector_index.scored_row) -> h.row) hits in
-  let summaries = Graph_walk.summarize_rows ~include_payload snap rows in
+  let summaries = Walk_index.summarize_rows ~include_payload widx rows in
   let tbl = Hashtbl.create (max 8 (List.length summaries)) in
   List.iter (fun (n : Graph_walk.node_summary) -> Hashtbl.replace tbl (n.entity_type, n.key) n) summaries;
   tbl
@@ -142,9 +142,9 @@ let fuse_rrf ~sum_tbl ~kw_matches ~vec_hits ~k =
          in
          JObject (node_summary_fields ns @ extra))
 
-let build_snapshot ?cache store ~known_at ~valid_at ~retraction_policy =
+let build_walk ?cache store ~known_at ~valid_at ~retraction_policy =
   let c = match cache with Some c -> c | None -> Snapshot_cache.create ~max_entries:1 () in
-  (Snapshot_cache.get c store ~known_at ~valid_at ~retraction_policy).snapshot
+  (Snapshot_cache.get_walk c store ~known_at ~valid_at ~retraction_policy).walk
 
 let handle_index_search ?cache vectors store (req : request) =
   let st = Disk_store.stats store in
@@ -168,11 +168,12 @@ let handle_index_search ?cache vectors store (req : request) =
   match parsed with
   | Error msg -> bad_request msg
   | Ok (known_at, valid_at, policy, entity_type, field, value, q, model_id, vec_opt, vector_field, k, include_payload) -> (
-      let snap = build_snapshot ?cache store ~known_at ~valid_at ~retraction_policy:policy in
+      let widx = build_walk ?cache store ~known_at ~valid_at ~retraction_policy:policy in
+      let snap = Walk_index.snapshot widx in
       let prefiltered = List.filter (row_matches_prefilter ~entity_type ~field ~value) snap.rows in
       match (vec_opt, model_id) with
       | None, _ ->
-          let res = Graph_walk.search ?entity_type ?field ?value ?query:q ~limit:k ~include_payload snap in
+          let res = Walk_index.search ?entity_type ?field ?value ?query:q ~limit:k ~include_payload widx in
           json_response ~status:200 ~reason:"OK"
             (JObject
                [
@@ -187,7 +188,7 @@ let handle_index_search ?cache vectors store (req : request) =
           match Vector_index.search_rows vectors ~model_id:mid ~query_vector ?vector_field ~k:vec_k prefiltered with
           | Error msg -> bad_request msg
           | Ok vres ->
-              let sum_tbl = summarize_hits ~include_payload snap vres.hits in
+              let sum_tbl = summarize_hits ~include_payload widx vres.hits in
               let mode, match_objs =
                 match q with
                 | None ->
@@ -203,7 +204,7 @@ let handle_index_search ?cache vectors store (req : request) =
                     in
                     ("vector", objs)
                 | Some query_text ->
-                    let kw = Graph_walk.search ?entity_type ?field ?value ~query:query_text ~limit:vec_k ~include_payload snap in
+                    let kw = Walk_index.search ?entity_type ?field ?value ~query:query_text ~limit:vec_k ~include_payload widx in
                     ("hybrid_rrf", fuse_rrf ~sum_tbl ~kw_matches:kw.matches ~vec_hits:vres.hits ~k)
               in
               json_response ~status:200 ~reason:"OK"
@@ -244,8 +245,9 @@ let handle_graph_expand ?cache vectors store (req : request) =
   match parsed with
   | Error msg -> bad_request msg
   | Ok (start_type, start_key, known_at, valid_at, policy, max_depth, limit, direction, edge_kinds, vec_opt, model_id, vector_field, include_payload) -> (
-      let snap = build_snapshot ?cache store ~known_at ~valid_at ~retraction_policy:policy in
-      let res = Graph_walk.expand ~direction ~edge_kinds ?limit ~include_payload snap ~start_type ~start_key ~max_depth in
+      let widx = build_walk ?cache store ~known_at ~valid_at ~retraction_policy:policy in
+      let snap = Walk_index.snapshot widx in
+      let res = Walk_index.expand ~direction ~edge_kinds ?limit ~include_payload widx ~start_type ~start_key ~max_depth in
       let nodes_res =
         match (vec_opt, model_id) with
         | Some query_vector, Some mid -> Vector_index.rank_nodes vectors ~model_id:mid ~query_vector ?vector_field snap res.nodes

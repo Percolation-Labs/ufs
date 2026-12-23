@@ -82,6 +82,8 @@
       "lib/checkpoint_fold.ml",
       "lib/checkpoint.mli",
       "lib/checkpoint.ml",
+      "lib/checkpoint_auto.mli",
+      "lib/checkpoint_auto.ml",
       "lib/cold_exporter.mli",
       "lib/cold_exporter.ml",
       "lib/arrow_adapter.ml",
@@ -172,6 +174,8 @@
       "lib/reconstruct.ml",
       "lib/snapshot_cache.mli",
       "lib/snapshot_cache.ml",
+      "lib/walk_index.mli",
+      "lib/walk_index.ml",
       "lib/graph_walk.mli",
       "lib/graph_walk.ml",
       "lib/vector_codec.ml",
@@ -246,6 +250,7 @@
       "test/test_graph_walk.ml",
       "test/test_vector_index.ml",
       "test/test_snapshot_cache.ml",
+      "test/test_auto_checkpoint_drain.ml",
       "test/test_source_limits.ml",
       "test/source_limits.txt"
     ]

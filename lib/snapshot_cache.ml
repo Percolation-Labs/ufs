@@ -13,6 +13,12 @@ type entry_result = {
   base_lsn : int64 option;
 }
 
+type walk_result = {
+  walk : Walk_index.t;
+  source : source;
+  base_lsn : int64 option;
+}
+
 type stats = {
   hits : int;
   delta_hits : int;
@@ -31,6 +37,7 @@ type cache_key = {
 
 type cached = {
   snapshot : Reconstruct.snapshot;
+  mutable walk : Walk_index.t option;
   mutable last_used : int;
 }
 
@@ -90,11 +97,14 @@ let evict_if_full_locked t =
 let put_locked t key snapshot =
   match Hashtbl.find_opt t.tbl key with
   | Some existing ->
-      touch_locked t existing
+      touch_locked t existing;
+      existing
   | None ->
       evict_if_full_locked t;
       t.clock <- t.clock + 1;
-      Hashtbl.replace t.tbl key { snapshot; last_used = t.clock }
+      let entry = { snapshot; walk = None; last_used = t.clock } in
+      Hashtbl.replace t.tbl key entry;
+      entry
 
 let best_mem_base_locked t ~lineage ~stream ~known_at ~valid_at ~retraction_policy =
   Hashtbl.fold
@@ -171,7 +181,7 @@ let find_disk_checkpoint ~dir ~lineage ~stream ~known_at ~valid_at ~retraction_p
   in
   Option.map codec_ckpt_of hit
 
-let get t (store : Disk_store.t) ~known_at ~valid_at ~retraction_policy : entry_result =
+let get_entry t (store : Disk_store.t) ~known_at ~valid_at ~retraction_policy =
   let st = Disk_store.stats store in
   let lineage = st.lineage and stream = st.stream in
   let cacheable = known_at <= st.committed_lsn in
@@ -183,14 +193,14 @@ let get t (store : Disk_store.t) ~known_at ~valid_at ~retraction_policy : entry_
           | Some entry ->
               touch_locked t entry;
               t.hits <- t.hits + 1;
-              `Hit entry.snapshot
+              `Hit entry
           | None ->
               `Miss (best_mem_base_locked t ~lineage ~stream ~known_at ~valid_at ~retraction_policy)
         else
           `Miss (best_mem_base_locked t ~lineage ~stream ~known_at ~valid_at ~retraction_policy))
   in
   match exact_or_mem with
-  | `Hit snapshot -> { snapshot; source = Cache_hit; base_lsn = Some known_at }
+  | `Hit entry -> (entry.snapshot, Some entry, Cache_hit, Some known_at)
   | `Miss mem_base ->
       let dir = Filename.dirname st.segment_path in
       let fast_mem_gap = 2048L in
@@ -240,14 +250,37 @@ let get t (store : Disk_store.t) ~known_at ~valid_at ~retraction_policy : entry_
             in
             (snap, Full_fold, None)
       in
-      with_lock t (fun () ->
-          (match source with
-          | Cache_hit -> t.hits <- t.hits + 1
-          | Delta_cache -> t.delta_hits <- t.delta_hits + 1
-          | Checkpoint -> t.checkpoint_hits <- t.checkpoint_hits + 1
-          | Full_fold -> t.full_folds <- t.full_folds + 1);
-          if cacheable then put_locked t key snapshot);
-      { snapshot; source; base_lsn }
+      let entry_opt =
+        with_lock t (fun () ->
+            (match source with
+            | Cache_hit -> t.hits <- t.hits + 1
+            | Delta_cache -> t.delta_hits <- t.delta_hits + 1
+            | Checkpoint -> t.checkpoint_hits <- t.checkpoint_hits + 1
+            | Full_fold -> t.full_folds <- t.full_folds + 1);
+            if cacheable then Some (put_locked t key snapshot) else None)
+      in
+      (snapshot, entry_opt, source, base_lsn)
+
+let get t store ~known_at ~valid_at ~retraction_policy : entry_result =
+  let snapshot, _, source, base_lsn = get_entry t store ~known_at ~valid_at ~retraction_policy in
+  { snapshot; source; base_lsn }
+
+let get_walk t store ~known_at ~valid_at ~retraction_policy : walk_result =
+  let snapshot, entry_opt, source, base_lsn = get_entry t store ~known_at ~valid_at ~retraction_policy in
+  let walk =
+    match entry_opt with
+    | None -> Walk_index.create snapshot
+    | Some entry -> (
+        match with_lock t (fun () -> entry.walk) with
+        | Some w -> w
+        | None ->
+            let w = Walk_index.create snapshot in
+            with_lock t (fun () ->
+                match entry.walk with
+                | Some existing -> existing
+                | None -> entry.walk <- Some w; w))
+  in
+  { walk; source; base_lsn }
 
 let stats t =
   with_lock t (fun () ->

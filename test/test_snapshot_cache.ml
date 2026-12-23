@@ -115,8 +115,20 @@ let run_suite dir =
       check (jstr "canonical_hash" j_g = jstr "canonical_hash" j_r1) "graph hash matches reconstruct";
       let cst = Snapshot_cache.stats http_cache in
       check (cst.hits >= 3) "shared HTTP cache served >=3 O(1) hits across walk endpoints";
+      (* 7. Walk_index bit-for-bit parity with uncached Graph_walk across catalog, search, expand *)
+      let k_final = (Disk_store.stats store).committed_lsn in
+      let wr = Snapshot_cache.get_walk http_cache store ~known_at:k_final ~valid_at:Int64.max_int ~retraction_policy:Reconstruct.Reappear_earlier in
+      let snap_f = Walk_index.snapshot wr.walk in
+      check (Walk_index.catalog wr.walk = Graph_walk.catalog snap_f) "Walk_index.catalog matches Graph_walk.catalog";
+      check (Walk_index.search ~query:"prod" wr.walk = Graph_walk.search ~query:"prod" snap_f) "Walk_index.search matches Graph_walk.search";
+      check (Walk_index.expand ~direction:Graph_walk.Both ~start_type:"svc" ~start_key:"api" ~max_depth:2 wr.walk
+             = Graph_walk.expand ~direction:Graph_walk.Both ~start_type:"svc" ~start_key:"api" ~max_depth:2 snap_f)
+        "Walk_index.expand matches Graph_walk.expand (nodes, edges, ref_observations)";
+      check (Walk_index.expand ~direction:Graph_walk.Both ~start_type:"svc" ~start_key:"missing-key" ~max_depth:1 wr.walk
+             = Graph_walk.expand ~direction:Graph_walk.Both ~start_type:"svc" ~start_key:"missing-key" ~max_depth:1 snap_f)
+        "Walk_index.expand matches Graph_walk.expand on missing seed";
       ignore l1;
-      Printf.printf "  [PASS] Snapshot_cache: exact hits, RAM delta, durable Checkpoint resume, retraction fallback, future safety & HTTP walk sharing\n%!")
+      Printf.printf "  [PASS] Snapshot_cache & Walk_index: exact hits, RAM delta, Checkpoint resume, retraction fallback, future safety & Walk_index parity\n%!")
 
 let () =
   Printf.printf "=== Snapshot Cache & Checkpoint-Accelerated HTTP Views Suite ===\n%!";
