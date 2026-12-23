@@ -20,3 +20,6 @@ the proposal or board messages; Git preserves revisions without a change log.
 
 - [Write-once keys](write-once-keys.md): should an entity type allow further
   revisions, or reject every new write after the first committed record?
+- [Typed vector similarity index](vector-similarity-index.md): should UF OCaml
+  types declare embedded text fields (`[@embed]`) so agents can use distributed
+  likeness search to find seed nodes for iterated `/v1/graph` traversal?
