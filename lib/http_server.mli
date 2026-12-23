@@ -28,7 +28,7 @@ type backend = Http_types.backend = {
     Omitting the backend uses the local store directly. *)
 
 val handle_request :
-  ?backend:backend -> ?index:Secondary_index_live.t ->
+  ?backend:backend -> ?index:Secondary_index_live.t -> ?vectors:Vector_index.t ->
   ?auth:Grant_auth.config -> ?surface:Grant_auth.surface ->
   Disk_store.t -> request -> response
 (** Pure in-process HTTP request dispatcher for [GET /], [GET /health],

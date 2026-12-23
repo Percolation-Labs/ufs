@@ -24,6 +24,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
+from pathlib import Path
+
+try:
+    import embed_worker
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import embed_worker
 
 SYSTEM_PROMPT = """You are an iterated graph-walking investigator over Recollect, a bitemporal append-only store.
 You have NO SQL or pre-projected tables; you navigate raw heterogeneous records using narrow HTTP tools.
@@ -67,6 +74,26 @@ RECOLLECT_TOOLS: list[dict[str, Any]] = [
                 "valid_at": {"type": "integer"},
                 "limit": {"type": "integer", "description": "Max matches (default 25)."},
                 "include_payload": {"type": "boolean", "description": "Include full payload instead of preview only (default false)."},
+            },
+        },
+    },
+    {
+        "name": "recollect_similar",
+        "description": "Vector similarity entry probe (POST /v1/index/search): find semantically similar live nodes at (known_at, valid_at) using an embedded query (or hybrid RRF with q) plus optional exact field/entity_type pre-filters. Reports indexed_up_to_lsn and unindexed_tail_count.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["text"],
+            "properties": {
+                "text": {"type": "string", "description": "Natural-language concept to embed and match against indexed vector fields."},
+                "q": {"type": "string", "description": "Optional keyword tokens for hybrid RRF fusion."},
+                "entity_type": {"type": "string"},
+                "field": {"type": "string"},
+                "value": {"type": "string"},
+                "vector_field": {"type": "string"},
+                "model_id": {"type": "string", "description": "Embedding model namespace (default local-hash@256)."},
+                "k": {"type": "integer", "description": "Top-k seeds to return (default 8)."},
+                "known_at": {"type": "integer"},
+                "valid_at": {"type": "integer"},
             },
         },
     },
@@ -200,6 +227,25 @@ class RecollectClient:
             except json.JSONDecodeError:
                 return e.code, {"error": body, "status": e.code}
 
+    def _post(self, path: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        full_url = f"{self.url}{path}"
+        headers = {"Accept": "application/json", "Content-Type": "application/json"}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        req = urllib.request.Request(
+            full_url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
+        )
+        self.http_calls += 1
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", errors="replace")
+            try:
+                return e.code, json.loads(body)
+            except json.JSONDecodeError:
+                return e.code, {"error": body, "status": e.code}
+
     def _record_node(self, obj: dict[str, Any]) -> None:
         et = obj.get("entity_type")
         key = obj.get("key")
@@ -250,6 +296,30 @@ class RecollectClient:
             code, data = self._get("/v1/index", params)
             self._record_observations(data)
             for m in data.get("matches") or data.get("frames") or []:
+                if isinstance(m, dict):
+                    self._record_node(m)
+            return code == 200, data
+
+        if name == "recollect_similar":
+            text = args.get("text")
+            if not text:
+                return False, {"error": "text is required"}
+            model_id = args.get("model_id", "local-hash@256")
+            dims = int(args.get("dims", 256))
+            provider = "local-hash" if model_id.startswith("local-hash") else "openai"
+            vec = embed_worker.embed_texts([text], provider=provider, model_id=model_id, dims=dims)[0]
+            body: dict[str, Any] = {
+                **self._temporal(args),
+                "model_id": model_id,
+                "vector": vec,
+                "k": int(args.get("k", 8)),
+            }
+            for opt_k in ("q", "entity_type", "field", "value", "vector_field"):
+                if args.get(opt_k):
+                    body[opt_k] = args[opt_k]
+            code, data = self._post("/v1/index/search", body)
+            self._record_observations(data)
+            for m in data.get("matches") or []:
                 if isinstance(m, dict):
                     self._record_node(m)
             return code == 200, data
