@@ -131,6 +131,39 @@ let list ~dir : checkpoint list =
   |> List.filter_map (fun name -> Result.to_option (load_file (Filename.concat cdir name)))
   |> List.sort compare_checkpoint
 
+let try_unlink path =
+  try
+    Unix.unlink path;
+    true
+  with Unix.Unix_error (Unix.ENOENT, _, _) -> false
+
+let prune ~dir ~keep : int =
+  let keep = max 1 keep in
+  let cdir = checkpoints_dir ~dir in
+  let entries =
+    try Array.to_list (Sys.readdir cdir) with Sys_error _ | Unix.Unix_error _ -> []
+  in
+  let candidates =
+    entries
+    |> List.filter_map (fun name ->
+           match checkpoint_lsn_of_filename name with
+           | Some lsn -> Some (lsn, name)
+           | None -> None)
+    |> List.sort (fun (l1, _) (l2, _) -> Int64.compare l2 l1)
+  in
+  let kept = ref 0 and removed = ref 0 in
+  List.iter
+    (fun (_lsn, name) ->
+      let path = Filename.concat cdir name in
+      if !kept < keep then (
+        match load_file path with
+        | Ok _ -> incr kept
+        | Error _ -> ())
+      else if try_unlink path then incr removed)
+    candidates;
+  if !removed > 0 then (try Disk_io.fsync_dir cdir with _ -> ());
+  !removed
+
 let load_latest ~dir ~lineage ~stream ~projector_version ~max_lsn ~valid_at ~retraction_policy :
     checkpoint option =
   let cdir = checkpoints_dir ~dir in

@@ -116,6 +116,12 @@
  (libraries recollect unix))
 
 (test
+ (name test_auto_checkpoint_drain)
+ (modules test_auto_checkpoint_drain)
+ (libraries recollect unix threads)
+ (deps ../bin/recollectd.exe))
+
+(test
  (name test_source_limits)
  (modules test_source_limits)
  (deps

@@ -41,6 +41,12 @@ val list : dir:string -> checkpoint list
 (** Enumerate all valid, CRC32C-verified checkpoints under [<dir>/checkpoints],
     ordered ascending by [cursor_lsn]. Missing directory returns [[]]. *)
 
+val prune : dir:string -> keep:int -> int
+(** Keep the newest [max 1 keep] valid [ckpt-<lsn>.rcl] files under
+    [<dir>/checkpoints] (by descending LSN from filename), safely unlinking
+    older [ckpt-*.rcl] files (ignoring [ENOENT]), and return the number of
+    removed files. *)
+
 val load_latest :
   dir:string ->
   lineage:string ->
