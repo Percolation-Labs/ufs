@@ -44,6 +44,12 @@ let emit_ddl buf tables =
      );\n\
      CREATE OR REPLACE VIEW recollect_messages AS\n\
     \  SELECT * FROM recollect_entities WHERE entity_type = 'message';\n\
+     CREATE OR REPLACE VIEW recollect_refs AS\n\
+    \  SELECT e.lineage, e.stream, e.entity_type AS source_type, e.entity_key AS source_key, e.rev AS source_rev,\n\
+    \         r->>'edge_kind' AS edge_kind, r->>'target_stream' AS target_stream,\n\
+    \         r->>'target_type' AS target_type, r->>'target_key' AS target_key,\n\
+    \         (r->>'target_rev')::BIGINT AS target_rev\n\
+    \  FROM recollect_entities e, LATERAL jsonb_array_elements(e.refs_json::jsonb) AS r;\n\
      CREATE INDEX IF NOT EXISTS recollect_entities_type_lsn_idx\n\
     \  ON recollect_entities (lineage, stream, entity_type, lsn);\n\
      CREATE INDEX IF NOT EXISTS recollect_feed_log_type_lsn_idx\n\
