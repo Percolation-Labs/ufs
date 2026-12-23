@@ -36,7 +36,7 @@ let opt_nonneg_int64_field fields name =
   | Some n when n < 0L -> Error (Printf.sprintf "field '%s' must be non-negative" name)
   | _ -> Ok v
 
-let parse_ref_edge ~default_stream = function
+let parse_ref_edge ?resolve_rev ~default_stream = function
   | JObject fields ->
       let* edge_kind = req_string fields "edge_kind" in
       let* target_stream_opt = opt_string fields "target_stream" in
@@ -47,18 +47,39 @@ let parse_ref_edge ~default_stream = function
       in
       let* target_type = req_string fields "target_type" in
       let* target_key = req_string fields "target_key" in
-      let* target_rev = opt_int64_field fields "target_rev" in
+      let* target_rev_raw = opt_int64_field fields "target_rev" in
+      let* pin_latest =
+        match List.assoc_opt "pin_latest" fields with
+        | None | Some JNull -> Ok false
+        | Some (JBool b) -> Ok b
+        | Some _ -> Error "field 'pin_latest' must be a boolean"
+      in
+      let* target_rev =
+        match (pin_latest, target_rev_raw) with
+        | true, Some _ -> Error "ref cannot specify both 'target_rev' and 'pin_latest'"
+        | true, None -> (
+            match resolve_rev with
+            | None -> Error "pin_latest is unavailable in this context"
+            | Some lookup -> (
+                match lookup ~entity_type:target_type ~key:target_key with
+                | Some rev -> Ok (Some rev)
+                | None ->
+                    Error
+                      (Printf.sprintf "pin_latest target '%s/%s' not found" target_type target_key)))
+        | false, Some r when r <= 0L -> Error "field 'target_rev' must be positive"
+        | false, opt -> Ok opt
+      in
       Ok { Frame.edge_kind; target_stream; target_type; target_key; target_rev }
   | _ -> Error "each element in 'refs' must be a JSON object"
 
-let parse_refs ~default_stream fields =
+let parse_refs ?resolve_rev ~default_stream fields =
   match List.assoc_opt "refs" fields with
   | None | Some JNull -> Ok []
   | Some (JArray items) ->
       let rec loop acc = function
         | [] -> Ok (List.rev acc)
         | x :: xs ->
-            let* edge = parse_ref_edge ~default_stream x in
+            let* edge = parse_ref_edge ?resolve_rev ~default_stream x in
             loop (edge :: acc) xs
       in
       loop [] items
@@ -87,7 +108,7 @@ let parse_basis fields =
         items (Ok [])
   | Some _ -> Error "field 'basis' must be a JSON array"
 
-let parse_append_input ?(require_request_id = false) ~default_stream ~now = function
+let parse_append_input ?(require_request_id = false) ?resolve_rev ~default_stream ~now = function
   | JObject fields ->
       let* schema = req_string fields "schema" in
       let* author = req_string fields "author" in
@@ -124,7 +145,7 @@ let parse_append_input ?(require_request_id = false) ~default_stream ~now = func
         | Some (JString s) -> s
         | Some other -> json_to_string other
       in
-      let* refs = parse_refs ~default_stream fields in
+      let* refs = parse_refs ?resolve_rev ~default_stream fields in
       let* expected_rev = opt_nonneg_int64_field fields "expected_rev" in
       let* expected_lsn = opt_nonneg_int64_field fields "expected_lsn" in
       Ok

@@ -220,10 +220,53 @@ let test_raft_deterministic_cas () =
       done;
       Printf.printf "  [PASS] 3-node Raft deterministic CAS + Raft_command v1/v2 round-trip\n%!"))
 
+let test_pin_latest_refs () =
+  let dir = mk_tmp "recollect-pin-" in
+  Fun.protect ~finally:(fun () -> rm_rf dir) (fun () ->
+    let store = ok (Disk_store.open_store ~dir ~stream:"cas.pin" ()) in
+    Fun.protect ~finally:(fun () -> Disk_store.close store) (fun () ->
+      let post path body =
+        Http_server.handle_request store { meth = "POST"; path; query = []; headers = []; body }
+      in
+      let r_batch =
+        post "/v1/append-batch"
+          {|{"atomic":true,"events":[
+             {"schema":"svc@1","author":"ops","entity_type":"service","key":"billing","payload":{"tier":1}},
+             {"schema":"pol@1","author":"ops","entity_type":"policy","key":"sla","payload":{"ms":50},
+              "refs":[{"edge_kind":"governs","target_type":"service","target_key":"billing","pin_latest":true}]}
+           ]}|}
+      in
+      check "intra-batch pin_latest succeeds" (r_batch.status = 200);
+      let pol = Option.get (Disk_store.get_key store ~entity_type:"policy" ~key:"sla") in
+      check "intra-batch pinned to rev 1" (List.exists (fun (r : Frame.ref_edge) -> r.target_key = "billing" && r.target_rev = Some 1L) pol.refs);
+      ignore (post "/v1/append" {|{"schema":"svc@1","author":"ops","entity_type":"service","key":"billing","payload":{"tier":2}}|});
+      let r_single =
+        post "/v1/append"
+          {|{"schema":"runbook@1","author":"ops","entity_type":"runbook","key":"rb1","payload":{"step":"check"},
+             "refs":[{"edge_kind":"covers","target_type":"service","target_key":"billing","pin_latest":true}]}|}
+      in
+      check "single pin_latest succeeds" (r_single.status = 200);
+      let rb = Option.get (Disk_store.get_key store ~entity_type:"runbook" ~key:"rb1") in
+      check "single pinned to latest rev 2" (List.exists (fun (r : Frame.ref_edge) -> r.target_key = "billing" && r.target_rev = Some 2L) rb.refs);
+      let r_missing =
+        post "/v1/append"
+          {|{"schema":"runbook@1","author":"ops","entity_type":"runbook","key":"rb2","payload":{},
+             "refs":[{"edge_kind":"covers","target_type":"service","target_key":"ghost","pin_latest":true}]}|}
+      in
+      check "missing pin_latest target rejected 400" (r_missing.status = 400 && contains "not found" r_missing.body);
+      let r_both =
+        post "/v1/append"
+          {|{"schema":"runbook@1","author":"ops","entity_type":"runbook","key":"rb3","payload":{},
+             "refs":[{"edge_kind":"covers","target_type":"service","target_key":"billing","target_rev":1,"pin_latest":true}]}|}
+      in
+      check "target_rev + pin_latest rejected 400" (r_both.status = 400);
+      Printf.printf "  [PASS] JSON pin_latest refs (single, intra-batch, missing-target & conflict validation)\n%!"))
+
 let () =
   Random.self_init ();
   Printf.printf "=== Conditional Append & Atomic Batch Suite ===\n%!";
   test_single_cas_and_retry_idempotency ();
   test_atomic_batch ();
   test_raft_deterministic_cas ();
+  test_pin_latest_refs ();
   Printf.printf "ALL CONDITIONAL APPEND TESTS PASSED.\n%!"

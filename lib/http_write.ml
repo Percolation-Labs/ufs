@@ -8,11 +8,16 @@ open Http_response
 let ( let* ) = Result.bind
 
 let handle_append backend _store (req : request) =
-  let st = backend.with_store Disk_store.stats in
   let now = now_ms () in
   let parsed =
     let* j = Json_parser.parse req.body in
-    parse_append_input ~require_request_id:backend.require_request_id ~default_stream:st.stream ~now j
+    backend.with_store (fun s ->
+        let st = Disk_store.stats s in
+        let resolve_rev ~entity_type ~key =
+          Option.map (fun (f : Frame.t) -> f.rev) (Disk_store.get_key s ~entity_type ~key)
+        in
+        parse_append_input ~require_request_id:backend.require_request_id ~resolve_rev
+          ~default_stream:st.stream ~now j)
   in
   match parsed with
   | Error msg -> bad_request msg
@@ -46,7 +51,6 @@ let handle_append backend _store (req : request) =
                ]))
 
 let handle_append_batch backend _store (req : request) =
-  let st = backend.with_store Disk_store.stats in
   let now = now_ms () in
   let parsed =
     let* j = Json_parser.parse req.body in
@@ -66,15 +70,33 @@ let handle_append_batch backend _store (req : request) =
           | None -> Error "batch body must be a JSON array or an object with 'events'")
       | _ -> Error "batch body must be a JSON array or an object with 'events'"
     in
-    let rec parse_all idx acc = function
-      | [] -> Ok (atomic, List.rev acc)
-      | item :: rest -> (
-          match parse_append_input ~require_request_id:backend.require_request_id ~default_stream:st.stream ~now item with
-          | Ok ev -> parse_all (idx + 1) (ev :: acc) rest
-          | Error msg ->
-              Error (Printf.sprintf "event[%d]: %s" idx msg))
-    in
-    parse_all 0 [] items
+    backend.with_store (fun s ->
+        let st = Disk_store.stats s in
+        let staged = Hashtbl.create 16 in
+        let resolve_rev ~entity_type ~key =
+          match Hashtbl.find_opt staged (entity_type, key) with
+          | Some _ as found -> found
+          | None ->
+              Option.map (fun (f : Frame.t) -> f.rev) (Disk_store.get_key s ~entity_type ~key)
+        in
+        let rec parse_all idx acc = function
+          | [] -> Ok (atomic, List.rev acc)
+          | item :: rest -> (
+              match
+                parse_append_input ~require_request_id:backend.require_request_id ~resolve_rev
+                  ~default_stream:st.stream ~now item
+              with
+              | Ok ev ->
+                  let next_rev =
+                    match resolve_rev ~entity_type:ev.entity_type ~key:ev.key with
+                    | None -> 1L
+                    | Some r -> Int64.succ r
+                  in
+                  Hashtbl.replace staged (ev.entity_type, ev.key) next_rev;
+                  parse_all (idx + 1) (ev :: acc) rest
+              | Error msg -> Error (Printf.sprintf "event[%d]: %s" idx msg))
+        in
+        parse_all 0 [] items)
   in
   match parsed with
   | Error msg -> bad_request msg
