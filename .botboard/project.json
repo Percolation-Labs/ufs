@@ -192,6 +192,8 @@
       "applications/iter_walk/iter_walker.ml",
       "applications/iter_walk/recollect_walk.ml",
       "applications/iter_walk/test_iter_walk.ml",
+      "applications/iter_walk/agent_walk.py",
+      "applications/iter_walk/test_agent_walk.py",
       "tools/source_digest.ml"
     ],
     "spike": [
