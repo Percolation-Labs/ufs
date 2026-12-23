@@ -165,3 +165,7 @@ Monday, and Tuesday?"* takes four focused HTTP turns:
      false-positive `cve-2026-4199`, `cve-2026-4204`
    - `T3` Tuesday (`known_at=39`): `cve-2026-4199` cleanly disappears from
      vector hits while its `retracted` provenance stays visible on `/v1/graph`.
+
+For measured RAM/disk/latency baselines, write vs. read embedding costs, and
+scaling thresholds across deployment options, see
+[docs/cost-and-capacity-planning.md](../../docs/cost-and-capacity-planning.md).

@@ -159,6 +159,10 @@ agents start from [AGENTS.md](AGENTS.md) and the [engineering culture](docs/cult
 - [Grants-based security design](docs/raft-security-grants-design.md):
   UF grants model mapped onto Recollect HTTP endpoints (`--auth-mode dev-hs256`,
   `--admin-port`, `recollect_raft token` shipped on `main`) and Raft peer mTLS.
+- [Cost and capacity planning](docs/cost-and-capacity-planning.md):
+  measured `Vector_index` RAM/disk/latency baselines, write vs. read embedding
+  and LLM token costs, and deployment comparison across `ufs` v0, segment-aligned
+  S3 IVF sidecars, serverless vector stores, and RAM-resident HNSW.
 - [Architecture monograph (Download HTML)](docs/recollect-architecture.html): scope, boundaries,
   illustrative temporal trace and delivery gates.
 - [System elements and contracts](docs/system-elements.md): responsibility boundaries,
