@@ -5,7 +5,9 @@ open Recollect
 
 val sql_str : string -> string
 val sql_opt_i64 : int64 option -> string
-val entity_table : string -> string
+val schema_ident : string -> string
+val qualified_table : schema:string -> string -> string
+val entity_table : schema:string -> string -> string
 val refs_to_json : Frame.ref_edge list -> string
 
 val req_str : (string * Http_json.json) list -> string -> (string, string) result

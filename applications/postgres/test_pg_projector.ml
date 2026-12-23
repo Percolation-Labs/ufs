@@ -115,7 +115,7 @@ module Mirror = struct
     let stmts = String.split_on_char ';' trimmed |> List.map String.trim in
     List.iter
       (fun st ->
-        if String.starts_with ~prefix:"INSERT INTO recollect_entities " st then (
+        if String.starts_with ~prefix:"INSERT INTO recollect.entities " st then (
           match values_of st with
           | lin :: stm :: et :: k :: _ep :: rev :: lsn :: _vf :: _vt :: _kd :: _sc :: _au :: pay :: _ ->
               let lsn64 = Int64.of_string lsn and rev64 = Int64.of_string rev in
@@ -129,22 +129,22 @@ module Mirror = struct
                 (match Hashtbl.find_opt m.entities key with
                 | Some prev when prev.lsn >= lsn64 -> ()
                 | _ -> Hashtbl.replace m.entities key { rev = rev64; lsn = lsn64; payload = pay })
-          | _ -> failwith "unexpected recollect_entities VALUES")
-        else if String.starts_with ~prefix:"INSERT INTO recollect_feed_log " st then (
+          | _ -> failwith "unexpected recollect.entities VALUES")
+        else if String.starts_with ~prefix:"INSERT INTO recollect.feed_log " st then (
           match values_of st with
           | lin :: stm :: lsn :: _ep :: _rv :: _et :: _k :: kd :: _ ->
               let key = (lin, stm, Int64.of_string lsn) in
               if not (Hashtbl.mem m.feed_log key) then Hashtbl.replace m.feed_log key kd
-          | _ -> failwith "unexpected recollect_feed_log VALUES")
-        else if String.starts_with ~prefix:"INSERT INTO recollect_feed_cursor " st then (
+          | _ -> failwith "unexpected recollect.feed_log VALUES")
+        else if String.starts_with ~prefix:"INSERT INTO recollect.feed_cursor " st then (
           match values_of st with
           | lin :: stm :: lsn :: cnt :: _ ->
               let lsn64 = Int64.of_string lsn and cnt64 = Int64.of_string cnt in
               (match Hashtbl.find_opt m.cursors (lin, stm) with
               | Some (prev_lsn, _) when prev_lsn >= lsn64 -> ()
               | _ -> Hashtbl.replace m.cursors (lin, stm) (lsn64, cnt64))
-          | _ -> failwith "unexpected recollect_feed_cursor VALUES")
-        else if String.starts_with ~prefix:"DELETE FROM recollect_entities WHERE " st then (
+          | _ -> failwith "unexpected recollect.feed_cursor VALUES")
+        else if String.starts_with ~prefix:"DELETE FROM recollect.entities WHERE " st then (
           match extract_quoted st with
           | [ lin; stm; et; k ] when contains_substring ~needle:"AND lsn < " st ->
               let lim = trailing_int64 st in
@@ -161,14 +161,14 @@ module Mirror = struct
                 if l = lin && s = stm then key :: acc else acc) m.entities [] in
               List.iter (Hashtbl.remove m.entities) rm
           | _ -> ())
-        else if String.starts_with ~prefix:"DELETE FROM recollect_feed_log WHERE " st then (
+        else if String.starts_with ~prefix:"DELETE FROM recollect.feed_log WHERE " st then (
           match extract_quoted st with
           | [ lin; stm ] ->
               let rm = Hashtbl.fold (fun ((l, s, _) as key) _ acc ->
                 if l = lin && s = stm then key :: acc else acc) m.feed_log [] in
               List.iter (Hashtbl.remove m.feed_log) rm
           | _ -> ())
-        else if String.starts_with ~prefix:"DELETE FROM recollect_feed_cursor WHERE " st then (
+        else if String.starts_with ~prefix:"DELETE FROM recollect.feed_cursor WHERE " st then (
           match extract_quoted st with
           | [ lin; stm ] -> Hashtbl.remove m.cursors (lin, stm)
           | _ -> ()))
@@ -251,30 +251,32 @@ let test_continuous_feed dir =
   (* 2. Incremental Live, update, Tombstone, Retract & atomic cursor *)
   let mirror_inc = Mirror.create () in
   let c0 = Pg_feed.empty_cursor () in
-  let b1 = must_ok "batch1" (Pg_feed.apply_delta ~cursor:c0 ~frames:[ f1; f2 ] ~apply_sql:(Mirror.apply mirror_inc)) in
+  let b1 = must_ok "batch1" (Pg_feed.apply_delta ~cursor:c0 ~frames:[ f1; f2 ] ~apply_sql:(Mirror.apply mirror_inc) ()) in
   check (b1.next_cursor.lineage = "lin-feed" && b1.next_cursor.last_lsn = 2L && b1.next_cursor.applied_frames = 2L)
     "batch1 adopted lineage and advanced cursor";
-  check (contains_substring ~needle:"WHERE recollect_entities.lsn < EXCLUDED.lsn;" b1.sql) "monotonic LSN guard";
-  check (contains_substring ~needle:"recollect_messages" b1.sql) "recollect_messages view present";
-  check (contains_substring ~needle:"recollect_feed_cursor" b1.sql) "cursor updated in same tx";
-  let cur_pos = Option.get (index_sub ~needle:"INSERT INTO recollect_feed_cursor" b1.sql) in
+  check (contains_substring ~needle:"CREATE SCHEMA IF NOT EXISTS recollect;" b1.sql) "recollect schema created";
+  check (contains_substring ~needle:"WHERE recollect.entities.lsn < EXCLUDED.lsn;" b1.sql) "monotonic LSN guard";
+  check (contains_substring ~needle:"CREATE TABLE IF NOT EXISTS recollect.message" b1.sql) "clean per-type table inside schema";
+  check (contains_substring ~needle:"CREATE OR REPLACE VIEW recollect.refs" b1.sql) "recollect.refs view present";
+  check (contains_substring ~needle:"recollect.feed_cursor" b1.sql) "cursor updated in same tx";
+  let cur_pos = Option.get (index_sub ~needle:"INSERT INTO recollect.feed_cursor" b1.sql) in
   let com_pos = Option.get (index_sub ~needle:"COMMIT;" b1.sql) in
   check (cur_pos < com_pos) "cursor advance must occur before COMMIT";
-  let b2 = must_ok "batch2" (Pg_feed.apply_delta ~cursor:b1.next_cursor ~frames:[ f3; f4 ] ~apply_sql:(Mirror.apply mirror_inc)) in
-  let b3 = must_ok "batch3" (Pg_feed.apply_delta ~cursor:b2.next_cursor ~frames:[ f5 ] ~apply_sql:(Mirror.apply mirror_inc)) in
-  check (contains_substring ~needle:"DELETE FROM recollect_entities" b3.sql && contains_substring ~needle:"AND lsn < 5;" b3.sql)
+  let b2 = must_ok "batch2" (Pg_feed.apply_delta ~cursor:b1.next_cursor ~frames:[ f3; f4 ] ~apply_sql:(Mirror.apply mirror_inc) ()) in
+  let b3 = must_ok "batch3" (Pg_feed.apply_delta ~cursor:b2.next_cursor ~frames:[ f5 ] ~apply_sql:(Mirror.apply mirror_inc) ()) in
+  check (contains_substring ~needle:"DELETE FROM recollect.entities" b3.sql && contains_substring ~needle:"AND lsn < 5;" b3.sql)
     "tombstone emits guarded DELETE";
-  let b4 = must_ok "batch4" (Pg_feed.apply_delta ~cursor:b3.next_cursor ~frames:[ f6 ] ~apply_sql:(Mirror.apply mirror_inc)) in
-  check (contains_substring ~needle:"DELETE FROM recollect_entities" b4.sql && contains_substring ~needle:"AND lsn = 4;" b4.sql)
+  let b4 = must_ok "batch4" (Pg_feed.apply_delta ~cursor:b3.next_cursor ~frames:[ f6 ] ~apply_sql:(Mirror.apply mirror_inc) ()) in
+  check (contains_substring ~needle:"DELETE FROM recollect.entities" b4.sql && contains_substring ~needle:"AND lsn = 4;" b4.sql)
     "retract emits targeted lsn DELETE";
   (* Idempotent re-application of older batch must not regress state *)
   ignore (must_ok "idempotent replay b1" (Mirror.apply mirror_inc b1.sql));
   (* 3. Fail-closed checks: lineage mismatch, non-monotonic LSN, failing sink *)
   let evil = Frame.make ~lineage:"lin-evil" ~stream:"pg.s1" ~epoch:1L ~lsn:7L ~prev_key_lsn:None ~rev:1L
     ~commit_ts_ms:700L ~valid_from_ms:700L ~entity_type:"message" ~key:"m" ~prev_frame_crc:0l "{}" in
-  must_err "lineage mismatch" (Pg_feed.generate_delta_sql ~cursor:b4.next_cursor ~frames:[ evil ]);
-  must_err "non-monotonic lsn" (Pg_feed.generate_delta_sql ~cursor:b4.next_cursor ~frames:[ f3 ]);
-  must_err "failing sink" (Pg_feed.apply_delta ~cursor:c0 ~frames:[ f1 ] ~apply_sql:(fun _ -> Error "pg down"));
+  must_err "lineage mismatch" (Pg_feed.generate_delta_sql ~cursor:b4.next_cursor ~frames:[ evil ] ());
+  must_err "non-monotonic lsn" (Pg_feed.generate_delta_sql ~cursor:b4.next_cursor ~frames:[ f3 ] ());
+  must_err "failing sink" (Pg_feed.apply_delta ~cursor:c0 ~frames:[ f1 ] ~apply_sql:(fun _ -> Error "pg down") ());
   (* 4. SQL-dir sink and atomic feed cursor persistence *)
   let sql_dir = Filename.concat dir "sql_batches" in
   let written = must_ok "write_sql_dir_sink" (Pg_feed.write_sql_dir_sink ~dir:sql_dir b2) in
@@ -285,7 +287,7 @@ let test_continuous_feed dir =
   (* 5. Drop-and-rebuild from LSN 0 converges to identical state *)
   let mirror_rb = Mirror.create () in
   Hashtbl.replace mirror_rb.entities ("lin-feed", "pg.s1", "message", "stale-row") { rev = 99L; lsn = 99L; payload = "stale" };
-  let rb = must_ok "rebuild" (Pg_feed.apply_rebuild ~stream:"pg.s1" ~frames:all_frames ~apply_sql:(Mirror.apply mirror_rb)) in
+  let rb = must_ok "rebuild" (Pg_feed.apply_rebuild ~stream:"pg.s1" ~frames:all_frames ~apply_sql:(Mirror.apply mirror_rb) ()) in
   check (rb.from_lsn = 0L && rb.to_lsn = 6L && rb.frame_count = 6) "rebuild metadata";
   let inc_ents, inc_logs, inc_curs = Mirror.snapshot_state mirror_inc in
   let rb_ents, rb_logs, rb_curs = Mirror.snapshot_state mirror_rb in

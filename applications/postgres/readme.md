@@ -14,13 +14,46 @@ Two pure-OCaml SQL projection modes are provided in `applications/postgres/`:
 
 1. **Continuous delta feed (`Pg_feed`)**: consumes committed frames from
    `GET /v1/replay?after_lsn=N&limit=M` and emits one atomic
-   `BEGIN; ... COMMIT;` PostgreSQL transaction per batch, updating
-   `recollect_entities`, per-entity-type tables, the `recollect_messages` view,
-   the immutable `recollect_feed_log` audit table, and `recollect_feed_cursor`
-   in the same transaction.
+   `BEGIN; ... COMMIT;` PostgreSQL transaction per batch into a dedicated
+   PostgreSQL schema (`--schema`, default `recollect`), updating
+   `recollect.entities`, clean per-entity-type tables (`recollect.<entity_type>`,
+   e.g. `recollect.agent`, `recollect.conversation`, `recollect.message`), the
+   `recollect.refs` graph-edge view, the immutable `recollect.feed_log` audit
+   table, and `recollect.feed_cursor` in the same transaction.
 2. **Bitemporal snapshot export (`Pg_projector`)**: consumes
    `GET /v1/reconstruct` and emits DDL + idempotent upserts for a point-in-time
    `(known_at, valid_at)` snapshot.
+
+## Schema & table control surface
+
+UFS core is intentionally schema-agnostic: it does not know about PostgreSQL
+tables or domain columns. In practice, you control the PostgreSQL shape at the
+application boundary in three progressive ways:
+
+1. **Choose the target schema (`--schema` / `PG_SCHEMA`)**: defaults to
+   `recollect` so projected tables (`recollect.agent`, `recollect.message`,
+   `recollect.entities`, `recollect.refs`) stay cleanly separated from `public`
+   without repetitive `recollect_` table prefixes. Reserved internal names
+   (`entities`, `feed_log`, `feed_cursor`, `refs`) are automatically prefixed
+   with `entity_` if a domain entity ever collides with them.
+2. **SQL views, materialized views, or triggers over `recollect.*`**: keep the
+   generic `Pg_feed` running untouched and create normalized domain views or
+   tables in `public` (or your app schema) that project `payload_text::jsonb`
+   into typed columns, foreign keys, or indexes:
+   ```sql
+   CREATE OR REPLACE VIEW public.messages AS
+   SELECT entity_key AS id,
+          payload_text::jsonb->>'thread_id' AS thread_id,
+          payload_text::jsonb->>'role' AS role,
+          payload_text::jsonb->>'content' AS content,
+          rev, lsn
+   FROM recollect.message;
+   ```
+3. **Custom domain projector on `GET /v1/replay`**: when you want bespoke
+   normalized tables, custom column types, `pgvector` embeddings, or selective
+   entity filtering, implement a thin consumer of `/v1/replay?after_lsn=N` that
+   maintains its own cursor inside the same SQL transaction. Because UFS is the
+   system of record, any PostgreSQL schema can be dropped and rebuilt from LSN `0`.
 
 ## Continuous `/v1/replay` feed
 

@@ -9,6 +9,7 @@
 #   UF_RECOLLECT_TOKEN   Bearer token when Recollect auth is enabled
 #   RECOLLECT_PROJECT    Path to recollect_project.exe
 #   FEED_CURSOR          Local JSON cursor path (default: ./recollect_feed_cursor.json)
+#   PG_SCHEMA            Target PostgreSQL schema (default: recollect)
 #   POLL_MS              Poll interval in ms (default: 500)
 set -eu
 
@@ -19,6 +20,7 @@ fi
 
 BIN="${RECOLLECT_PROJECT:-recollect_project.exe}"
 CURSOR="${FEED_CURSOR:-./recollect_feed_cursor.json}"
+SCHEMA="${PG_SCHEMA:-recollect}"
 POLL="${POLL_MS:-500}"
 BACKOFF=1
 STOP=0
@@ -26,7 +28,7 @@ STOP=0
 trap 'STOP=1' INT TERM
 
 while [ "$STOP" -eq 0 ]; do
-  if "$BIN" --follow --poll-ms "$POLL" --feed-cursor "$CURSOR" \
+  if "$BIN" --follow --schema "$SCHEMA" --poll-ms "$POLL" --feed-cursor "$CURSOR" \
     | psql "$DATABASE_URL" --quiet --no-psqlrc --set ON_ERROR_STOP=1; then
     BACKOFF=1
   else

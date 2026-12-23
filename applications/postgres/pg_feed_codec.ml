@@ -53,7 +53,16 @@ let sanitize_ident raw =
   let s = if s = "" then "unnamed" else match s.[0] with '0' .. '9' -> "t_" ^ s | _ -> s in
   if String.length s > 44 then String.sub s 0 44 else s
 
-let entity_table et = "recollect_entity_" ^ sanitize_ident et
+let reserved_tables = [ "entities"; "feed_log"; "feed_cursor"; "refs" ]
+
+let schema_ident raw = sanitize_ident raw
+
+let qualified_table ~schema name = schema_ident schema ^ "." ^ name
+
+let entity_table ~schema et =
+  let base = sanitize_ident et in
+  let name = if List.mem base reserved_tables then "entity_" ^ base else base in
+  qualified_table ~schema name
 
 let refs_to_json refs =
   let open Http_json in

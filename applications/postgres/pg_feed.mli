@@ -32,18 +32,26 @@ val parse_replay_json : string -> (Frame.t list * int64, string) result
     with any frame's [lineage]. *)
 
 val generate_delta_sql :
-  cursor:cursor -> frames:Frame.t list -> (batch_sql, string) result
+  ?schema:string ->
+  cursor:cursor ->
+  frames:Frame.t list ->
+  unit ->
+  (batch_sql, string) result
 (** Validate lineage/stream continuity and strictly monotonic
     [lsn > cursor.last_lsn], then emit one atomic [BEGIN; ... COMMIT;]
-    PostgreSQL transaction containing idempotent DDL, row mutations ([Live],
-    [Tombstone], [Retract]), immutable [recollect_feed_log] entries, and
-    [recollect_feed_cursor] advancement. *)
+    PostgreSQL transaction into [schema] (default ["recollect"]) containing
+    idempotent DDL, row mutations ([Live], [Tombstone], [Retract]), immutable
+    [<schema>.feed_log] entries, and [<schema>.feed_cursor] advancement. *)
 
 val generate_rebuild_sql :
-  stream:string -> frames:Frame.t list -> (batch_sql, string) result
+  ?schema:string ->
+  stream:string ->
+  frames:Frame.t list ->
+  unit ->
+  (batch_sql, string) result
 (** Emit one atomic [BEGIN; ... COMMIT;] PostgreSQL transaction that resets all
-    projected rows, audit rows, and cursor for [(lineage, stream)] and replays
-    [frames] from LSN [0]. *)
+    projected rows, audit rows, and cursor for [(lineage, stream)] in [schema]
+    (default ["recollect"]) and replays [frames] from LSN [0]. *)
 
 val save_feed_cursor : path:string -> cursor -> (unit, string) result
 (** Atomically persist [cursor] as JSON (tmp + [Unix.fsync] + [Unix.rename] +
@@ -58,17 +66,21 @@ val write_sql_dir_sink : dir:string -> batch_sql -> (string, string) result
     [batch.sql = ""]. *)
 
 val apply_delta :
+  ?schema:string ->
   cursor:cursor ->
   frames:Frame.t list ->
   apply_sql:(string -> (unit, string) result) ->
+  unit ->
   (batch_sql, string) result
 (** Generate a delta batch and invoke [apply_sql batch.sql] when non-empty.
     Returns [Ok batch] only if [apply_sql] succeeds. *)
 
 val apply_rebuild :
+  ?schema:string ->
   stream:string ->
   frames:Frame.t list ->
   apply_sql:(string -> (unit, string) result) ->
+  unit ->
   (batch_sql, string) result
 (** Generate a rebuild-from-0 batch and invoke [apply_sql batch.sql].
     Returns [Ok batch] only if [apply_sql] succeeds. *)

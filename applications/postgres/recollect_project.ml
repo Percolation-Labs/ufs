@@ -911,7 +911,7 @@ let log_feed_status ~sql_dir ~out msg =
   if sql_dir = None && out = "" then Printf.eprintf "%s\n%!" msg
   else Printf.printf "%s\n%!" msg
 
-let run_feed ~url ~out ~sql_dir ~feed_cursor ~limit ~poll_ms ~follow =
+let run_feed ~schema ~url ~out ~sql_dir ~feed_cursor ~limit ~poll_ms ~follow =
   if limit <= 0 then Error "--limit must be > 0"
   else if poll_ms < 0 then Error "--poll-ms must be >= 0"
   else
@@ -949,7 +949,7 @@ let run_feed ~url ~out ~sql_dir ~feed_cursor ~limit ~poll_ms ~follow =
         let* frames, committed_lsn =
           fetch_replay parsed_url ~after_lsn:cur.last_lsn ~limit
         in
-        let* batch = Pg_feed.generate_delta_sql ~cursor:cur ~frames in
+        let* batch = Pg_feed.generate_delta_sql ~schema ~cursor:cur ~frames () in
         let* () =
           if batch.frame_count = 0 then Ok ()
           else
@@ -961,10 +961,10 @@ let run_feed ~url ~out ~sql_dir ~feed_cursor ~limit ~poll_ms ~follow =
         if batch.frame_count > 0 || not follow then
           log_feed_status ~sql_dir ~out
             (Printf.sprintf
-               "recollect_project: feed ok url=%s lineage=%s stream=%s \
+               "recollect_project: feed ok url=%s schema=%s lineage=%s stream=%s \
                 from_lsn=%Ld to_lsn=%Ld frames=%d committed_lsn=%Ld \
                 applied_frames=%Ld"
-               url batch.next_cursor.lineage batch.next_cursor.stream
+               url schema batch.next_cursor.lineage batch.next_cursor.stream
                batch.from_lsn batch.to_lsn batch.frame_count committed_lsn
                batch.next_cursor.applied_frames);
         if (not follow) || !stop then Ok ()
@@ -975,7 +975,7 @@ let run_feed ~url ~out ~sql_dir ~feed_cursor ~limit ~poll_ms ~follow =
     in
     loop init_cursor
 
-let run_rebuild ~url ~out ~sql_dir ~feed_cursor ~limit =
+let run_rebuild ~schema ~url ~out ~sql_dir ~feed_cursor ~limit =
   if limit <= 0 then Error "--limit must be > 0"
   else
     let* parsed_url = parse_http_url url in
@@ -994,7 +994,7 @@ let run_rebuild ~url ~out ~sql_dir ~feed_cursor ~limit =
             else collect last acc'
     in
     let* all_frames = collect 0L [] in
-    let* batch = Pg_feed.generate_rebuild_sql ~stream:health.h_stream ~frames:all_frames in
+    let* batch = Pg_feed.generate_rebuild_sql ~schema ~stream:health.h_stream ~frames:all_frames () in
     let* () = sink_batch ~sql_dir ~out batch in
     let* () =
       match feed_cursor with
@@ -1003,8 +1003,8 @@ let run_rebuild ~url ~out ~sql_dir ~feed_cursor ~limit =
     in
     log_feed_status ~sql_dir ~out
       (Printf.sprintf
-         "recollect_project: rebuild ok url=%s lineage=%s stream=%s to_lsn=%Ld frames=%d"
-         url batch.next_cursor.lineage batch.next_cursor.stream batch.to_lsn
+         "recollect_project: rebuild ok url=%s schema=%s lineage=%s stream=%s to_lsn=%Ld frames=%d"
+         url schema batch.next_cursor.lineage batch.next_cursor.stream batch.to_lsn
          batch.frame_count);
     Ok ()
 
@@ -1026,6 +1026,7 @@ let () =
   let rebuild = ref false in
   let poll_ms = ref 500 in
   let limit = ref 256 in
+  let schema = ref "recollect" in
   let sql_dir = ref None in
   let feed_cursor = ref None in
   let set_i64 r s =
@@ -1047,6 +1048,7 @@ let () =
       ("--follow", Arg.Set follow, " Continuously poll /v1/replay and emit transactional delta SQL");
       ("--once", Arg.Set once, " Fetch and emit one /v1/replay delta batch and exit");
       ("--rebuild", Arg.Set rebuild, " Emit a full transactional rebuild-from-0 SQL script");
+      ("--schema", Arg.Set_string schema, "SCHEMA Target PostgreSQL schema for feed/rebuild (default: recollect)");
       ("--poll-ms", Arg.Set_int poll_ms, "MS Poll interval in milliseconds for --follow (default: 500)");
       ("--limit", Arg.Set_int limit, "N Max frames per /v1/replay batch (default: 256)");
       ("--sql-dir", Arg.String (fun s -> sql_dir := Some s), "DIR Directory sink writing batch-<from>-<to>.sql files");
@@ -1055,7 +1057,7 @@ let () =
   in
   let usage =
     "recollect_project --url http://127.0.0.1:7420 [--out <file.sql>] \
-     [--follow | --once | --rebuild] [--sql-dir <dir>] [--feed-cursor <file>]"
+     [--follow | --once | --rebuild] [--schema recollect] [--sql-dir <dir>] [--feed-cursor <file>]"
   in
   Arg.parse specs
     (fun anon ->
@@ -1071,9 +1073,9 @@ let () =
     exit 2);
   let res =
     if !rebuild then
-      run_rebuild ~url:!url ~out:!out ~sql_dir:!sql_dir ~feed_cursor:!feed_cursor ~limit:!limit
+      run_rebuild ~schema:!schema ~url:!url ~out:!out ~sql_dir:!sql_dir ~feed_cursor:!feed_cursor ~limit:!limit
     else if !follow || !once then
-      run_feed ~url:!url ~out:!out ~sql_dir:!sql_dir ~feed_cursor:!feed_cursor
+      run_feed ~schema:!schema ~url:!url ~out:!out ~sql_dir:!sql_dir ~feed_cursor:!feed_cursor
         ~limit:!limit ~poll_ms:!poll_ms ~follow:!follow
     else if !out = "" then (
       Printf.eprintf "recollect_project: --out <file.sql> is required\n%!";
