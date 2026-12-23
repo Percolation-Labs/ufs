@@ -147,10 +147,12 @@ agents start from [AGENTS.md](AGENTS.md) and the [engineering culture](docs/cult
 - [Kafka-throughput & playable temporal graph benchmark](applications/graph_bench/readme.md):
   batched supply-chain firehose ingest, forward `/v1/replay` graph construction,
   and bitemporal blast-radius + `Changed`/`Retracted` provenance playback.
-- [Zero-projection iterated agent graph walking](applications/iter_walk/readme.md):
-  orient (`/v1/catalog`), index retrieve (`/v1/index?q=...`), and bidirectional
-  node expand (`/v1/graph?direction=both`) directly over Recollect HTTP with
-  frontier backtracking, witness verification, and bitemporal rewind.
+- [Zero-projection iterated agent graph walking & vector predicates](applications/iter_walk/readme.md):
+  orient (`/v1/catalog`), enter via keyword or off-Raft quantized vector
+  similarity (`POST /v1/index/search`, with Google Gemini / OpenAI / offline
+  `/v1/replay` embeddings and hub-routing `POST /v1/graph/expand`), and walk
+  bidirectional `/v1/graph` neighborhoods directly over HTTP, LLM policy, or
+  stdio MCP (see [accepted v0 spec](proposals/vector-similarity-index.md)).
 - [KuzuDB temporal graph projector](applications/kuzu/readme.md):
   export any `(known_at, valid_at)` snapshot to KuzuDB node/rel/observation CSVs
   and executable `load.cypher` for multi-hop Cypher queries over historical time slices.

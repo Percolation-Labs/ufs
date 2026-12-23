@@ -113,3 +113,55 @@ python3 applications/iter_walk/embed_worker.py \
 python3 applications/iter_walk/agent_walk.py --mode mcp --url http://127.0.0.1:7420 \
   --embed-provider gemini --embed-model gemini-embedding-001@768
 ```
+
+### Worked end-to-end exploration trace (Cloud Forensics graph)
+
+You can run the exact same zero-projection agent walk against the 34-node /
+62-edge Cloud Production & Incident Forensics graph from
+[applications/kuzu](../kuzu/readme.md) — no KuzuDB or SQL projection needed:
+
+```sh
+# 1. Start Recollect and seed the 34-node / 62-edge forensics graph
+dune exec bin/recollectd.exe -- --dir /tmp/recollect-explore --port 7420 --stream main
+dune exec applications/kuzu/recollect_kuzu_seed.exe -- --url http://127.0.0.1:7420
+
+# 2. Build the off-Raft quantized sidecar via /v1/replay (swap --provider gemini --dims 768 with GEMINI_API_KEY)
+python3 applications/iter_walk/embed_worker.py \
+  --url http://127.0.0.1:7420 \
+  --fields title,summary,note,verdict,severity,env,oncall,domain,role \
+  --provider local-hash --dims 256 --once
+```
+
+Exploring the question *"Which on-call teams and compliance sign-offs were
+affected by the zero-day crypto outage, and what changed between Friday,
+Monday, and Tuesday?"* takes four focused HTTP turns:
+
+1. **Orient (`GET /v1/catalog`):** Discovers all 6 entity types (`advisory`,
+   `claim`, `incident`, `package`, `service`, `team`), their scalar fields, all
+   11 typed edge triples, and the derived vector space (`indexed_up_to_lsn=39`,
+   `32` binary bytes/vector).
+2. **Subtle vector way-in (`POST /v1/index/search`):** A naive keyword probe
+   `q=zero-day crypto outage` returns `0` matches (the advisory says *"Remote
+   memory disclosure in TLS handshake"*). A likeness query lands #1
+   (`score=0.908`, `unindexed_tail_count=0`) straight on
+   `advisory:cve-2026-4109` (`cvss=98`).
+3. **Bidirectional node expand (`GET /v1/graph`):** Expanding `cve-2026-4109`
+   (`direction=both, depth=1`) discloses `incident:inc-2041` (`sev1`, 47 min)
+   and `package:pkg-openssl-ffi` (`3.1.0`). Walking incoming edges 4 hops from
+   `pkg-openssl-ffi` exposes the transitive blast radius across 7 services,
+   shows `claim:signoff-soc2-q4` citing `pkg-openssl-ffi` and `svc-checkout`,
+   and flags `incident:inc-2043` / `claim:triage-2043` with a `retracted`
+   observation on `advisory:cve-2026-4199`.
+4. **Hydrate, pin drift & bitemporal vector rewind (`GET /v1/entity`,
+   `GET /v1/history`, `POST /v1/index/search`):** Following `owned_by` hydrates
+   the on-call owners (`team-payments` → `priya@corp`, `team-platform` →
+   `elena@corp`). Checking `signoff-soc2-q4` at `valid_at=2500` surfaces
+   `changed` (`rev 1 -> 2`) observations from the emergency `3.1.1-sec1` patch,
+   and `/v1/history` confirms `cve-2026-4199` was retracted as a false positive.
+   Re-running the exact same vector query at `valid_at=1500` across all three
+   landmarks proves zero temporal leakage without ever mutating `vectors.rcl`:
+   - `T1` Friday (`known_at=28`): `[]` (`0` candidates scored)
+   - `T2` Monday (`known_at=38`): `cve-2026-4109` (0.908), `cve-2026-4115`,
+     false-positive `cve-2026-4199`, `cve-2026-4204`
+   - `T3` Tuesday (`known_at=39`): `cve-2026-4199` cleanly disappears from
+     vector hits while its `retracted` provenance stays visible on `/v1/graph`.

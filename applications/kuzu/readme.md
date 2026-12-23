@@ -50,6 +50,30 @@ docker run -d --name kuzu-recollect-explorer -p 8011:8000 \
 # Stop when done: docker rm -f kuzu-recollect-explorer
 ```
 
+## Or walk this exact graph directly without projecting to Kuzu
+
+If an agent needs to investigate this same forensics dataset interactively
+without exporting CSVs or running KuzuDB, Recollect's HTTP walking and vector
+predicate endpoints (`/v1/catalog`, `POST /v1/index/search`,
+`GET /v1/graph?direction=both`, `/v1/entity`, `/v1/history`) let it enter via
+semantic likeness (Google Gemini, OpenAI/Ollama, or offline `local-hash`) and
+traverse the live bitemporal log directly:
+
+```sh
+# Populate the off-Raft quantized vector sidecar via /v1/replay
+python3 applications/iter_walk/embed_worker.py \
+  --url http://127.0.0.1:7420 \
+  --fields title,summary,note,verdict,severity,env,oncall,domain,role \
+  --provider local-hash --dims 256 --once
+
+# Connect an LLM or MCP client directly to Recollect (no Kuzu projection)
+python3 applications/iter_walk/agent_walk.py --mode mcp --url http://127.0.0.1:7420
+```
+
+See [applications/iter_walk/readme.md](../iter_walk/readme.md) for the full
+4-turn worked exploration trace (including `T1`/`T2`/`T3` bitemporal vector
+rewind, pin drift, and retraction pruning) and Google Gemini embedding options.
+
 ### Example analytical Cypher queries
 
 ```cypher
