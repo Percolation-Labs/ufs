@@ -61,3 +61,31 @@ dune exec applications/iter_walk/recollect_walk.exe -- --url http://127.0.0.1:74
 dune exec applications/iter_walk/recollect_walk.exe -- \
   --url http://127.0.0.1:7420 --probe "checkout latency" --valid-at 2500 --budget 10
 ```
+
+## Run with a real LLM policy (`π`) or as an MCP server
+
+`agent_walk.py` (zero external Python dependencies) wraps the 5 Recollect HTTP
+walk endpoints (`recollect_catalog`, `recollect_index`, `recollect_expand`,
+`recollect_entity`, `recollect_history`) in two modes:
+
+- **LLM policy mode (`--mode llm`):** Supports OpenAI-compatible APIs (OpenAI,
+  OpenRouter, Groq, Ollama), Anthropic (`ANTHROPIC_API_KEY`), and Gemini
+  (`GEMINI_API_KEY`). Enforces a hard Recollect tool-call `--budget` (returning
+  `INCOMPLETE` with the remaining frontier on exhaustion) and verifies every
+  claimed `(entity_type, key, rev, lsn)` witness against actual HTTP reads
+  before accepting `COMPLETE`.
+- **Stdio MCP server (`--mode mcp`):** Standard JSON-RPC 2.0 MCP server so
+  Claude Code, Codex, Claude Desktop, or Antigravity can walk any live Recollect
+  store directly without SQL/graph-DB projection.
+
+```sh
+# Real LLM walk (auto-detects OPENAI_API_KEY, ANTHROPIC_API_KEY, or GEMINI_API_KEY;
+# or point --base-url at local Ollama e.g. http://127.0.0.1:11434/v1)
+python3 applications/iter_walk/agent_walk.py \
+  --mode llm --url http://127.0.0.1:7420 --valid-at 2500 --budget 12 \
+  --question "Why is checkout experiencing latency spikes and what approved decision governs the compromised package?"
+
+# Launch as a stdio MCP server (optionally pinned to --known-at / --valid-at)
+python3 applications/iter_walk/agent_walk.py \
+  --mode mcp --url http://127.0.0.1:7420
+```

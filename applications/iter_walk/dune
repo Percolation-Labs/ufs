@@ -13,3 +13,15 @@
  (modules test_iter_walk)
  (libraries recollect recollect_walk_lib unix)
  (deps ../../bin/recollectd.exe recollect_walk.exe))
+
+(rule
+ (alias runtest)
+ (deps
+  ../../bin/recollectd.exe
+  recollect_walk.exe
+  agent_walk.py
+  test_agent_walk.py)
+ (action
+  (setenv RECOLLECTD_EXE ../../bin/recollectd.exe
+   (setenv RECOLLECT_WALK_EXE ./recollect_walk.exe
+    (run python3 test_agent_walk.py)))))
