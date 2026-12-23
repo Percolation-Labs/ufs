@@ -84,7 +84,7 @@ let append_live store ~req ~ts ~valid_from ?valid_to ~entity_type ~key
          author = "test";
          basis = [];
          refs;
-         payload;
+         payload; expected_rev = None; expected_lsn = None;
        })
 
 let append_tombstone store ~req ~ts ~valid_from ~entity_type ~key =
@@ -102,7 +102,7 @@ let append_tombstone store ~req ~ts ~valid_from ~entity_type ~key =
          author = "test";
          basis = [];
          refs = [];
-         payload = "";
+         payload = ""; expected_rev = None; expected_lsn = None;
        })
 
 let append_retract store ~req ~ts ~valid_from ~entity_type ~key ~target_lsn =
@@ -120,7 +120,7 @@ let append_retract store ~req ~ts ~valid_from ~entity_type ~key ~target_lsn =
          author = "test";
          basis = [];
          refs = [];
-         payload = "";
+         payload = ""; expected_rev = None; expected_lsn = None;
        })
 
 let frame_triples frames =

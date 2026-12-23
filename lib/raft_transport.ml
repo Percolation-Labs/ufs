@@ -19,7 +19,7 @@ type handlers = {
   on_message : Raft_core.message -> unit;
   on_manifest_req : digest:string -> (Raft_snapshot.manifest, string) result;
   on_chunk_req : segment:int -> offset:int -> length:int -> (string, string) result;
-  on_forward_append : Disk_store.append_input list -> Disk_store.append_outcome list;
+  on_forward_append : ?atomic:bool -> Disk_store.append_input list -> Disk_store.append_outcome list;
 }
 
 type peer_sender = {
@@ -146,8 +146,8 @@ let handle_inbound stop_flag get_faults on_peer_ip handlers fd peer_addr =
                 reply tag_snap_chunk_resp resp
             | Ok (tag, payload) when tag = tag_forward_append_req ->
                 let resp =
-                  Result.map (fun xs -> encode_outcomes (handlers.on_forward_append xs))
-                    (Raft_command.decode_batch payload)
+                  Result.map (fun (atomic, xs) -> encode_outcomes (handlers.on_forward_append ~atomic xs))
+                    (Raft_command.decode_batch_full payload)
                 in
                 reply tag_forward_append_resp resp
             | Ok _ -> ()
@@ -281,8 +281,8 @@ let fetch_chunk t ~peer_id ~segment ~offset ~length =
   rpc_call t ~peer_id ~timeout_s:3.0 ~req_tag:tag_snap_chunk_req ~resp_tag:tag_snap_chunk_resp
     (encode_chunk_req ~segment ~offset ~length)
 
-let forward_append t ~peer_id inputs =
-  Result.bind (Raft_command.encode_batch inputs) (fun raw ->
+let forward_append t ?atomic ~peer_id inputs =
+  Result.bind (Raft_command.encode_batch ?atomic inputs) (fun raw ->
       Result.bind
         (rpc_call t ~peer_id ~timeout_s:3.0 ~req_tag:tag_forward_append_req ~resp_tag:tag_forward_append_resp raw)
         decode_outcomes)

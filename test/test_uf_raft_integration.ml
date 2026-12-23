@@ -88,7 +88,7 @@ let test_bounded_retry_table () =
           let mk i =
             { Disk_store.request_id = Printf.sprintf "r-%d" i; commit_ts_ms = 1L; valid_from_ms = 1L;
               valid_to_ms = None; entity_type = "k"; key = Printf.sprintf "k%d" i; kind = Frame.Live;
-              schema = "s@1"; author = "a"; basis = []; refs = []; payload = Printf.sprintf "v%d" i }
+              schema = "s@1"; author = "a"; basis = []; refs = []; payload = Printf.sprintf "v%d" i; expected_rev = None; expected_lsn = None }
           in
           ignore (Disk_store.append st (mk 1));
           ignore (Disk_store.append st (mk 2));

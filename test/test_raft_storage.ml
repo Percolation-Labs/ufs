@@ -25,7 +25,7 @@ let mk_input ?(req = "req-1") ?(ts = 1000L) ?(payload = {|{"v":1}|}) key : Disk_
     author = "uf:test";
     basis = [];
     refs = [];
-    payload;
+    payload; expected_rev = None; expected_lsn = None;
   }
 
 let test_raft_wal_durability_and_fail_closed () =

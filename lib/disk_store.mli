@@ -33,6 +33,8 @@ type append_input = {
   basis : Frame.cursor list;  (** Declared read basis; [[]] if none. *)
   refs : Frame.ref_edge list;
   payload : string;
+  expected_rev : int64 option;
+  expected_lsn : int64 option;
 }
 
 type append_outcome =
@@ -90,14 +92,18 @@ val append : t -> append_input -> append_outcome
     conflicting payload retries return [Rejected]. Missing schema or author, or
     an invalid basis cursor, is [Rejected] before any write. *)
 
-val append_batch : t -> append_input list -> append_outcome list
+val append_batch : t -> ?atomic:bool -> append_input list -> append_outcome list
 (** Append a batch sequentially with one descriptor/sync per touched segment,
     followed by one atomic extent-vector publication. Handles intra-batch and
-    cross-batch deduplication, payload conflict detection, and capacity
-    admission cleanly; returns outcomes in input order. *)
+    cross-batch deduplication, payload conflict detection, conditional
+    [expected_rev]/[expected_lsn] checks, and capacity admission cleanly;
+    returns outcomes in input order. When [atomic] is [true] (default [false]),
+    any rejection or capacity refusal aborts the entire batch with zero writes
+    and returns [Rejected] for every slot. *)
 
 val apply_raft_batch :
   t ->
+  ?atomic:bool ->
   raft_index:int64 ->
   raft_term:int64 ->
   append_input list ->

@@ -16,7 +16,7 @@ let append store id key kind payload =
       author = "test";
       basis = [];
       refs = [];
-      payload;
+      payload; expected_rev = None; expected_lsn = None;
     }
   in
   match Disk_store.append store input with
@@ -55,7 +55,7 @@ let bulk_boundary store live =
            author = "test";
            basis = [];
            refs = [];
-           payload = "status=open";
+           payload = "status=open"; expected_rev = None; expected_lsn = None;
          }
           : Disk_store.append_input))
   in

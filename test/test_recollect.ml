@@ -587,7 +587,7 @@ let test_disk_store_durability_and_torn_tail () =
           author = "test";
           basis = [];
           refs = [];
-          payload = "alpha";
+          payload = "alpha"; expected_rev = None; expected_lsn = None;
         }
       in
       let inp2 : Disk_store.append_input =
@@ -603,7 +603,7 @@ let test_disk_store_durability_and_torn_tail () =
           author = "test";
           basis = [];
           refs = [];
-          payload = "beta";
+          payload = "beta"; expected_rev = None; expected_lsn = None;
         }
       in
       let inp1_conflict = { inp1 with payload = "alpha-mutated" } in
@@ -682,7 +682,7 @@ let test_disk_store_durability_and_torn_tail () =
                author = "test";
                basis = [];
                refs = [];
-               payload = "gamma";
+               payload = "gamma"; expected_rev = None; expected_lsn = None;
              })
       in
       check (r_post.lsn = 3L && r_post.rev = 3L) "post-recovery append must succeed at LSN 3";
@@ -707,7 +707,7 @@ let test_disk_store_durability_and_torn_tail () =
              author = "test";
              basis = [];
              refs = [];
-             payload = String.make 512 'Z';
+             payload = String.make 512 'Z'; expected_rev = None; expected_lsn = None;
            }
        with
       | Disk_store.Rejected "storage_full" -> ()
@@ -753,7 +753,7 @@ let test_single_key_bitemporal_lookup_and_prefix_scan () =
                   author = "test";
                   basis = [];
                   refs = [];
-                  payload;
+                  payload; expected_rev = None; expected_lsn = None;
                 }
             with
             | Disk_store.Committed r -> r
@@ -775,7 +775,7 @@ let test_single_key_bitemporal_lookup_and_prefix_scan () =
                   author = "test";
                   basis = [];
                   refs = [];
-                  payload = "ok";
+                  payload = "ok"; expected_rev = None; expected_lsn = None;
                 })
           in
           ignore (Disk_store.append_batch store noise);

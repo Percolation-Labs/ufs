@@ -1,6 +1,6 @@
 (library
  (name recollect_postgres)
- (modules pg_projector)
+ (modules pg_projector pg_feed_codec pg_feed)
  (libraries recollect unix))
 
 (executable

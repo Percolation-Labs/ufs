@@ -118,7 +118,7 @@ let test_break_1_store_ahead_of_wal_crash () =
     let inp : Disk_store.append_input = {
       request_id = "r1"; commit_ts_ms = 1L; valid_from_ms = 1L; valid_to_ms = None;
       entity_type = "k"; key = "k1"; kind = Frame.Live; schema = "s@1"; author = "a";
-      basis = []; refs = []; payload = "v1" } in
+      basis = []; refs = []; payload = "v1"; expected_rev = None; expected_lsn = None } in
     ignore (Disk_store.apply_raft_batch st ~raft_index:50L ~raft_term:3L [ inp ]);
     Disk_store.close st;
     (* WAL is still at commit=0 (simulating crash between install_snapshot and Raft_wal.persist) *)

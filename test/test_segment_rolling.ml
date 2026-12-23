@@ -15,7 +15,7 @@ let input id : Disk_store.append_input =
     author = "test";
     basis = [];
     refs = [];
-    payload = String.make 80 'x';
+    payload = String.make 80 'x'; expected_rev = None; expected_lsn = None;
   }
 
 let committed = function

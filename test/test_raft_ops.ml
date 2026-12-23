@@ -141,7 +141,7 @@ let test_ready_otel_and_concurrent_waiters () =
               let inp : Disk_store.append_input =
                 { request_id = "dup-inflight-1"; commit_ts_ms = 1000L; valid_from_ms = 1000L;
                   valid_to_ms = None; entity_type = "item"; key = "same-req"; kind = Frame.Live;
-                  schema = "uf.ops:test@1"; author = "test:ops"; basis = []; refs = []; payload = "hello-concurrent" }
+                  schema = "uf.ops:test@1"; author = "test:ops"; basis = []; refs = []; payload = "hello-concurrent"; expected_rev = None; expected_lsn = None }
               in
               let results = Array.make 4 None in
               let threads = Array.init 4 (fun i -> Thread.create (fun () -> results.(i) <- Some (Raft_node.append node inp)) ()) in

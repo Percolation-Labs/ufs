@@ -202,15 +202,15 @@ let apply_entry t (e : entry) =
   if e.index > t.applied then
     match e.kind with
     | Normal raw -> (
-        match Raft_command.decode_batch raw with
+        match Raft_command.decode_batch_full raw with
         | Error _ ->
             ignore (with_store t (fun s -> Disk_store.apply_raft_batch s ~raft_index:e.index ~raft_term:e.term []));
             t.applied <- e.index;
             t.applied_term <- e.term
-        | Ok inputs ->
+        | Ok (atomic, inputs) ->
             let outcomes =
               with_store t (fun s ->
-                  Disk_store.apply_raft_batch s ~raft_index:e.index ~raft_term:e.term inputs)
+                  Disk_store.apply_raft_batch s ~atomic ~raft_index:e.index ~raft_term:e.term inputs)
             in
             t.applied <- e.index;
             t.applied_term <- e.term;

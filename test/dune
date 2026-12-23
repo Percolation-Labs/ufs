@@ -122,6 +122,17 @@
  (deps ../bin/recollectd.exe))
 
 (test
+ (name test_conditional_append)
+ (modules test_conditional_append)
+ (libraries recollect unix))
+
+(test
+ (name test_lifeline)
+ (modules test_lifeline)
+ (libraries recollect unix threads)
+ (deps ../bin/recollectd.exe))
+
+(test
  (name test_source_limits)
  (modules test_source_limits)
  (deps

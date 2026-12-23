@@ -24,7 +24,7 @@ let append store ~id ~valid_from ?valid_to ~entity_type ~key ?(kind = Frame.Live
     {
       request_id = id; commit_ts_ms = valid_from; valid_from_ms = valid_from;
       valid_to_ms = valid_to; entity_type; key; kind; schema = "walk.test@1";
-      author = "tester"; basis = []; refs; payload;
+      author = "tester"; basis = []; refs; payload; expected_rev = None; expected_lsn = None;
     }
   in
   match Disk_store.append store input with

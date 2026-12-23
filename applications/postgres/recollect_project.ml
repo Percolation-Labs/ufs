@@ -861,6 +861,140 @@ let run ~url ~out ~known_at ~valid_at ~cursor ~verify ~policy_str =
   print_newline ();
   Ok ()
 
+let fetch_health parsed_url =
+  let* status, body = http_get parsed_url "/health" in
+  let* () =
+    if status = 200 then Ok ()
+    else Error (Printf.sprintf "GET /health returned HTTP %d: %s" status body)
+  in
+  decode_health body
+
+let fetch_replay parsed_url ~after_lsn ~limit =
+  let path = Printf.sprintf "/v1/replay?after_lsn=%Ld&limit=%d" after_lsn limit in
+  let* status, body = http_get parsed_url path in
+  let* () =
+    if status = 200 then Ok ()
+    else Error (Printf.sprintf "GET %s returned HTTP %d: %s" path status body)
+  in
+  Pg_feed.parse_replay_json body
+
+let sink_batch ~sql_dir ~out (batch : Pg_feed.batch_sql) =
+  if batch.sql = "" then Ok ()
+  else
+    let* () =
+      match sql_dir with
+      | None -> Ok ()
+      | Some dir ->
+          let* _ = Pg_feed.write_sql_dir_sink ~dir batch in
+          Ok ()
+    in
+    let* () = if out = "" then Ok () else atomic_write_sql ~path:out batch.sql in
+    if sql_dir = None && out = "" then (
+      print_string batch.sql;
+      flush stdout);
+    Ok ()
+
+let log_feed_status ~sql_dir ~out msg =
+  if sql_dir = None && out = "" then Printf.eprintf "%s\n%!" msg
+  else Printf.printf "%s\n%!" msg
+
+let run_feed ~url ~out ~sql_dir ~feed_cursor ~limit ~poll_ms ~follow =
+  if limit <= 0 then Error "--limit must be > 0"
+  else if poll_ms < 0 then Error "--poll-ms must be >= 0"
+  else
+    let* parsed_url = parse_http_url url in
+    let* health = fetch_health parsed_url in
+    let* init_cursor =
+      match feed_cursor with
+      | None ->
+          Ok (Pg_feed.empty_cursor ~lineage:health.h_lineage ~stream:health.h_stream ())
+      | Some path -> (
+          match Pg_feed.load_feed_cursor ~path with
+          | None ->
+              Ok (Pg_feed.empty_cursor ~lineage:health.h_lineage ~stream:health.h_stream ())
+          | Some (c : Pg_feed.cursor) ->
+              if c.lineage <> "" && c.lineage <> health.h_lineage then
+                Error
+                  (Printf.sprintf
+                     "feed cursor %s belongs to lineage %s, refusing to mix with %s"
+                     path c.lineage health.h_lineage)
+              else if c.stream <> "" && c.stream <> health.h_stream then
+                Error
+                  (Printf.sprintf
+                     "feed cursor %s belongs to stream %s, refusing to mix with %s"
+                     path c.stream health.h_stream)
+              else Ok c)
+    in
+    let stop = ref false in
+    if follow then (
+      let on_sig _ = stop := true in
+      Sys.set_signal Sys.sigint (Sys.Signal_handle on_sig);
+      Sys.set_signal Sys.sigterm (Sys.Signal_handle on_sig));
+    let rec loop (cur : Pg_feed.cursor) =
+      if !stop then Ok ()
+      else
+        let* frames, committed_lsn =
+          fetch_replay parsed_url ~after_lsn:cur.last_lsn ~limit
+        in
+        let* batch = Pg_feed.generate_delta_sql ~cursor:cur ~frames in
+        let* () =
+          if batch.frame_count = 0 then Ok ()
+          else
+            let* () = sink_batch ~sql_dir ~out batch in
+            match feed_cursor with
+            | None -> Ok ()
+            | Some path -> Pg_feed.save_feed_cursor ~path batch.next_cursor
+        in
+        if batch.frame_count > 0 || not follow then
+          log_feed_status ~sql_dir ~out
+            (Printf.sprintf
+               "recollect_project: feed ok url=%s lineage=%s stream=%s \
+                from_lsn=%Ld to_lsn=%Ld frames=%d committed_lsn=%Ld \
+                applied_frames=%Ld"
+               url batch.next_cursor.lineage batch.next_cursor.stream
+               batch.from_lsn batch.to_lsn batch.frame_count committed_lsn
+               batch.next_cursor.applied_frames);
+        if (not follow) || !stop then Ok ()
+        else (
+          if batch.frame_count = 0 || batch.to_lsn >= committed_lsn then
+            Unix.sleepf (float_of_int poll_ms /. 1000.0);
+          loop batch.next_cursor)
+    in
+    loop init_cursor
+
+let run_rebuild ~url ~out ~sql_dir ~feed_cursor ~limit =
+  if limit <= 0 then Error "--limit must be > 0"
+  else
+    let* parsed_url = parse_http_url url in
+    let* health = fetch_health parsed_url in
+    let rec collect after_lsn acc =
+      let* frames, _committed_lsn = fetch_replay parsed_url ~after_lsn ~limit in
+      match frames with
+      | [] -> Ok (List.rev acc)
+      | _ ->
+          let last = List.fold_left (fun _ (f : Frame.t) -> f.lsn) after_lsn frames in
+          if last <= after_lsn then
+            Error (Printf.sprintf "replay did not advance past lsn %Ld" after_lsn)
+          else
+            let acc' = List.rev_append frames acc in
+            if List.length frames < limit then Ok (List.rev acc')
+            else collect last acc'
+    in
+    let* all_frames = collect 0L [] in
+    let* batch = Pg_feed.generate_rebuild_sql ~stream:health.h_stream ~frames:all_frames in
+    let* () = sink_batch ~sql_dir ~out batch in
+    let* () =
+      match feed_cursor with
+      | None -> Ok ()
+      | Some path -> Pg_feed.save_feed_cursor ~path batch.next_cursor
+    in
+    log_feed_status ~sql_dir ~out
+      (Printf.sprintf
+         "recollect_project: rebuild ok url=%s lineage=%s stream=%s to_lsn=%Ld frames=%d"
+         url batch.next_cursor.lineage batch.next_cursor.stream batch.to_lsn
+         batch.frame_count);
+    Ok ()
+
 let () =
   let url = ref "http://127.0.0.1:7420" in
   let out = ref "" in
@@ -869,6 +1003,13 @@ let () =
   let cursor = ref None in
   let verify = ref false in
   let policy = ref "reappear" in
+  let follow = ref false in
+  let once = ref false in
+  let rebuild = ref false in
+  let poll_ms = ref 500 in
+  let limit = ref 256 in
+  let sql_dir = ref None in
+  let feed_cursor = ref None in
   let set_i64 r s =
     match Int64.of_string_opt s with
     | Some v -> r := Some v
@@ -877,33 +1018,53 @@ let () =
   let specs =
     [
       ("--url", Arg.Set_string url, "URL recollectd base URL (default: http://127.0.0.1:7420)");
-      ("--out", Arg.Set_string out, "PATH Output PostgreSQL SQL file (required)");
+      ("--out", Arg.Set_string out, "PATH Output PostgreSQL SQL file (required in snapshot mode)");
       ("--known-at", Arg.String (set_i64 known_at), "LSN Optional known_at LSN");
       ("--valid-at", Arg.String (set_i64 valid_at), "TS Optional valid_at timestamp (ms)");
       ("--cursor", Arg.String (fun s -> cursor := Some s), "PATH Optional durable cursor JSON file");
       ("--checkpoint", Arg.String (fun s -> cursor := Some s), "PATH Alias for --cursor");
       ("--verify", Arg.Set verify, " Verify canonical BLAKE2B-256 hash parity");
       ("--policy", Arg.Set_string policy, "POLICY Retraction policy: reappear|suppress (default: reappear)");
+      ("--follow", Arg.Set follow, " Continuously poll /v1/replay and emit transactional delta SQL");
+      ("--once", Arg.Set once, " Fetch and emit one /v1/replay delta batch and exit");
+      ("--rebuild", Arg.Set rebuild, " Emit a full transactional rebuild-from-0 SQL script");
+      ("--poll-ms", Arg.Set_int poll_ms, "MS Poll interval in milliseconds for --follow (default: 500)");
+      ("--limit", Arg.Set_int limit, "N Max frames per /v1/replay batch (default: 256)");
+      ("--sql-dir", Arg.String (fun s -> sql_dir := Some s), "DIR Directory sink writing batch-<from>-<to>.sql files");
+      ("--feed-cursor", Arg.String (fun s -> feed_cursor := Some s), "PATH Atomic JSON feed cursor file");
     ]
   in
   let usage =
-    "recollect_project --url http://127.0.0.1:7420 --out <file.sql> \
-     [--known-at LSN] [--valid-at TS] [--cursor <file>] [--verify]"
+    "recollect_project --url http://127.0.0.1:7420 [--out <file.sql>] \
+     [--follow | --once | --rebuild] [--sql-dir <dir>] [--feed-cursor <file>]"
   in
   Arg.parse specs
     (fun anon ->
       Printf.eprintf "unexpected positional argument: %s\n%!" anon;
       exit 2)
     usage;
-  if !out = "" then (
-    Printf.eprintf "recollect_project: --out <file.sql> is required\n%!";
-    Arg.usage specs usage;
-    exit 2);
   Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
-  match
-    run ~url:!url ~out:!out ~known_at:!known_at ~valid_at:!valid_at
-      ~cursor:!cursor ~verify:!verify ~policy_str:!policy
-  with
+  let mode_count =
+    (if !follow then 1 else 0) + (if !once then 1 else 0) + (if !rebuild then 1 else 0)
+  in
+  if mode_count > 1 then (
+    Printf.eprintf "recollect_project: --follow, --once, and --rebuild are mutually exclusive\n%!";
+    exit 2);
+  let res =
+    if !rebuild then
+      run_rebuild ~url:!url ~out:!out ~sql_dir:!sql_dir ~feed_cursor:!feed_cursor ~limit:!limit
+    else if !follow || !once then
+      run_feed ~url:!url ~out:!out ~sql_dir:!sql_dir ~feed_cursor:!feed_cursor
+        ~limit:!limit ~poll_ms:!poll_ms ~follow:!follow
+    else if !out = "" then (
+      Printf.eprintf "recollect_project: --out <file.sql> is required\n%!";
+      Arg.usage specs usage;
+      exit 2)
+    else
+      run ~url:!url ~out:!out ~known_at:!known_at ~valid_at:!valid_at
+        ~cursor:!cursor ~verify:!verify ~policy_str:!policy
+  in
+  match res with
   | Ok () -> ()
   | Error msg ->
       Printf.eprintf "recollect_project: error: %s\n%!" msg;

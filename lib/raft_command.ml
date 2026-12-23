@@ -1,6 +1,7 @@
 (* Canonical deterministic binary codec for Raft Normal append/batch commands. *)
 
-let magic = "RCLC\000\001"
+let magic_v1 = "RCLC\000\001"
+let magic_v2 = "RCLC\000\002"
 
 let put_u8 b v = Buffer.add_uint8 b v
 
@@ -63,7 +64,9 @@ let put_input b (i : Disk_store.append_input) =
   List.iter (put_cursor b) i.basis;
   put_u32 b (List.length i.refs);
   List.iter (put_ref b) i.refs;
-  put_s b i.payload
+  put_s b i.payload;
+  put_opt_u64 b i.expected_rev;
+  put_opt_u64 b i.expected_lsn
 
 let validate_input (i : Disk_store.append_input) =
   if String.trim i.request_id = "" then
@@ -73,7 +76,7 @@ let validate_input (i : Disk_store.append_input) =
     | Some reason -> Error reason
     | None -> Ok ()
 
-let encode_batch (inputs : Disk_store.append_input list) =
+let encode_batch ?(atomic = false) (inputs : Disk_store.append_input list) =
   let rec check = function
     | [] -> Ok ()
     | x :: xs -> ( match validate_input x with Ok () -> check xs | Error e -> Error e )
@@ -82,7 +85,8 @@ let encode_batch (inputs : Disk_store.append_input list) =
   | Error e -> Error e
   | Ok () ->
       let b = Buffer.create 128 in
-      Buffer.add_string b magic;
+      Buffer.add_string b magic_v2;
+      put_u8 b (if atomic then 1 else 0);
       put_u32 b (List.length inputs);
       List.iter (put_input b) inputs;
       Ok (Buffer.contents b)
@@ -150,7 +154,7 @@ let get_ref c : Frame.ref_edge =
   let target_key = get_s c in
   { edge_kind; target_stream; target_type; target_key; target_rev = get_opt_u64 c }
 
-let get_input c : Disk_store.append_input =
+let get_input ~with_cas c : Disk_store.append_input =
   let request_id = get_s c in
   let commit_ts_ms = get_u64 c in
   let valid_from_ms = get_u64 c in
@@ -163,6 +167,8 @@ let get_input c : Disk_store.append_input =
   let basis = get_list c get_cursor in
   let refs = get_list c get_ref in
   let payload = get_s c in
+  let expected_rev = if with_cas then get_opt_u64 c else None in
+  let expected_lsn = if with_cas then get_opt_u64 c else None in
   {
     request_id;
     commit_ts_ms;
@@ -176,15 +182,35 @@ let get_input c : Disk_store.append_input =
     basis;
     refs;
     payload;
+    expected_rev;
+    expected_lsn;
   }
 
-let decode_batch s =
-  if s = "" then Ok []
-  else if String.length s < String.length magic + 4 || String.sub s 0 (String.length magic) <> magic then
-    Error "invalid raft command magic"
+let decode_batch_full s =
+  if s = "" then Ok (false, [])
+  else if String.length s < 6 then Error "invalid raft command magic"
   else
-    try
-      let c = { s; pos = String.length magic } in
-      let items = get_list c get_input in
-      if c.pos <> String.length s then Error "trailing bytes in raft command" else Ok items
-    with Failure msg -> Error msg
+    let hdr = String.sub s 0 6 in
+    if hdr = magic_v1 then
+      try
+        let c = { s; pos = 6 } in
+        let items = get_list c (get_input ~with_cas:false) in
+        if c.pos <> String.length s then Error "trailing bytes in raft command"
+        else Ok (false, items)
+      with Failure msg -> Error msg
+    else if hdr = magic_v2 then
+      try
+        let c = { s; pos = 6 } in
+        let atomic =
+          match get_u8 c with
+          | 0 -> false
+          | 1 -> true
+          | _ -> failwith "invalid atomic flag"
+        in
+        let items = get_list c (get_input ~with_cas:true) in
+        if c.pos <> String.length s then Error "trailing bytes in raft command"
+        else Ok (atomic, items)
+      with Failure msg -> Error msg
+    else Error "invalid raft command magic"
+
+let decode_batch s = Result.map snd (decode_batch_full s)

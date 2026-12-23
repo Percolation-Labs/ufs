@@ -17,7 +17,7 @@ type response = {
 
 type backend = {
   append : Disk_store.append_input -> Disk_store.append_outcome;
-  append_batch : Disk_store.append_input list -> Disk_store.append_outcome list;
+  append_batch : ?atomic:bool -> Disk_store.append_input list -> Disk_store.append_outcome list;
   verify : unit -> (int * int64 * string, string) result;
   read_barrier : unit -> (unit, string) result;
   require_request_id : bool;

@@ -31,6 +31,8 @@ type append_input = {
   basis : Frame.cursor list;
   refs : Frame.ref_edge list;
   payload : string;
+  expected_rev : int64 option;
+  expected_lsn : int64 option;
 }
 
 type append_outcome =
@@ -291,7 +293,7 @@ type staged_entry = {
   receipt : receipt;
 }
 
-let append_batch_internal ?raft_cursor (t : t) (inputs : append_input list) : append_outcome list =
+let append_batch_internal ?(atomic = false) ?raft_cursor (t : t) (inputs : append_input list) : append_outcome list =
   let advance_only () =
     match raft_cursor with
     | Some (index, term) -> (
@@ -348,6 +350,20 @@ let append_batch_internal ?raft_cursor (t : t) (inputs : append_input list) : ap
                     | Some _ as found -> found
                     | None -> Hashtbl.find_opt t.keydir ckey
                   in
+                  let cur_rev = match prev_frame with None -> 0L | Some pf -> pf.Frame.rev in
+                  let cas_err =
+                    match inp.expected_rev with
+                    | Some exp when exp <> cur_rev ->
+                        Some (Printf.sprintf "expected_rev mismatch: expected %Ld, actual %Ld" exp cur_rev)
+                    | _ -> (
+                        match inp.expected_lsn with
+                        | Some exp when exp <> !stage_lsn ->
+                            Some (Printf.sprintf "expected_lsn mismatch: expected %Ld, actual %Ld" exp !stage_lsn)
+                        | _ -> None)
+                  in
+                  match cas_err with
+                  | Some msg -> Fixed_reject msg
+                  | None ->
                   let prev_key_lsn, rev =
                     match prev_frame with
                     | None -> (None, 1L)
@@ -376,6 +392,12 @@ let append_batch_internal ?raft_cursor (t : t) (inputs : append_input list) : ap
                     Staged_new { request_id = inp.request_id; receipt = rcpt }))
         in
         let planned = List.map plan_one inputs in
+        let first_reject = List.find_map (function Fixed_reject msg -> Some msg | _ -> None) planned in
+        match (atomic, first_reject) with
+        | true, Some msg ->
+            ignore (advance_only ());
+            List.map (fun _ -> Rejected msg) planned
+        | _ -> (
         let staged = List.rev !staged_rev in
         match staged with
         | [] ->
@@ -391,7 +413,8 @@ let append_batch_internal ?raft_cursor (t : t) (inputs : append_input list) : ap
             in
             if exceeds_capacity then (
               ignore (advance_only ());
-              List.map (function Existing_dedup r -> Committed r | Fixed_reject msg -> Rejected msg | Staged_new _ | Staged_dedup _ -> Rejected "storage_full") planned)
+              if atomic then List.map (fun _ -> Rejected "storage_full") planned
+              else List.map (function Existing_dedup r -> Committed r | Fixed_reject msg -> Rejected msg | Staged_new _ | Staged_dedup _ -> Rejected "storage_full") planned)
             else
               let buf = Bytes.create needed in
               let pos = ref 0 in
@@ -423,10 +446,10 @@ let append_batch_internal ?raft_cursor (t : t) (inputs : append_input list) : ap
                       index_committed_frame ~stream:t.stream ~frames:t.frames ~keydir:t.keydir ~lsn_index:t.lsn_index ~retracts_by_target:t.retracts_by_target ~retry_table:t.retry_table ~retry_order:t.retry_order ~max_retry_entries:t.max_retry_entries entry.frame entry.pdigest entry.receipt)
                     staged;
                   t.disk_bytes <- Disk_segments.bytes t.segments;
-                  List.map (function Existing_dedup r | Staged_new { receipt = r; _ } | Staged_dedup { receipt = r; _ } -> Committed r | Fixed_reject msg -> Rejected msg) planned))
+                  List.map (function Existing_dedup r | Staged_new { receipt = r; _ } | Staged_dedup { receipt = r; _ } -> Committed r | Fixed_reject msg -> Rejected msg) planned)))
 
-let append_batch t inputs = append_batch_internal t inputs
-let apply_raft_batch t ~raft_index ~raft_term inputs = append_batch_internal ~raft_cursor:(raft_index, raft_term) t inputs
+let append_batch t ?atomic inputs = append_batch_internal ?atomic t inputs
+let apply_raft_batch t ?atomic ~raft_index ~raft_term inputs = append_batch_internal ?atomic ~raft_cursor:(raft_index, raft_term) t inputs
 let applied_raft_cursor t = Disk_segments.raft_cursor t.segments
 let segment_extents t = Disk_segments.extents t.segments
 

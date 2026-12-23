@@ -129,7 +129,7 @@ let test_1_auto_checkpoint_and_prune () =
         valid_from_ms = 1000L; valid_to_ms = None; entity_type = "item";
         key = Printf.sprintf "k-%d" (i mod 25); kind = Frame.Live;
         schema = "auto.test@1"; author = "tester"; basis = []; refs = [];
-        payload = Printf.sprintf "{\"n\":%d}" i } in
+        payload = Printf.sprintf "{\"n\":%d}" i; expected_rev = None; expected_lsn = None } in
       let wait_saved target =
         let dl = Unix.gettimeofday () +. 5.0 in
         while Checkpoint_auto.saved_count auto < target && Unix.gettimeofday () < dl do Thread.delay 0.02 done;

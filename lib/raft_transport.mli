@@ -25,7 +25,7 @@ type handlers = {
   on_message : Raft_core.message -> unit;
   on_manifest_req : digest:string -> (Raft_snapshot.manifest, string) result;
   on_chunk_req : segment:int -> offset:int -> length:int -> (string, string) result;
-  on_forward_append : Disk_store.append_input list -> Disk_store.append_outcome list;
+  on_forward_append : ?atomic:bool -> Disk_store.append_input list -> Disk_store.append_outcome list;
 }
 
 type t
@@ -58,6 +58,7 @@ val fetch_chunk :
 
 val forward_append :
   t ->
+  ?atomic:bool ->
   peer_id:Raft_core.node_id ->
   Disk_store.append_input list ->
   (Disk_store.append_outcome list, string) result

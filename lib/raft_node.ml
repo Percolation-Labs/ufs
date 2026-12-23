@@ -76,7 +76,7 @@ let run_loop t =
 let unresolved_all inputs reason =
   List.map (fun (i : Disk_store.append_input) -> Disk_store.Unresolved { request_id = i.request_id; reason }) inputs
 
-let propose_local t (inputs : Disk_store.append_input list) =
+let propose_local t ?(atomic = false) (inputs : Disk_store.append_input list) =
   match inputs with
   | [] -> []
   | (first : Disk_store.append_input) :: _ -> (
@@ -88,7 +88,7 @@ let propose_local t (inputs : Disk_store.append_input list) =
                    ("recollect.request_id", `Str first.request_id) ] ();
         outcomes
       in
-      match Raft_command.encode_batch inputs with
+      match Raft_command.encode_batch ~atomic inputs with
       | Error msg -> finish false "encode" msg (List.map (fun _ -> Disk_store.Rejected msg) inputs)
       | Ok payload ->
           let w = { mu = Mutex.create (); cond = Condition.create (); result = None } in
@@ -114,7 +114,7 @@ let propose_local t (inputs : Disk_store.append_input list) =
               | Some tr -> (
                   let tf = Otel.now_ns () in
                   Otel.with_child_span t.tracer ~span_id:append_sid (fun () ->
-                    match Raft_transport.forward_append tr ~peer_id:lid inputs with
+                    match Raft_transport.forward_append tr ~atomic ~peer_id:lid inputs with
                     | Ok outcomes ->
                         Otel.record_span t.tracer ~name:"raft.forward_append" ~kind:3 ~start_ns:tf ~ok:true
                           ~attrs:[ ("raft.node_id", `Int t.node_id); ("peer.id", `Int lid) ] ();
@@ -145,7 +145,7 @@ let propose_local t (inputs : Disk_store.append_input list) =
               in
               wait ()))
 
-let append_batch t inputs = propose_local t inputs
+let append_batch t ?atomic inputs = propose_local t ?atomic inputs
 let append t inp = match append_batch t [ inp ] with [ o ] -> o | _ -> Disk_store.Unresolved { request_id = inp.request_id; reason = "internal raft error" }
 
 let read_barrier t =
@@ -264,7 +264,7 @@ let start ~node_id ~lineage ~stream ~dir ~host ~raft_port ~peers ?max_bytes
               on_chunk_req =
                 (fun ~segment ~offset ~length ->
                   Raft_snapshot.read_segment_chunk ~dir:t.dir ~segment ~offset ~length);
-              on_forward_append = (fun inputs -> append_batch t inputs);
+              on_forward_append = (fun ?atomic inputs -> append_batch t ?atomic inputs);
             }
           in
           (match Raft_transport.start ~self_id:node_id ~host ~port:raft_port ~peers:merged_peers ~handlers with

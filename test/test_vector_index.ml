@@ -23,7 +23,7 @@ let mix_vec a wa b wb = Array.init (Array.length a) (fun i -> (wa *. a.(i)) +. (
 let append store ~id ~valid_from ~entity_type ~key ?(kind = Frame.Live) ?(refs = []) payload =
   let input : Disk_store.append_input =
     { request_id = id; commit_ts_ms = valid_from; valid_from_ms = valid_from; valid_to_ms = None;
-      entity_type; key; kind; schema = "vec.test@1"; author = "tester"; basis = []; refs; payload }
+      entity_type; key; kind; schema = "vec.test@1"; author = "tester"; basis = []; refs; payload; expected_rev = None; expected_lsn = None }
   in
   match Disk_store.append store input with Disk_store.Committed r -> (r.lsn, r.rev) | _ -> failwith ("append failed: " ^ id)
 

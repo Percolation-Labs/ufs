@@ -50,9 +50,20 @@ let parse_raft_id raw =
     | Some id when id > 0L -> id
     | _ -> raise (Arg.Bad "--raft-id requires a positive integer or 'auto'")
 
-let serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir ~on_drain store backend close =
+let serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir
+    ~endpoint_file ~lifeline ~idle_shutdown_ms ~on_drain store backend close =
   let stop = ref false in
   let sig_received = Atomic.make false in
+  let endpoint_cleanup = ref (fun () -> ()) in
+  let ll =
+    Option.map
+      (fun path ->
+        try Lifeline.start ~path ~idle_shutdown_ms ~on_idle:(fun () -> Atomic.set sig_received true) ()
+        with
+        | Failure msg -> fail msg
+        | Unix.Unix_error (e, fn, _) -> fail (fn ^ ": " ^ Unix.error_message e))
+      lifeline
+  in
   List.iter
     (fun signal -> Sys.set_signal signal (Sys.Signal_handle (fun _ -> Atomic.set sig_received true)))
     [ Sys.sigint; Sys.sigterm ];
@@ -71,6 +82,11 @@ let serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir ~on_dr
   in
   let on_ready bound_port =
     let st = Disk_store.stats store in
+    Option.iter
+      (fun path ->
+        endpoint_cleanup :=
+          Lifeline.write_endpoint ~path ~host ~port:bound_port ~stream:st.stream ~lineage:st.lineage ())
+      endpoint_file;
     Printf.printf
       "recollectd listening on http://%s:%d dir=%s stream=%s lineage=%s committed_lsn=%Ld records=%d\n%!"
       host bound_port dir st.stream st.lineage st.committed_lsn st.record_count
@@ -94,6 +110,8 @@ let serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir ~on_dr
       stop := true;
       (try Thread.join sig_thread with _ -> ());
       Option.iter (fun th -> try Thread.join th with _ -> ()) admin_thread;
+      Option.iter Lifeline.stop ll;
+      !endpoint_cleanup ();
       close ())
     (fun () ->
       Http_server.serve ~host ~stop ~on_ready ?backend ~auth ~surface ~max_connections ~port store)
@@ -116,7 +134,7 @@ let with_lock mu f = Mutex.lock mu; Fun.protect ~finally:(fun () -> Mutex.unlock
 let locked_local_backend mu store : Http_types.backend =
   {
     append = (fun inp -> with_lock mu (fun () -> Disk_store.append store inp));
-    append_batch = (fun inps -> with_lock mu (fun () -> Disk_store.append_batch store inps));
+    append_batch = (fun ?atomic inps -> with_lock mu (fun () -> Disk_store.append_batch store ?atomic inps));
     verify = (fun () -> with_lock mu (fun () -> Disk_store.verify_disk store));
     read_barrier = (fun () -> Ok ());
     require_request_id = false;
@@ -125,8 +143,8 @@ let locked_local_backend mu store : Http_types.backend =
   }
 
 let start ~dir ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~drain_ms
-    ~checkpoint_every ~keep_checkpoints ~stream ~max_bytes
-    ~max_segment_bytes ~max_retry_entries
+    ~endpoint_file ~lifeline ~idle_shutdown_ms ~checkpoint_every ~keep_checkpoints
+    ~stream ~max_bytes ~max_segment_bytes ~max_retry_entries
     ~raft_id ~raft_port ~raft_peers ~raft_lineage ~raft_compact_after ~raft_fault_api
     ~raft_tick_ms ~raft_election_ticks ~raft_heartbeat_ticks
     ~raft_write_timeout_ms ~raft_read_timeout_ms ~otel_endpoint ~otel_interval_ms =
@@ -158,7 +176,8 @@ let start ~dir ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~drain
             | Ok _ -> ()
             | Error e -> Printf.eprintf "recollectd: graceful drain warning: %s\n%!" e
           in
-          serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir ~on_drain
+          serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir
+            ~endpoint_file ~lifeline ~idle_shutdown_ms ~on_drain
             (Raft_node.store node) (Some (Raft_node.backend node))
             (fun () -> Checkpoint_auto.stop ckpt_auto; Raft_node.stop node))
   | None -> (
@@ -166,13 +185,8 @@ let start ~dir ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~drain
       | Error e -> fail e
       | Ok store ->
           let store_mu = Mutex.create () in
-          let with_store f =
-            Mutex.lock store_mu;
-            Fun.protect ~finally:(fun () -> Mutex.unlock store_mu) (fun () -> f store)
-          in
-          let backend =
-            if checkpoint_every > 0 then Some (locked_local_backend store_mu store) else None
-          in
+          let with_store f = with_lock store_mu (fun () -> f store) in
+          let backend = Some (locked_local_backend store_mu store) in
           let ckpt_auto =
             Checkpoint_auto.start ~dir ~every_lsn:(Int64.of_int checkpoint_every)
               ~keep:keep_checkpoints ~with_store ()
@@ -186,12 +200,14 @@ let start ~dir ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~drain
                 | Ok e -> Some e | Error msg -> Checkpoint_auto.stop ckpt_auto; fail msg)
             | _ -> None
           in
-          serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir ~on_drain:ignore store backend
+          serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir
+            ~endpoint_file ~lifeline ~idle_shutdown_ms ~on_drain:ignore store backend
             (fun () -> Checkpoint_auto.stop ckpt_auto; Option.iter Otel.stop_exporter exp; Disk_store.close store))
 
 let () =
   let dir = ref "./recollect-data" and host = ref "127.0.0.1" in
   let port = ref 7420 and admin_host = ref "127.0.0.1" and admin_port = ref None in
+  let endpoint_file = ref None and lifeline = ref None and idle_shutdown_ms = ref 5000 in
   let auth_mode = ref "off" and auth_secret = ref None and auth_issuer = ref "uf-local" in
   let auth_audience = ref "recollect" and auth_stream_grant = ref None in
   let stream = ref "uf.events" and max_connections = ref 128 and drain_ms = ref 1500 in
@@ -207,6 +223,9 @@ let () =
       ("--host", Arg.Set_string host, "ADDRESS Listen address (default: 127.0.0.1)");
       ("--dir", Arg.Set_string dir, "PATH Store directory");
       ("--port", Arg.Set_int port, "PORT HTTP listen port (default: 7420)");
+      ("--endpoint-file", Arg.String (fun s -> endpoint_file := Some s), "PATH Atomically write bound endpoint JSON on ready");
+      ("--lifeline", Arg.String (fun s -> lifeline := Some s), "PATH Unix socket lifeline; exit after idle grace when 0 clients");
+      ("--idle-shutdown-ms", Arg.Set_int idle_shutdown_ms, "MS Idle grace before lifeline shutdown (default: 5000)");
       ("--admin-host", Arg.Set_string admin_host, "ADDRESS Separate admin listener host (default: 127.0.0.1)");
       ("--admin-port", Arg.Int (fun n -> admin_port := Some n), "PORT Separate listener for /v1/raft/*, /v1/otel/*, /v1/verify");
       ("--auth-mode", Arg.Set_string auth_mode, "MODE Grant auth mode: off | dev-hs256 (default: off)");
@@ -244,7 +263,8 @@ let () =
     ~audience:!auth_audience ~stream_grant:!auth_stream_grant in
   Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
   start ~dir:!dir ~host:!host ~port:!port ~admin_host:!admin_host ~admin_port:!admin_port ~auth
-    ~max_connections:!max_connections ~drain_ms:!drain_ms ~checkpoint_every:!checkpoint_every
+    ~max_connections:!max_connections ~drain_ms:!drain_ms ~endpoint_file:!endpoint_file
+    ~lifeline:!lifeline ~idle_shutdown_ms:!idle_shutdown_ms ~checkpoint_every:!checkpoint_every
     ~keep_checkpoints:!keep_checkpoints ~stream:!stream ~max_bytes:!max_bytes
     ~max_segment_bytes:!max_segment_bytes ~max_retry_entries:!max_retry_entries
     ~raft_id:!raft_id ~raft_port:!raft_port ~raft_peers:!raft_peers

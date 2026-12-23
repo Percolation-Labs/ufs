@@ -57,6 +57,7 @@ let bench_scale ~frames ~entities ~delta ~dims dir =
                         kind = Frame.Live; schema = "bench.scale@1"; author = "bench:v1";
                         basis = []; refs;
                         payload = Printf.sprintf "{\"env\":\"prod\",\"rev_n\":%d,\"summary\":\"node %d\"}" (idx / entities + 1) k;
+                        expected_rev = None; expected_lsn = None;
                       } : Disk_store.append_input))
                 in
                 ignore (Disk_store.append_batch store batch);
@@ -78,6 +79,7 @@ let bench_scale ~frames ~entities ~delta ~dims dir =
               kind = Frame.Live; schema = "bench.scale@1"; author = "bench:v1";
               basis = []; refs = [];
               payload = Printf.sprintf "{\"env\":\"prod\",\"delta\":%d}" j;
+              expected_rev = None; expected_lsn = None;
             } : Disk_store.append_input))
       in
       ignore (Disk_store.append_batch store delta_batch);

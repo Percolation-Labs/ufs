@@ -15,7 +15,7 @@ let input request_id : Disk_store.append_input =
     author = "test";
     basis = [];
     refs = [];
-    payload = "value";
+    payload = "value"; expected_rev = None; expected_lsn = None;
   }
 
 let append s id =

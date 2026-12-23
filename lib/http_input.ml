@@ -30,6 +30,12 @@ let opt_int64_field fields name =
       let* n = parse_json_int64 name v in
       Ok (Some n)
 
+let opt_nonneg_int64_field fields name =
+  let* v = opt_int64_field fields name in
+  match v with
+  | Some n when n < 0L -> Error (Printf.sprintf "field '%s' must be non-negative" name)
+  | _ -> Ok v
+
 let parse_ref_edge ~default_stream = function
   | JObject fields ->
       let* edge_kind = req_string fields "edge_kind" in
@@ -119,6 +125,8 @@ let parse_append_input ?(require_request_id = false) ~default_stream ~now = func
         | Some other -> json_to_string other
       in
       let* refs = parse_refs ~default_stream fields in
+      let* expected_rev = opt_nonneg_int64_field fields "expected_rev" in
+      let* expected_lsn = opt_nonneg_int64_field fields "expected_lsn" in
       Ok
         {
           Disk_store.request_id;
@@ -133,5 +141,7 @@ let parse_append_input ?(require_request_id = false) ~default_stream ~now = func
           basis;
           refs;
           payload;
+          expected_rev;
+          expected_lsn;
         }
   | _ -> Error "append event must be a JSON object"

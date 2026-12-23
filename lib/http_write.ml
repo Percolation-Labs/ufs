@@ -50,18 +50,24 @@ let handle_append_batch backend _store (req : request) =
   let now = now_ms () in
   let parsed =
     let* j = Json_parser.parse req.body in
-    let* items =
+    let* atomic, items =
       match j with
-      | JArray arr -> Ok arr
-      | JObject fields -> (
-          match List.assoc_opt "events" fields with
-          | Some (JArray arr) -> Ok arr
+      | JArray arr -> Ok (false, arr)
+      | JObject fields ->
+          let* atomic =
+            match List.assoc_opt "atomic" fields with
+            | None | Some JNull -> Ok false
+            | Some (JBool b) -> Ok b
+            | Some _ -> Error "field 'atomic' must be a boolean"
+          in
+          (match List.assoc_opt "events" fields with
+          | Some (JArray arr) -> Ok (atomic, arr)
           | Some _ -> Error "field 'events' must be a JSON array"
           | None -> Error "batch body must be a JSON array or an object with 'events'")
       | _ -> Error "batch body must be a JSON array or an object with 'events'"
     in
     let rec parse_all idx acc = function
-      | [] -> Ok (List.rev acc)
+      | [] -> Ok (atomic, List.rev acc)
       | item :: rest -> (
           match parse_append_input ~require_request_id:backend.require_request_id ~default_stream:st.stream ~now item with
           | Ok ev -> parse_all (idx + 1) (ev :: acc) rest
@@ -72,35 +78,82 @@ let handle_append_batch backend _store (req : request) =
   in
   match parsed with
   | Error msg -> bad_request msg
-  | Ok inputs ->
+  | Ok (atomic, inputs) ->
       let t0 = Unix.gettimeofday () in
-      let outcomes = backend.append_batch inputs in
+      let outcomes = backend.append_batch ~atomic inputs in
       let elapsed_ms = (Unix.gettimeofday () -. t0) *. 1000.0 in
       let committed = ref 0 in
       let deduplicated = ref 0 in
       let rejected = ref 0 in
       let unresolved = ref 0 in
+      let first_reject = ref None in
+      let first_unresolved = ref None in
       List.iter
         (function
           | Disk_store.Committed r ->
               incr committed;
               if r.deduplicated then incr deduplicated
-          | Disk_store.Rejected _ -> incr rejected
-          | Disk_store.Unresolved _ -> incr unresolved)
+          | Disk_store.Rejected msg ->
+              incr rejected;
+              if !first_reject = None then first_reject := Some msg
+          | Disk_store.Unresolved { reason; _ } ->
+              incr unresolved;
+              if !first_unresolved = None then first_unresolved := Some reason)
         outcomes;
-      let st_after = backend.with_store Disk_store.stats in
-      json_response ~status:200 ~reason:"OK"
-        (JObject
-           [
-             ("count", JInt (Int64.of_int (List.length outcomes)));
-             ("committed", JInt (Int64.of_int !committed));
-             ("deduplicated", JInt (Int64.of_int !deduplicated));
-             ("rejected", JInt (Int64.of_int !rejected));
-             ("unresolved", JInt (Int64.of_int !unresolved));
-             ("elapsed_ms", JFloat elapsed_ms);
-             ("committed_lsn", JInt st_after.committed_lsn);
-             ("disk_bytes", JInt (Int64.of_int st_after.disk_bytes));
-           ])
+      if atomic && !rejected > 0 then
+        json_response ~status:409 ~reason:"Conflict"
+          (JObject
+             [
+               ("outcome", JString "rejected");
+               ("error", JString (Option.value !first_reject ~default:"rejected"));
+               ("count", JInt (Int64.of_int (List.length outcomes)));
+               ("committed", JInt 0L);
+               ("rejected", JInt (Int64.of_int !rejected));
+             ])
+      else if atomic && !unresolved > 0 then
+        json_response ~status:503 ~reason:"Service Unavailable"
+          (JObject
+             [
+               ("outcome", JString "unresolved");
+               ("error", JString (Option.value !first_unresolved ~default:"unresolved"));
+               ("count", JInt (Int64.of_int (List.length outcomes)));
+               ("committed", JInt 0L);
+               ("unresolved", JInt (Int64.of_int !unresolved));
+             ])
+      else
+        let st_after = backend.with_store Disk_store.stats in
+        let base_fields =
+          [
+            ("count", JInt (Int64.of_int (List.length outcomes)));
+            ("committed", JInt (Int64.of_int !committed));
+            ("deduplicated", JInt (Int64.of_int !deduplicated));
+            ("rejected", JInt (Int64.of_int !rejected));
+            ("unresolved", JInt (Int64.of_int !unresolved));
+            ("elapsed_ms", JFloat elapsed_ms);
+            ("committed_lsn", JInt st_after.committed_lsn);
+            ("disk_bytes", JInt (Int64.of_int st_after.disk_bytes));
+          ]
+        in
+        let fields =
+          if atomic then
+            let receipts =
+              List.filter_map
+                (function
+                  | Disk_store.Committed r ->
+                      Some
+                        (JObject
+                           [
+                             ("lsn", JInt r.lsn);
+                             ("rev", JInt r.rev);
+                             ("deduplicated", JBool r.deduplicated);
+                           ])
+                  | _ -> None)
+                outcomes
+            in
+            base_fields @ [ ("receipts", JArray receipts) ]
+          else base_fields
+        in
+        json_response ~status:200 ~reason:"OK" (JObject fields)
 
 let handle_verify backend =
   match backend.verify () with

@@ -29,7 +29,7 @@ let populate store =
         author = "test";
         basis = [];
         refs = [];
-        payload = "literal\\n\n\255" ^ String.make 90 'x';
+        payload = "literal\\n\n\255" ^ String.make 90 'x'; expected_rev = None; expected_lsn = None;
       }
     in
     assert (

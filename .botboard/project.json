@@ -136,7 +136,9 @@
       "lib/grant_auth.mli",
       "lib/grant_auth.ml",
       "lib/http_io.mli",
-      "lib/http_io.ml"
+      "lib/http_io.ml",
+      "lib/lifeline.mli",
+      "lib/lifeline.ml"
     ],
     "cluster": [
       "lib/raft_core.mli",
@@ -184,6 +186,10 @@
       "applications/postgres/dune",
       "applications/postgres/pg_projector.mli",
       "applications/postgres/pg_projector.ml",
+      "applications/postgres/pg_feed.mli",
+      "applications/postgres/pg_feed.ml",
+      "applications/postgres/pg_feed_codec.mli",
+      "applications/postgres/pg_feed_codec.ml",
       "applications/postgres/recollect_project.ml",
       "applications/postgres/test_pg_projector.ml",
       "applications/graph_bench/dune",
@@ -251,6 +257,8 @@
       "test/test_vector_index.ml",
       "test/test_snapshot_cache.ml",
       "test/test_auto_checkpoint_drain.ml",
+      "test/test_conditional_append.ml",
+      "test/test_lifeline.ml",
       "test/test_source_limits.ml",
       "test/source_limits.txt"
     ]

@@ -64,7 +64,7 @@ let input ?(schema = "note@1") ?(author = "agent-a") ?(basis = []) ?(kind = Fram
     author;
     basis;
     refs;
-    payload;
+    payload; expected_rev = None; expected_lsn = None;
   }
 
 let rejected = function Disk_store.Rejected _ -> true | _ -> false

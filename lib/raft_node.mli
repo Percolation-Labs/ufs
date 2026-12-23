@@ -79,7 +79,7 @@ val set_faults : t -> Raft_transport.fault_config -> (Raft_transport.fault_confi
 val get_faults : t -> Raft_transport.fault_config
 val fault_api_enabled : t -> bool
 val append : t -> Disk_store.append_input -> Disk_store.append_outcome
-val append_batch : t -> Disk_store.append_input list -> Disk_store.append_outcome list
+val append_batch : t -> ?atomic:bool -> Disk_store.append_input list -> Disk_store.append_outcome list
 val read_barrier : t -> (unit, string) result
 val verify : t -> (int * int64 * string, string) result
 val with_store : t -> (Disk_store.t -> 'a) -> 'a
