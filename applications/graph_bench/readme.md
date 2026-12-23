@@ -33,3 +33,13 @@ dune exec applications/graph_bench/recollect_graph_bench.exe -- \
 ```
 
 Pass `--json` for machine-readable throughput, latency percentiles, replay rate, playback frames, and `BLAKE2B-256` parity output.
+
+## Related graph applications
+
+- [Zero-projection iterated agent graph walking & vector predicates](../iter_walk/readme.md):
+  orient (`/v1/catalog`), enter via quantized vector similarity (`POST /v1/index/search`,
+  with Google Gemini / OpenAI / offline `/v1/replay` embeddings), and walk
+  bidirectional `/v1/graph` neighborhoods directly over HTTP or stdio MCP.
+- [KuzuDB temporal graph projector](../kuzu/readme.md):
+  export any `(known_at, valid_at)` snapshot to KuzuDB CSVs + `load.cypher` for
+  multi-hop Cypher analytics and Kuzu Explorer visualization.

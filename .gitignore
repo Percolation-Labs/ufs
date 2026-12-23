@@ -1,5 +1,7 @@
 _build/
 raft-rs-ffi/target/
+__pycache__/
+*.pyc
 *.install
 .DS_Store
 .merlin
