@@ -1,0 +1,229 @@
+{
+  "schema": "percolation.botboard.schematic@1",
+  "project": "ufs",
+  "title": "Recollect (UFS) — Surface Boundaries & Module Schematic",
+  "source": ".botboard/project.json",
+  "generated_from": "public module boundaries and .mli contracts (no private board messages)",
+  "viewBox": "0 0 860 468",
+  "totals": {
+    "botboard_modules": 7,
+    "tracked_files": 256,
+    "ocaml_sources_checked": 152,
+    "source_line_limit": 300
+  },
+  "nodes": [
+    {
+      "id": "cluster",
+      "label": "Raft Consensus",
+      "module": "cluster",
+      "tier": "consensus",
+      "files": 29,
+      "x": 24,
+      "y": 34,
+      "w": 210,
+      "h": 84,
+      "summary": "Pure-OCaml sans-I/O Raft boundary (Raft_core.S) backed by embedded tikv/raft-rs via raft-rs-ffi, CRC32C Raft WAL, ReadIndex barriers, and streaming snapshots.",
+      "owns": "Ordered ownership epochs, quorum commit, PreVote/CheckQuorum, peer TCP transport, dynamic membership changes, and graceful leader drain.",
+      "must_not_own": "Bypassing the record-store committed visibility frontier.",
+      "interfaces": [
+        "lib/raft_core.mli",
+        "lib/raft_rs.mli",
+        "lib/raft_wal.mli",
+        "lib/raft_node.mli",
+        "lib/raft_transport.mli",
+        "raft-rs-ffi/src/lib.rs"
+      ]
+    },
+    {
+      "id": "peer",
+      "label": "HTTP, Auth & Lifeline",
+      "module": "peer",
+      "tier": "surface",
+      "files": 39,
+      "x": 325,
+      "y": 34,
+      "w": 210,
+      "h": 84,
+      "summary": "JSON/NDJSON HTTP API (/v1/*), Live Bitemporal Console, UF-compatible HS256 grants auth, dedicated admin listener, Unix-socket lifeline, and OTLP telemetry.",
+      "owns": "Protocol framing, grant enforcement (Grant_auth), embedded lifecycle (--port 0, --endpoint-file, --lifeline), and OpenTelemetry metrics/traces.",
+      "must_not_own": "Duplicate storage state machine or application-level drift judgment.",
+      "interfaces": [
+        "lib/http_server.mli",
+        "lib/http_write.mli",
+        "lib/http_walk.mli",
+        "lib/grant_auth.mli",
+        "lib/lifeline.mli",
+        "lib/otel.mli"
+      ]
+    },
+    {
+      "id": "deploy",
+      "label": "Binaries, Tests & K8s",
+      "module": "spike + project",
+      "tier": "ops",
+      "files": 74,
+      "x": 626,
+      "y": 34,
+      "w": 210,
+      "h": 84,
+      "summary": "recollectd daemon, recollect_raft cluster CLI, adversary chaos runner, 4-layer test suite, Homebrew formula, GitHub Pages/CI workflows, and kind 5-node StatefulSet manifests.",
+      "owns": "Process wiring, CLI flags, deterministic/chaos verification suites, container & Kubernetes deployment manifests, and source-limit enforcement.",
+      "must_not_own": "Core framing, consensus state transitions, or projection logic.",
+      "interfaces": [
+        "bin/recollectd.ml",
+        "bin/recollect_raft.ml",
+        "bin/raft_adversary.ml",
+        "test/test_source_limits.ml",
+        "deploy/kubernetes/raft-manifest.yaml"
+      ]
+    },
+    {
+      "id": "storage",
+      "label": "Bitemporal Record Store",
+      "module": "storage",
+      "tier": "core",
+      "files": 47,
+      "x": 80,
+      "y": 194,
+      "w": 270,
+      "h": 90,
+      "summary": "Append-only CRC-chained segments, atomic Disk_meta v4 cursors, request_id retry authority, torn-tail crash recovery, durable auto-checkpoints, and live secondary index.",
+      "owns": "Framing (v1/v2), stream & retry identity, committed LSN frontier, BLAKE2B-256 disk verification (/v1/verify), and retention/capacity limits.",
+      "must_not_own": "Business interpretation, SQL/graph schemas, or decision validity.",
+      "interfaces": [
+        "lib/frame.mli",
+        "lib/segment.mli",
+        "lib/disk_store.mli",
+        "lib/disk_recovery.mli",
+        "lib/checkpoint.mli",
+        "lib/secondary_index_live.mli"
+      ]
+    },
+    {
+      "id": "reconstruct",
+      "label": "Reconstruct, Graph & Vector",
+      "module": "reconstruct (core)",
+      "tier": "projector",
+      "files": 29,
+      "x": 510,
+      "y": 194,
+      "w": 270,
+      "h": 90,
+      "summary": "Deterministic (known_at, valid_at) folds with BLAKE2B-256 canonical_hash, snapshot delta cache, bidirectional graph walk, ref_observations drift detection, and off-Raft vector index.",
+      "owns": "Versioned temporal resolution (Reappear_earlier / Suppress), neutral ref_observations (changed/retracted/unavailable/outside_coverage), and iterated walk queries.",
+      "must_not_own": "Mutating source history, advancing storage commit, or judging drift impact.",
+      "interfaces": [
+        "lib/reconstruct.mli",
+        "lib/snapshot_cache.mli",
+        "lib/walk_index.mli",
+        "lib/graph_walk.mli",
+        "lib/vector_index.mli",
+        "tools/source_digest.ml"
+      ]
+    },
+    {
+      "id": "postgres",
+      "label": "PostgreSQL Continuous Feed",
+      "module": "reconstruct · postgres",
+      "tier": "downstream",
+      "files": 11,
+      "x": 80,
+      "y": 356,
+      "w": 270,
+      "h": 84,
+      "summary": "Optional pure-OCaml SQL projector tailing GET /v1/replay into cursor-fenced atomic transactions under the recollect.* schema (100% droppable and rebuildable from LSN 0).",
+      "owns": "SQL DDL/DML generation, recollect.entities, recollect.<entity_type>, recollect.refs, recollect.feed_log, recollect.feed_cursor, and apply_feed.sh reconnect loop.",
+      "must_not_own": "Leaking PostgreSQL dependencies into core UFS storage or daemon.",
+      "interfaces": [
+        "applications/postgres/pg_feed.mli",
+        "applications/postgres/pg_projector.mli",
+        "applications/postgres/recollect_project.ml",
+        "applications/postgres/apply_feed.sh"
+      ]
+    },
+    {
+      "id": "kuzu",
+      "label": "KuzuDB Temporal Graph",
+      "module": "reconstruct · kuzu",
+      "tier": "downstream",
+      "files": 8,
+      "x": 510,
+      "y": 356,
+      "w": 270,
+      "h": 84,
+      "summary": "Optional bitemporal graph exporter turning any (known_at, valid_at) snapshot into typed p_* node CSVs, multi-pair relationship CSVs, observations.csv, and load.cypher.",
+      "owns": "Scalar payload column promotion (INT64/BOOL/STRING), multi-pair REL tables for variable-length Cypher SHORTEST hops, and snapshot_meta canonical_hash pinning.",
+      "must_not_own": "Coupling core UFS to C++ or Python graph-database runtimes.",
+      "interfaces": [
+        "applications/kuzu/kuzu_projector.mli",
+        "applications/kuzu/kuzu_schema.ml",
+        "applications/kuzu/recollect_kuzu.ml",
+        "applications/kuzu/load_kuzu.py"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "deploy-peer",
+      "from": "deploy",
+      "to": "peer",
+      "label": "CLI / K8s",
+      "contract": "Launches standalone or 5-node Raft recollectd daemons and drives smoke/adversary test suites."
+    },
+    {
+      "id": "peer-cluster",
+      "from": "peer",
+      "to": "cluster",
+      "label": "Raft propose",
+      "contract": "Raft mode routes appends and linearizable ReadIndex barriers through Raft_node.backend."
+    },
+    {
+      "id": "cluster-storage",
+      "from": "cluster",
+      "to": "storage",
+      "fromOffset": 0,
+      "toOffset": -55,
+      "label": "apply frames",
+      "contract": "Committed Raft entries apply atomically to Disk_store segments and Disk_meta v4."
+    },
+    {
+      "id": "peer-storage",
+      "from": "peer",
+      "to": "storage",
+      "fromOffset": -40,
+      "toOffset": 65,
+      "label": "append / replay",
+      "contract": "Direct local appends, /v1/entity, /v1/keys, /v1/replay, and /v1/verify over Disk_store."
+    },
+    {
+      "id": "peer-reconstruct",
+      "from": "peer",
+      "to": "reconstruct",
+      "fromOffset": 40,
+      "toOffset": -40,
+      "label": "/v1/graph & snap",
+      "contract": "Serves cached temporal snapshots, bidirectional graph walks, and ref_observations."
+    },
+    {
+      "id": "storage-reconstruct",
+      "from": "storage",
+      "to": "reconstruct",
+      "label": "committed stream",
+      "contract": "Ordered committed frames + durable checkpoints feed deterministic (known_at, valid_at) folds."
+    },
+    {
+      "id": "storage-postgres",
+      "from": "storage",
+      "to": "postgres",
+      "label": "GET /v1/replay",
+      "contract": "Cursor-fenced delta stream projected into atomic BEGIN..COMMIT SQL batches in recollect.*."
+    },
+    {
+      "id": "reconstruct-kuzu",
+      "from": "reconstruct",
+      "to": "kuzu",
+      "label": "GET /v1/reconstruct",
+      "contract": "Exports point-in-time snapshot rows, edges, and ref_observations to typed CSVs + load.cypher."
+    }
+  ]
+}
