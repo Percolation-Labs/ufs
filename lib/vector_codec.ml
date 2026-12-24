@@ -117,15 +117,25 @@ let hamming (a : int64 array) (b : int64 array) : int =
   for i = 0 to n - 1 do acc := !acc + popcount64 (Int64.logxor (Array.unsafe_get a i) (Array.unsafe_get b i)) done;
   !acc
 
+let pop32 x = Char.code (String.unsafe_get pc16 (x land 0xFFFF)) + Char.code (String.unsafe_get pc16 ((x lsr 16) land 0xFFFF))
+
 let hamming32 (a : int array) (b : int array) : int =
   let n = Array.length a in
   if n <> Array.length b then invalid_arg "Vector_codec.hamming32: length mismatch";
   let acc = ref 0 in
-  for i = 0 to n - 1 do
-    let x = Array.unsafe_get a i lxor Array.unsafe_get b i in
-    acc := !acc + Char.code (String.unsafe_get pc16 (x land 0xFFFF)) + Char.code (String.unsafe_get pc16 ((x lsr 16) land 0xFFFF))
-  done;
+  for i = 0 to n - 1 do acc := !acc + pop32 (Array.unsafe_get a i lxor Array.unsafe_get b i) done;
   !acc
+
+let hamming32_at (q : int array) (packed : int array) (off : int) (words : int) : int =
+  if words = 8 then
+    pop32 (Array.unsafe_get q 0 lxor Array.unsafe_get packed off) + pop32 (Array.unsafe_get q 1 lxor Array.unsafe_get packed (off + 1))
+    + pop32 (Array.unsafe_get q 2 lxor Array.unsafe_get packed (off + 2)) + pop32 (Array.unsafe_get q 3 lxor Array.unsafe_get packed (off + 3))
+    + pop32 (Array.unsafe_get q 4 lxor Array.unsafe_get packed (off + 4)) + pop32 (Array.unsafe_get q 5 lxor Array.unsafe_get packed (off + 5))
+    + pop32 (Array.unsafe_get q 6 lxor Array.unsafe_get packed (off + 6)) + pop32 (Array.unsafe_get q 7 lxor Array.unsafe_get packed (off + 7))
+  else
+    let acc = ref 0 in
+    for i = 0 to words - 1 do acc := !acc + pop32 (Array.unsafe_get q i lxor Array.unsafe_get packed (off + i)) done;
+    !acc
 
 let dot_int8 (q_unit : float array) (b : bytes) (scale : float) : float =
   let n = Array.length q_unit in

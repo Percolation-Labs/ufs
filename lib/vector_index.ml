@@ -28,6 +28,7 @@ type row_entry = {
 type space = {
   model_id : string; dims : int; pad_dims : int; signs : float array;
   entries : row_entry list Int_tbl.t; mutable entry_count : int; mutable indexed_up_to_lsn : int64;
+  mutable flat : Vector_flat.t option;
 }
 type t = { path : string option; mu : Mutex.t; spaces : (string, space) Hashtbl.t }
 
@@ -42,7 +43,7 @@ let get_or_create_space t ~model_id ~dims : (space * bool, string) result =
     | None ->
         let pad_dims = next_pow2 dims in
         let sp = { model_id; dims; pad_dims; signs = deterministic_signs ~model_id ~pad_dims;
-                   entries = Int_tbl.create 64; entry_count = 0; indexed_up_to_lsn = 0L } in
+                   entries = Int_tbl.create 64; entry_count = 0; indexed_up_to_lsn = 0L; flat = None } in
         Hashtbl.replace t.spaces model_id sp;
         Ok (sp, true)
 
@@ -62,6 +63,7 @@ let find_fields sp stream entity_type key rev lsn =
   | bucket -> match_fields stream entity_type key rev lsn bucket
 
 let put_encoded sp stream entity_type key rev lsn field enc =
+  sp.flat <- None;
   let k = Int64.to_int lsn in
   let bucket = match Int_tbl.find sp.entries k with exception Not_found -> [] | b -> b in
   let rec update = function
@@ -207,13 +209,20 @@ let cmp_row_key (r1 : Reconstruct.rel_row) (r2 : Reconstruct.rel_row) =
 let cmp_stage1 (h1, r1, _, _) (h2, r2, _, _) =
   match Int.compare h1 h2 with 0 -> cmp_row_key r1 r2 | c -> c
 
+let get_flat sp =
+  match sp.flat with Some _ as x -> x
+  | None ->
+      let x = Vector_flat.build ~pad_dims:sp.pad_dims ~entry_count:sp.entry_count
+          ~iter:(fun f -> Int_tbl.iter (fun lsn b -> f lsn (List.map (fun e -> (e.stream, e.entity_type, e.key, e.rev, e.fields)) b)) sp.entries) in
+      sp.flat <- x; x
+
 let search_rows t ~model_id ~query_vector ?vector_field ?(k = 10) rows =
   with_lock t (fun () ->
       match lookup_space_and_query t ~model_id ~query_vector with
       | Error _ as e -> e
       | Ok (sp, q_unit) ->
           let q_bin32 = bin_to_u32 (encode_binary ~signs:sp.signs ~pad_dims:sp.pad_dims q_unit) in
-          let k = min 10_000 (max 0 k) in
+          let fc_opt = get_flat sp and k = min 10_000 (max 0 k) in
           let cap = max 32 (k * 4) in let limit = cap * 2 in
           let tail_count = ref 0 and scored_count = ref 0 and stage1 = ref [] and n_stage1 = ref 0 in
           let worst_h = ref max_int and worst_et = ref "" and worst_key = ref "" in
@@ -221,17 +230,13 @@ let search_rows t ~model_id ~query_vector ?vector_field ?(k = 10) rows =
             let rec keep n acc = function
               | ((h, (r : Reconstruct.rel_row), _, _) as x) :: _ when n = 1 ->
                   worst_h := h; worst_et := r.entity_type; worst_key := r.key; List.rev (x :: acc)
-              | x :: xs when n > 1 -> keep (n - 1) (x :: acc) xs
-              | _ -> List.rev acc
+              | x :: xs when n > 1 -> keep (n - 1) (x :: acc) xs | _ -> List.rev acc
             in
             stage1 := keep cap [] (List.sort cmp_stage1 !stage1); n_stage1 := cap
           in
           let maybe_push h (r : Reconstruct.rel_row) field enc =
-            if h < !worst_h
-               || (h = !worst_h
-                   && (let c = String.compare r.entity_type !worst_et in
-                       c < 0 || (c = 0 && String.compare r.key !worst_key < 0)))
-            then (stage1 := (h, r, field, enc) :: !stage1; incr n_stage1; if !n_stage1 >= limit then prune ())
+            if h < !worst_h || (h = !worst_h && (let c = String.compare r.entity_type !worst_et in c < 0 || (c = 0 && String.compare r.key !worst_key < 0))) then
+              (stage1 := (h, r, field, enc) :: !stage1; incr n_stage1; if !n_stage1 >= limit then prune ())
           in
           let rec scan_fields (r : Reconstruct.rel_row) seen bh bf be = function
             | [] -> if seen then maybe_push bh r bf be
@@ -242,10 +247,17 @@ let search_rows t ~model_id ~query_vector ?vector_field ?(k = 10) rows =
                   if (not seen) || h < bh then scan_fields r true h field enc rest else scan_fields r true bh bf be rest)
                 else scan_fields r seen bh bf be rest
           in
-          List.iter (fun (r : Reconstruct.rel_row) ->
-              if Int64.compare r.lsn sp.indexed_up_to_lsn > 0 then incr tail_count;
-              match find_fields sp r.stream r.entity_type r.key r.rev r.lsn with
-              | [] -> () | ((_, e0) :: _) as flist -> scan_fields r false max_int "" e0 flist) rows;
+          let slow_row (r : Reconstruct.rel_row) =
+            match find_fields sp r.stream r.entity_type r.key r.rev r.lsn with
+            | [] -> () | ((_, e0) :: _) as flist -> scan_fields r false max_int "" e0 flist
+          in
+          (match fc_opt with
+          | None ->
+              List.iter (fun (r : Reconstruct.rel_row) ->
+                  if Int64.compare r.lsn sp.indexed_up_to_lsn > 0 then incr tail_count; slow_row r) rows
+          | Some fc ->
+              Vector_flat.scan fc ~indexed_up_to_lsn:sp.indexed_up_to_lsn ~q_bin32 ?vector_field
+                ~worst_h ~tail_count ~scored_count ~on_hit:maybe_push ~on_slow:slow_row rows);
           let hits =
             take cap [] (List.sort cmp_stage1 !stage1)
             |> List.map (fun (h, r, field, enc) ->

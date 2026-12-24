@@ -17,6 +17,7 @@ type t = {
   obs_by_node : (node_id, (int * Reconstruct.ref_observation) list) Hashtbl.t;
   mutable catalog_cache : Graph_walk.catalog option;
   mutable text_index_cache : Walk_text_index.t option;
+  field_cache : (string, (string, int array) Hashtbl.t) Hashtbl.t;
   mu : Mutex.t;
 }
 
@@ -62,7 +63,7 @@ let create (snap : Reconstruct.snapshot) : t =
       push_list obs_by_node s (idx, o);
       if d <> s then push_list obs_by_node d (idx, o))
     snap.ref_observations;
-  { snap; rows_arr; row_tbl; row_idx_tbl; rows_by_type; out_adj; in_adj; out_deg; in_deg; obs_by_node; catalog_cache = None; text_index_cache = None; mu = Mutex.create () }
+  { snap; rows_arr; row_tbl; row_idx_tbl; rows_by_type; out_adj; in_adj; out_deg; in_deg; obs_by_node; catalog_cache = None; text_index_cache = None; field_cache = Hashtbl.create 8; mu = Mutex.create () }
 
 let snapshot t = t.snap
 let find_row t ~entity_type ~key = Hashtbl.find_opt t.row_tbl (t.snap.stream, entity_type, key)
@@ -165,17 +166,26 @@ let row_matches_tokens tokens (r : Reconstruct.rel_row) =
           || contains_ci ~hay:r.schema ~needle)
         tokens
 
+let field_index t field =
+  Mutex.lock t.mu;
+  Fun.protect ~finally:(fun () -> Mutex.unlock t.mu) (fun () ->
+      match Hashtbl.find_opt t.field_cache field with
+      | Some idx -> idx
+      | None ->
+          let idx = Walk_text_index.extract_field_index t.rows_arr ~field in
+          if Hashtbl.length t.field_cache < 8 then Hashtbl.replace t.field_cache field idx;
+          idx)
+
 let search ?entity_type ?field ?value ?query ?(limit = 50) ?(include_payload = false) t :
     Graph_walk.search_result =
   let tokens = match query with None -> [] | Some q -> query_tokens q in
   let total = ref 0 and acc = ref [] and count = ref 0 in
   let lim = max 0 limit in
-  let check_row (r : Reconstruct.rel_row) =
+  let check_row ~skip_field (r : Reconstruct.rel_row) =
     let ok_type = match entity_type with None -> true | Some et -> r.entity_type = et in
     let ok_field =
-      match (field, value) with
-      | Some f, Some v -> row_matches_field ~field:f ~value:v r
-      | _ -> true
+      if skip_field then true
+      else match (field, value) with Some f, Some v -> row_matches_field ~field:f ~value:v r | _ -> true
     in
     if ok_type && ok_field && row_matches_tokens tokens r then (
       incr total;
@@ -183,18 +193,30 @@ let search ?entity_type ?field ?value ?query ?(limit = 50) ?(include_payload = f
         incr count;
         acc := summarize_row t ~include_payload r :: !acc))
   in
-  let cand_ids =
-    match tokens with
-    | [] -> None
+  let field_ids =
+    match (field, value) with
+    | Some f, Some v when Array.length t.rows_arr >= 256 && f <> "entity_type" && f <> "key" && f <> "author" && f <> "schema" && f <> "kind" ->
+        Some (Option.value (Hashtbl.find_opt (field_index t f) v) ~default:[||])
+    | _ -> None
+  in
+  let kw_ids =
+    match (tokens, field_ids) with
+    | [], _ -> None
+    | _, Some fids when Array.length fids <= 1024 -> None
     | _ when Array.length t.rows_arr >= 256 -> Walk_text_index.keyword_candidates (text_index t) ~tokens
     | _ -> None
   in
-  (match cand_ids with
-  | Some ids -> Array.iter (fun rid -> check_row (Array.unsafe_get t.rows_arr rid)) ids
-  | None -> (
+  (match (field_ids, kw_ids) with
+  | Some fids, None -> Array.iter (fun rid -> check_row ~skip_field:true (Array.unsafe_get t.rows_arr rid)) fids
+  | None, Some kids -> Array.iter (fun rid -> check_row ~skip_field:false (Array.unsafe_get t.rows_arr rid)) kids
+  | Some fids, Some kids ->
+      let ids = if Array.length fids <= Array.length kids then fids else kids in
+      let skip_field = Array.length fids <= Array.length kids in
+      Array.iter (fun rid -> check_row ~skip_field (Array.unsafe_get t.rows_arr rid)) ids
+  | None, None -> (
       match entity_type with
-      | Some et -> List.iter check_row (rows_of_type t et)
-      | None -> List.iter check_row t.snap.rows));
+      | Some et -> List.iter (check_row ~skip_field:false) (rows_of_type t et)
+      | None -> List.iter (check_row ~skip_field:false) t.snap.rows));
   { total_matches = !total; truncated = !total > !count; matches = List.rev !acc }
 
 let edge_key (e : Reconstruct.graph_edge) =

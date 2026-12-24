@@ -25,17 +25,19 @@ Arrow/Parquet export (`Cold_exporter`):
   `22,244 frames/s` forward replay.
 - **Extreme read-time latency (measured via `bin/recollect_read_bench.exe`, Apple Silicon, OCaml 5.4 native):**
 
-| Live Scale (Nodes / Edges) | 1-Hop / 5-Hop Walk | 500-Deg Hub + Drift | 8-Thread Walk QPS | Rare Keyword (`/v1/index`) | Sem Join (`20 pol × 70% svc`) | Sem Expand (Edges+20pol / Pure-Sem) | Vector 256d (100% / 10% / 1%) |
+| Live Scale (Nodes / Edges) | 1-Hop / 5-Hop Walk | 500-Deg Hub + Drift | 8-Thread Walk QPS | Keyword / Compound / Field (`/v1/index`) | Sem Join (`20 pol × 70% svc`) | Sem Expand (Edges+20pol / Pure-Sem) | Vector 256d Exact (100% / 10% / 1%) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **50K / 70K** | 0.024 / 0.025 ms | 0.316 ms | **302,478/s** | **0.07 ms** | **0.76 ms** | 0.30 / **1.59 ms** | 3.99 / 0.51 / 0.04 ms |
-| **200K / 280K** | 0.023 / 0.024 ms | 0.321 ms | **162,264/s** | **0.26 ms** | **4.08 ms** | 0.28 / **5.65 ms** | 12.00 / 4.97 / 0.17 ms |
-| **500K / 700K** | **0.023 / 0.025 ms** | **0.347 ms** | **209,335/s** | **0.67 ms** | **11.99 ms** | **0.27 / 18.03 ms** | **34.16 / 17.96 / 0.37 ms** |
+| **50K / 70K** | 0.023 / 0.025 ms | 0.311 ms | **306,111/s** | **0.06 / 0.23 / 0.04 ms** | **0.74 ms** | 0.29 / **1.18 ms** | **1.69 / 0.14 / 0.03 ms** |
+| **200K / 280K** | 0.023 / 0.025 ms | 0.326 ms | **247,048/s** | **0.26 / 1.34 / 0.17 ms** | **4.41 ms** | 0.28 / **7.31 ms** | **10.37 / 0.65 / 0.09 ms** |
+| **500K / 700K** | **0.023 / 0.026 ms** | **0.360 ms** | **195,092/s** | **0.54 / 3.03 / 1.26 ms** | **11.58 ms** | **0.28 / 22.04 ms** | **28.52 / 4.77 / 0.20 ms** |
 
   *Notes:* `Walk_index` precomputes O(1) adjacency, degree, per-type lists, and
-  drift observations once per cached snapshot; `Walk_text_index` builds a lazy
-  per-type inverted token index with exact Bayardo prefix filtering (zero false
-  negatives) on first keyword or semantic-threshold read. Warm `/v1/catalog` is
-  `<= 0.001 ms`.
+  drift observations once per cached snapshot, plus a bounded lazy per-field
+  index (up to 8 fields/snapshot); `Walk_text_index` builds a lazy per-type
+  inverted token index with exact Bayardo prefix filtering and key-alpha
+  separation (zero false negatives); `Vector_flat` caches a contiguous
+  LSN-indexed packed binary matrix for exact Stage-1 scans. Warm `/v1/catalog`
+  is `<= 0.001 ms`.
 - **Compute floor (AWS Graviton3 `m7g`, US-East On-Demand):**
   - Single-node dev/small prod: `1× m7g.medium` (1 vCPU, 4 GiB RAM) ≈ **$29/mo** + EBS `gp3` ($0.08/GB-mo).
   - 3-node Raft HA cluster: `3× m7g.medium` ≈ **$87/mo** + 3× EBS `gp3`.
