@@ -97,3 +97,17 @@ let iter_bucket t ~bucket f =
   for i = 0 to m - 1 do
     f ~slot:(Array.unsafe_get slots i) ~lsn:(Array.unsafe_get lsns i) ~packed ~off:(i * w)
   done
+
+let export_flat t =
+  let nlist = t.nlist and w = t.words in
+  let offsets = Array.make (nlist + 1) 0 in
+  for c = 0 to nlist - 1 do offsets.(c + 1) <- offsets.(c) + Array.length t.buckets.(c).slots done;
+  let total = offsets.(nlist) in
+  let flat_slots = Array.make total 0 and flat_packed = Array.make (total * w) 0 in
+  for c = 0 to nlist - 1 do
+    let b = t.buckets.(c) and base = offsets.(c) in
+    let m = Array.length b.slots in
+    Array.blit b.slots 0 flat_slots base m;
+    Array.blit b.packed 0 flat_packed (base * w) (m * w)
+  done;
+  (nlist, t.centroids, offsets, flat_slots, flat_packed)

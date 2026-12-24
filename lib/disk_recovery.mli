@@ -9,6 +9,7 @@ type recovered = {
 type stream_summary = {
   record_count : int;
   first_lsn : int64;
+  first_prev_crc : int32;
   last_lsn : int64;
   last_crc : int32;
   end_offset : int;
@@ -17,6 +18,7 @@ type stream_summary = {
   max_valid : int64 option;
   has_retractions : bool;
   has_dependencies : bool;
+  has_bounded_validity : bool;
   digest : string;
 }
 
@@ -41,6 +43,26 @@ val scan_stream :
   (stream_summary, string) result
 (** Streaming read-only buffered scan that invokes [on_frame] without retaining
     a [Frame.t list] in memory, returning exact segment index metadata. *)
+
+val scan_stream_offsets :
+  ?allow_any_start:bool ->
+  fd:Unix.file_descr ->
+  start_lsn:int64 ->
+  start_crc:int32 ->
+  on_frame:(offset:int -> len:int -> Frame.t -> unit) ->
+  Disk_meta.t ->
+  (stream_summary, string) result
+(** Like {!scan_stream}, additionally passing each entry's byte [offset] and
+    framed byte [len] for sparse fencepost / hint construction. *)
+
+val scan_from_offset :
+  fd:Unix.file_descr ->
+  offset:int ->
+  boundary:int ->
+  on_frame:(Frame.t -> unit) ->
+  unit
+(** Buffered seek+scan starting at a verified fencepost [offset] up to
+    [boundary]; validates each entry's CRC32C and supports early [Exit]. *)
 
 val scan_files : string -> Disk_meta.t -> recovered list
 (** Validate all listed extents without mutation; failure raises Failure or

@@ -28,12 +28,14 @@ let with_temp_dir f =
   Fun.protect ~finally:(fun () -> try rm dir with _ -> ()) (fun () -> f dir)
 
 let dir_stats dir =
-  let bytes = ref 0 and segs = ref 0 in
+  let bytes = ref 0 and segs = ref 0 and hint_bytes = ref 0 in
   Array.iter (fun n ->
       let p = Filename.concat dir n in
-      if String.starts_with ~prefix:"seg-" n then incr segs;
-      try bytes := !bytes + (Unix.stat p).Unix.st_size with Unix.Unix_error _ -> ()) (Sys.readdir dir);
-  (!bytes, !segs)
+      let sz = try (Unix.stat p).Unix.st_size with Unix.Unix_error _ -> 0 in
+      if String.starts_with ~prefix:"seg-" n && Filename.extension n = ".rcl" then incr segs;
+      if Filename.extension n = ".hint" then hint_bytes := !hint_bytes + sz;
+      bytes := !bytes + sz) (Sys.readdir dir);
+  (!bytes, !segs, !hint_bytes)
 
 let bench_tiered_5m ~frames ~entities ~hot_segments ~delta dir =
   Printf.printf "\n=== Part A: %d-Frame Tiered Hot/Cold Storage (entities=%d, hot_segments=%d) ===\n%!"
@@ -54,7 +56,7 @@ let bench_tiered_5m ~frames ~entities ~hot_segments ~delta dir =
       ignore (Disk_store.append_batch store batch);
       let next = i + n in
       if next mod 1_000_000 = 0 then (
-        let dt = now_ms () -. t0 and db, segs = dir_stats dir in
+        let dt = now_ms () -. t0 and db, segs, _ = dir_stats dir in
         Printf.printf "  [milestone %dM] %.0f f/s | disk=%.1f MB (%d segs) | heap=%.0f MB\n%!"
           (next / 1_000_000) (float_of_int next /. (dt /. 1000.0)) (float_of_int db /. (1024.0 *. 1024.0)) segs (heap_mb ()));
       loop next)
@@ -70,7 +72,7 @@ let bench_tiered_5m ~frames ~entities ~hot_segments ~delta dir =
          author = "bench:5m"; basis = []; refs = []; payload = Printf.sprintf "{\"delta\":%d}" j;
          expected_rev = None; expected_lsn = None } : Disk_store.append_input)) in
   ignore (Disk_store.append_batch store d_batch);
-  let disk_b, segs = dir_stats dir and peak_heap = heap_mb () in
+  let disk_b, segs, hint_b = dir_stats dir and peak_heap = heap_mb () in
   Disk_store.close store; Gc.full_major ();
   let t_reopen, store = time_ms (fun () ->
       ok (Disk_store.open_store ~dir ~stream:"bench5m" ~max_retry_entries:10_000 ~max_hot_segments:hot_segments ())) in
@@ -85,16 +87,24 @@ let bench_tiered_5m ~frames ~entities ~hot_segments ~delta dir =
       let t_walk_b, _ = time_ms (fun () ->
           Snapshot_cache.get_walk cache store ~known_at:st.committed_lsn ~valid_at:Int64.max_int ~retraction_policy:Reconstruct.Reappear_earlier) in
       Printf.printf
-        "  SUMMARY: ingest=%.0f f/s (%.1fs) | disk=%.1f MB (%d segs) | ingest_heap=%.0f MB\n"
+        "  SUMMARY: ingest=%.0f f/s (%.1fs) | disk=%.1f MB (%d segs, hints=%.1f MB) | ingest_heap=%.0f MB\n"
         (float_of_int base_frames /. (t_ingest /. 1000.0)) (t_ingest /. 1000.0)
-        (float_of_int disk_b /. (1024.0 *. 1024.0)) segs peak_heap;
+        (float_of_int disk_b /. (1024.0 *. 1024.0)) segs (float_of_int hint_b /. (1024.0 *. 1024.0)) peak_heap;
       Printf.printf
-        "  REOPEN/VERIFY: reopen=%.1f ms (heap=%.0f MB) | verify=%.1f ms (recs=%d lsn=%Ld)\n"
+        "  REOPEN/VERIFY: hint_reopen=%.1f ms (heap=%.0f MB) | par_verify=%.1f ms (recs=%d lsn=%Ld)\n"
         t_reopen reopen_heap t_verify vr vlsn;
       Printf.printf
         "  COLD/CKPT: cold_replay(1000)=%.2f ms (%d) | cold_hist(20)=%.2f ms (%d) | ckpt_save=%.1f ms | ckpt+delta(%d)=%.1f ms (%s) | walk_build=%.1f ms\n%!"
         t_cold_rep (List.length rep) t_cold_hist (List.length hist) t_ckpt_save delta t_ckpt_read
-        (Snapshot_cache.source_to_string r_ckpt.source) t_walk_b)
+        (Snapshot_cache.source_to_string r_ckpt.source) t_walk_b);
+  (* Also measure worst-case missing-hint 8-domain parallel raw recovery *)
+  Array.iter (fun n -> if Filename.extension n = ".hint" then try Unix.unlink (Filename.concat dir n) with _ -> ()) (Sys.readdir dir);
+  Gc.full_major ();
+  let t_raw_reopen, s2 = time_ms (fun () ->
+      ok (Disk_store.open_store ~dir ~stream:"bench5m" ~max_retry_entries:10_000 ~max_hot_segments:hot_segments ())) in
+  let raw_heap = heap_mb () in
+  Disk_store.close s2;
+  Printf.printf "  NO-HINT 8D PARALLEL RECOVERY: raw_reopen=%.1f ms (heap=%.0f MB)\n%!" t_raw_reopen raw_heap
 
 let make_vec dims seed =
   let st = ref (seed * 2654435761 + 17) in
@@ -150,7 +160,41 @@ let bench_vectors_1m ~n_vecs ~dims ~nlist ~nprobe =
   Printf.printf "  EXACT  : build=%.1f ms | 100%%=%.2f/%.2f ms | 10%%=%.2f/%.2f ms | 1%%=%.2f/%.2f ms (scored=%d)\n"
     t_ex_build ex100_p50 ex100_p95 ex10_p50 ex10_p95 ex1_p50 ex1_p95 ex_res.candidates_scored;
   Printf.printf "  IVF    : build=%.1f ms | 100%%=%.2f/%.2f ms | 10%%=%.2f/%.2f ms | top1_recall=%d/20 (scored=%d/%d)\n%!"
-    t_ivf_build ivf100_p50 ivf100_p95 ivf10_p50 ivf10_p95 !hits ivf_res.candidates_scored ex_res.candidates_scored
+    t_ivf_build ivf100_p50 ivf100_p95 ivf10_p50 ivf10_p95 !hits ivf_res.candidates_scored ex_res.candidates_scored;
+  (* Read-only Bigarray Vector_mmap save + instant reopen + off-heap IVF search *)
+  with_temp_dir (fun vdir ->
+      let vpath = Filename.concat vdir "vectors.rcl" in
+      let vi_p = Vector_index.create ~path:vpath ~ivf_nlist:nlist ~ivf_nprobe:nprobe () in
+      let rec load_p i =
+        if i < n_vecs then (
+          let c = min chunk (n_vecs - i) in
+          let batch = List.init c (fun j ->
+              let idx = i + j in let r = Array.unsafe_get rows_arr idx in
+              ({ Vector_index.stream = r.stream; entity_type = r.entity_type; key = r.key;
+                 rev = r.rev; lsn = r.lsn; field = "emb"; vector = make_vec dims (idx + 1) } : Vector_index.entry_input)) in
+          ignore (ok (Vector_index.upsert_batch vi_p ~model_id:"m256" ~dims batch));
+          load_p (i + c))
+      in
+      load_p 0;
+      let t_msave, mpath = time_ms (fun () -> ok (Vector_index.save_mmap vi_p)) in
+      let msize_mb = float_of_int (Unix.stat mpath).Unix.st_size /. (1024.0 *. 1024.0) in
+      Gc.full_major ();
+      let heap_before = heap_mb () in
+      let t_mopen, vi_mm = time_ms (fun () -> Vector_index.create ~path:vpath ~ivf_nlist:nlist ~ivf_nprobe:nprobe ()) in
+      let heap_after = heap_mb () in
+      let _, mm_res = time_ms (fun () -> ok (Vector_index.search_rows vi_mm ~model_id:"m256" ~query_vector:q ~k:10 live_rows)) in
+      let mm100_p50, mm100_p95 = bench_iters 15 (fun () -> ok (Vector_index.search_rows vi_mm ~model_id:"m256" ~query_vector:q ~k:10 live_rows)) in
+      let mm10_p50, mm10_p95 = bench_iters 15 (fun () -> ok (Vector_index.search_rows vi_mm ~model_id:"m256" ~query_vector:q ~k:10 sub10)) in
+      let mm_hits = ref 0 in
+      for qid = 1 to 20 do
+        let qv = make_vec dims (qid * 37_123) in
+        let r_e = ok (Vector_index.search_rows vi_ex ~model_id:"m256" ~query_vector:qv ~k:1 live_rows) in
+        let r_m = ok (Vector_index.search_rows vi_mm ~model_id:"m256" ~query_vector:qv ~k:1 live_rows) in
+        if (List.hd r_e.hits).row.key = (List.hd r_m.hits).row.key then incr mm_hits
+      done;
+      Printf.printf
+        "  MMAP   : save=%.1f ms (%.1f MB) | ATTACH=%.2f ms (heap_delta=%.1f MB) | 100%%=%.2f/%.2f ms | 10%%=%.2f/%.2f ms | top1_recall=%d/20 (scored=%d)\n%!"
+        t_msave msize_mb t_mopen (max 0.0 (heap_after -. heap_before)) mm100_p50 mm100_p95 mm10_p50 mm10_p95 !mm_hits mm_res.candidates_scored)
 
 let () =
   let frames = ref 5_000_000 and entities = ref 100_000 and hot = ref 2 in

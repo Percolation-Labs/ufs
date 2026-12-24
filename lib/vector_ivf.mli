@@ -29,3 +29,7 @@ val iter_bucket :
   (slot:int -> lsn:int -> packed:int array -> off:int -> unit) ->
   unit
 (** Iterate every slot in centroid [bucket] with its contiguous packed offset. *)
+
+val export_flat : t -> int * int array * int array * int array * int array
+(** Returns [(nlist, centroids, bucket_offsets, flat_slots, flat_packed)] for
+    read-only [Bigarray] persistence in {!Vector_mmap}. *)

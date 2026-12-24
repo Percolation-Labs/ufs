@@ -249,7 +249,11 @@ let initialize dir ?max_bytes ?stream ?lineage ~max_segment_bytes ~max_retry_ent
     index_committed_frame ~tiered ~has_bounded_validity ~stream:m.stream ~frames ~keydir ~retracts_by_target
       ~retry_table ~retry_order ~max_retry_entries f (payload_digest_of_frame f) (receipt_of_frame f)
   in
-  let segments, r = Disk_segments.open_files ~dir ~max_segment_bytes ?max_hot_segments ~on_frame ~existing m in
+  let on_bounded_validity () = has_bounded_validity := true in
+  let segments, r =
+    Disk_segments.open_files ~dir ~max_segment_bytes ?max_hot_segments ?max_retry_entries
+      ~on_frame ~on_bounded_validity ~existing m
+  in
   let m = { m with committed_lsn = r.last_lsn; committed_bytes = Some r.end_offset } in
   recovered_handle lock segments ~tiered ~has_bounded_validity ~max_retry_entries m r ~frames ~keydir ~retry_table ~retry_order ~retracts_by_target
 

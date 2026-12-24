@@ -12,7 +12,9 @@ val open_files :
   dir:string ->
   max_segment_bytes:int ->
   ?max_hot_segments:int ->
+  ?max_retry_entries:int ->
   ?on_frame:(Frame.t -> unit) ->
+  ?on_bounded_validity:(unit -> unit) ->
   existing:bool ->
   Disk_meta.t ->
   t * open_summary

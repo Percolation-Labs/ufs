@@ -210,9 +210,55 @@ let test_vector_ivf_opt_in () =
   Printf.printf "  [PASS] Opt-in Vector_ivf (n=%d, nlist=64, nprobe=12): exact top-1 hit, scored %d/%d candidates, strict bitemporal isolation\n%!"
     n res_ivf.candidates_scored res_ex.candidates_scored
 
+(* Test 4: Read-only Bigarray Vector_mmap attach, exact/IVF parity, post-mmap tail append & corrupt fallback *)
+let test_vector_mmap_sidecar () =
+  with_temp_dir "ufs_vmap_test" (fun dir ->
+      let vpath = Filename.concat dir "vectors.rcl" in
+      let dims = 64 and n = 18_000 in
+      let make_vec seed =
+        let st = ref (seed * 2654435761 + 17) in
+        Array.init dims (fun _ -> st := (!st * 1103515245 + 12345) land 0x3fffffff; (float_of_int (!st mod 2001) /. 1000.0) -. 1.0)
+      in
+      let mk_row i =
+        ({ Reconstruct.stream = "vm.test"; entity_type = "doc"; key = Printf.sprintf "d-%05d" i;
+           epoch = 1L; rev = 1L; lsn = Int64.of_int (i + 1); valid_from_ms = 100L; valid_to_ms = None;
+           schema = "v1"; payload = "{}"; refs = []; basis = []; author = "t"; kind = Frame.Live } : Reconstruct.rel_row)
+      in
+      let rows_base = List.init n mk_row in
+      let entries = List.init n (fun i ->
+          ({ Vector_index.stream = "vm.test"; entity_type = "doc"; key = Printf.sprintf "d-%05d" i;
+             rev = 1L; lsn = Int64.of_int (i + 1); field = "body"; vector = make_vec (i + 1) } : Vector_index.entry_input)) in
+      let vi = Vector_index.create ~path:vpath ~ivf_nlist:64 ~ivf_nprobe:12 () in
+      ignore (ok_or_fail "upsert base" (Vector_index.upsert_batch vi ~model_id:"m64" ~dims entries));
+      let mpath = ok_or_fail "save_mmap" (Vector_index.save_mmap vi) in
+      (* Reopen via read-only Bigarray mmap and append +5 tail vectors after mmap snapshot *)
+      let vi_re = Vector_index.create ~path:vpath ~ivf_nlist:64 ~ivf_nprobe:12 () in
+      let tail_entries = List.init 5 (fun j ->
+          let i = n + j in
+          ({ Vector_index.stream = "vm.test"; entity_type = "doc"; key = Printf.sprintf "d-%05d" i;
+             rev = 1L; lsn = Int64.of_int (i + 1); field = "body"; vector = make_vec (i + 1) } : Vector_index.entry_input)) in
+      ignore (ok_or_fail "upsert tail" (Vector_index.upsert_batch vi_re ~model_id:"m64" ~dims tail_entries));
+      let rows_all = rows_base @ List.init 5 (fun j -> mk_row (n + j)) in
+      (* Reopen AGAIN: attaches .vmap base + replays ONLY the 5 tail entries from vectors.rcl! *)
+      let vi_re2 = Vector_index.create ~path:vpath ~ivf_nlist:64 ~ivf_nprobe:12 () in
+      let q_base = make_vec 7778 in
+      let r_base = ok_or_fail "search base" (Vector_index.search_rows vi_re2 ~model_id:"m64" ~query_vector:q_base ~k:5 rows_all) in
+      assert_eq "mmap base top-1" "d-07777" (List.hd r_base.hits).row.key;
+      let q_tail = make_vec (n + 4) in
+      let r_tail = ok_or_fail "search tail" (Vector_index.search_rows vi_re2 ~model_id:"m64" ~query_vector:q_tail ~k:5 rows_all) in
+      assert_eq "mmap post-tail top-1" (Printf.sprintf "d-%05d" (n + 3)) (List.hd r_tail.hits).row.key;
+      (* Corrupt .vmap header -> must seamlessly fall back to vectors.rcl replay *)
+      let fd = Unix.openfile mpath [ Unix.O_RDWR ] 0o644 in
+      ignore (Unix.write fd (Bytes.of_string "BAD!") 0 4); Unix.close fd;
+      let vi_fb = Vector_index.create ~path:vpath ~ivf_nlist:64 ~ivf_nprobe:12 () in
+      let r_fb = ok_or_fail "search fallback" (Vector_index.search_rows vi_fb ~model_id:"m64" ~query_vector:q_base ~k:5 rows_all) in
+      assert_eq "corrupt vmap fallback top-1" "d-07777" (List.hd r_fb.hits).row.key);
+  Printf.printf "  [PASS] Read-only Bigarray Vector_mmap: instant attach, IVF parity, post-mmap tail replay & corrupt fallback\n%!"
+
 let () =
   Printf.printf "=== UFS 5M+ Opt-In Scale Regimes Correctness Suite ===\n%!";
   test_tiered_hot_cold_segments ();
   test_incremental_walk_delta_parity ();
   test_vector_ivf_opt_in ();
+  test_vector_mmap_sidecar ();
   Printf.printf "ALL SCALE REGIME TESTS PASSED.\n%!"

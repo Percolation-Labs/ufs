@@ -67,6 +67,10 @@ val upsert_batch :
 val spaces : t -> space_stats list
 (** List all registered [(model_id, dims)] spaces sorted by [model_id]. *)
 
+val save_mmap : t -> (string, string) result
+(** Persist an immutable read-only [Bigarray] ([.vmap]) snapshot beside [path]
+    for instant ~1 ms off-heap reload on subsequent restarts. *)
+
 val search_rows :
   t ->
   model_id:string ->

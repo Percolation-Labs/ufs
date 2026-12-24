@@ -11,6 +11,7 @@ type recovered = {
 type stream_summary = {
   record_count : int;
   first_lsn : int64;
+  first_prev_crc : int32;
   last_lsn : int64;
   last_crc : int32;
   end_offset : int;
@@ -19,6 +20,7 @@ type stream_summary = {
   max_valid : int64 option;
   has_retractions : bool;
   has_dependencies : bool;
+  has_bounded_validity : bool;
   digest : string;
 }
 
@@ -55,7 +57,7 @@ let read_bytes r n =
   read_exact_buf r b 0 n;
   b
 
-let read_frame r remaining previous prev_epoch (m : Disk_meta.t) =
+let read_frame ?(any_prev = false) r remaining previous prev_epoch (m : Disk_meta.t) =
   if remaining < 8 then failwith "incomplete committed entry";
   let prefix = read_bytes r 4 in
   let n = Int32.to_int (Bytes.get_int32_be prefix 0) in
@@ -74,7 +76,8 @@ let read_frame r remaining previous prev_epoch (m : Disk_meta.t) =
     if m.applied_raft_term > 0L then f.epoch >= max 1L prev_epoch && f.epoch <= m.applied_raft_term
     else f.epoch = m.epoch
   in
-  if (not (Frame.verify ~expected_prev_crc:previous f))
+  let exp_prev = if any_prev then f.prev_frame_crc else previous in
+  if (not (Frame.verify ~expected_prev_crc:exp_prev f))
      || f.lineage <> m.lineage || f.stream <> m.stream || not epoch_ok
   then failwith "committed frame identity mismatch";
   (f, n + 8)
@@ -84,7 +87,7 @@ let recovery_error (m : Disk_meta.t) e =
     ("Recovery refused; original committed bytes preserved: " ^ e
     ^ if m.committed_bytes = None then "; legacy log needs explicit recovery from a preserved copy" else "")
 
-let scan_stream ~fd ~start_lsn ~start_crc ~on_frame (m : Disk_meta.t) =
+let scan_stream_offsets ?(allow_any_start = false) ~fd ~start_lsn ~start_crc ~on_frame (m : Disk_meta.t) =
   try
     let size = (Unix.fstat fd).Unix.st_size in
     let boundary = Option.value ~default:size m.committed_bytes in
@@ -93,15 +96,18 @@ let scan_stream ~fd ~start_lsn ~start_crc ~on_frame (m : Disk_meta.t) =
     let r = make_reader fd in
     if Bytes.unsafe_to_string (read_bytes r 8) <> magic then failwith "invalid segment header";
     let offset = ref 8 and last = ref start_lsn and crc = ref start_crc and prev_epoch = ref 0L in
-    let count = ref 0 and first_lsn = ref 0L in
-    let min_v = ref None and max_v = ref None and has_ret = ref false and has_dep = ref false in
+    let count = ref 0 and first_lsn = ref 0L and first_prev_crc = ref start_crc in
+    let min_v = ref None and max_v = ref None and has_ret = ref false and has_dep = ref false and has_bv = ref false in
     let mat_rev = ref [] in
     while !offset < boundary do
-      let f, n = read_frame r (boundary - !offset) !crc !prev_epoch m in
-      if f.lsn <> Int64.succ !last then failwith "non-contiguous committed LSN";
-      if !count = 0 then first_lsn := f.lsn;
+      let entry_off = !offset in
+      let any_prev = allow_any_start && !count = 0 in
+      let f, n = read_frame ~any_prev r (boundary - entry_off) !crc !prev_epoch m in
+      if not any_prev && f.lsn <> Int64.succ !last then failwith "non-contiguous committed LSN";
+      if !count = 0 then (first_lsn := f.lsn; first_prev_crc := f.prev_frame_crc);
       incr count;
-      last := f.lsn; crc := f.chain_crc; prev_epoch := f.epoch; offset := !offset + n;
+      last := f.lsn; crc := f.chain_crc; prev_epoch := f.epoch; offset := entry_off + n;
+      if Option.is_some f.valid_to_ms then has_bv := true;
       min_v := (match !min_v with None -> Some f.valid_from_ms | Some v -> Some (min v f.valid_from_ms));
       max_v := (match (!max_v, f.valid_to_ms) with
         | Some None, _ | _, None -> Some None
@@ -110,18 +116,44 @@ let scan_stream ~fd ~start_lsn ~start_crc ~on_frame (m : Disk_meta.t) =
       (match f.kind with Frame.Retract _ -> has_ret := true; has_dep := true | _ -> ());
       if f.refs <> [] then has_dep := true;
       mat_rev := Frame.digest_material f :: !mat_rev;
-      on_frame f
+      on_frame ~offset:entry_off ~len:n f
     done;
     let max_valid = match !max_v with Some (Some v) -> Some v | _ -> None in
     Ok {
-      record_count = !count; first_lsn = !first_lsn; last_lsn = !last; last_crc = !crc;
+      record_count = !count; first_lsn = !first_lsn; first_prev_crc = !first_prev_crc;
+      last_lsn = !last; last_crc = !crc;
       end_offset = boundary; truncated_bytes = size - boundary;
       min_valid = !min_v; max_valid; has_retractions = !has_ret; has_dependencies = !has_dep;
+      has_bounded_validity = !has_bv;
       digest = Crc.blake2b_256_hex (List.rev !mat_rev);
     }
   with
   | Failure e -> recovery_error m e
   | Unix.Unix_error (e, fn, _) -> Error (fn ^ ": " ^ Unix.error_message e)
+
+let scan_stream ~fd ~start_lsn ~start_crc ~on_frame (m : Disk_meta.t) =
+  scan_stream_offsets ~fd ~start_lsn ~start_crc ~on_frame:(fun ~offset:_ ~len:_ f -> on_frame f) m
+
+let scan_from_offset ~fd ~offset ~boundary ~on_frame =
+  ignore (Unix.lseek fd offset Unix.SEEK_SET);
+  let r = make_reader fd and pos = ref offset in
+  try
+    while !pos < boundary do
+      let rem = boundary - !pos in
+      if rem < 8 then failwith "incomplete committed entry";
+      let prefix = read_bytes r 4 in
+      let n = Int32.to_int (Bytes.get_int32_be prefix 0) in
+      if n <= 0 || n > 16 * 1024 * 1024 || n + 8 > rem then failwith "invalid committed entry length";
+      let full = Bytes.create (4 + n) in
+      Bytes.blit prefix 0 full 0 4;
+      read_exact_buf r full 4 n;
+      let crc = Bytes.get_int32_be (read_bytes r 4) 0 in
+      if Crc.crc32c (Bytes.unsafe_to_string full) <> crc then failwith "committed entry checksum mismatch";
+      let f = match Frame.decode_record (Bytes.sub_string full 4 n) with Ok f -> f | Error e -> failwith e in
+      pos := !pos + n + 8;
+      on_frame f
+    done
+  with Exit -> ()
 
 let scan ~fd ~start_lsn ~start_crc (m : Disk_meta.t) =
   let frames_rev = ref [] in
