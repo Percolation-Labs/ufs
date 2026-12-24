@@ -509,7 +509,6 @@ pre code {
   letter-spacing: -0.03em;
   line-height: 1.12;
   color: var(--ink);
-  max-width: 22ch;
 }
 
 .hero-lead {
@@ -517,7 +516,6 @@ pre code {
   font-size: 1.1rem;
   line-height: 1.6;
   color: var(--muted);
-  max-width: 62ch;
 }
 
 .quickstart-pills {
@@ -633,7 +631,6 @@ pre code {
   margin: 0 0 24px;
   color: var(--muted);
   font-size: 0.98rem;
-  max-width: 68ch;
 }
 
 .doc-section h3 {
