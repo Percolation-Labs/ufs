@@ -169,6 +169,17 @@
  (deps ../bin/recollect_export.exe))
 
 (test
+ (name test_cli_http_matrix)
+ (modules test_cli_http_matrix)
+ (libraries recollect unix)
+ (deps
+  ../bin/recollectd.exe
+  ../bin/recollect_export.exe
+  ../bin/recollect_raft.exe
+  (glob_files ../docs/*.html)
+  ../docs/llms.txt))
+
+(test
  (name test_source_limits)
  (modules test_source_limits)
  (deps

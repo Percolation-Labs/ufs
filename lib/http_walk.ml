@@ -91,6 +91,9 @@ let is_live_indexed idx field =
   || List.mem field (Secondary_index.indexed_fields idx)
 
 let handle_index ?cache index store (req : request) =
+  match query_int_opt req.query "limit" with
+  | Error msg -> bad_request msg
+  | Ok limit_opt ->
   let st = Disk_store.stats store in
   let idx = Secondary_index_live.index index in
   let field_opt = query_nonempty req.query "field" in
@@ -119,22 +122,19 @@ let handle_index ?cache index store (req : request) =
            ])
   | Some _, None, _ | None, Some _, _ ->
       bad_request "both 'field' and 'value' must be supplied together"
-  | Some field, Some value, None when (not has_temporal) && (not include_payload) && is_live_indexed idx field -> (
-      match query_int_opt req.query "limit" with
-      | Error msg -> bad_request msg
-      | Ok limit_opt ->
-          let limit = Option.value limit_opt ~default:100 in
-          let frames = Secondary_index.query ?entity_type ~field ~value ~limit idx in
-          json_response ~status:200 ~reason:"OK"
-            (JObject
-               [
-                 ("lineage", JString st.lineage);
-                 ("stream", JString st.stream);
-                 ("field", JString field);
-                 ("value", JString value);
-                 ("count", JInt (Int64.of_int (List.length frames)));
-                 ("frames", JArray (List.map frame_to_json frames));
-               ]))
+  | Some field, Some value, None when (not has_temporal) && (not include_payload) && is_live_indexed idx field ->
+      let limit = Option.value limit_opt ~default:100 in
+      let frames = Secondary_index.query ?entity_type ~field ~value ~limit idx in
+      json_response ~status:200 ~reason:"OK"
+        (JObject
+           [
+             ("lineage", JString st.lineage);
+             ("stream", JString st.stream);
+             ("field", JString field);
+             ("value", JString value);
+             ("count", JInt (Int64.of_int (List.length frames)));
+             ("frames", JArray (List.map frame_to_json frames));
+           ])
   | _ -> (
       let parsed =
         let* known_at, valid_at, policy = parse_temporal store req.query in
