@@ -10,8 +10,6 @@ let jint k j = match jfield k j with Some (JInt n) -> Int64.to_int n | _ -> fail
 let jbool k j = match jfield k j with Some (JBool b) -> b | _ -> failwith ("missing bool " ^ k)
 let jarr k j = match jfield k j with Some (JArray xs) -> xs | _ -> failwith ("missing array " ^ k)
 
-let jfloat k j = match jfield k j with Some (JFloat f) -> f | Some (JInt n) -> Int64.to_float n | _ -> failwith ("missing float " ^ k)
-
 let post_json ?auth ?(headers = []) store path body =
   let resp = Http_server.handle_request ?auth store { Http_server.meth = "POST"; path; query = []; headers; body } in
   (resp.status, ok (Json_parser.parse resp.body))
@@ -44,70 +42,6 @@ let with_temp_store f =
       Array.iter (fun n -> Unix.unlink (Filename.concat dir n)) (Sys.readdir dir);
       Unix.rmdir dir)
     (fun () -> f store)
-
-let with_mock_jev_server ~handler f =
-  let srv = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
-  Unix.setsockopt srv Unix.SO_REUSEADDR true;
-  Unix.bind srv (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
-  Unix.listen srv 8;
-  let port = match Unix.getsockname srv with Unix.ADDR_INET (_, p) -> p | _ -> failwith "no port" in
-  let stop = ref false in
-  let th =
-    Thread.create
-      (fun () ->
-        while not !stop do
-          let rd, _, _ = Unix.select [ srv ] [] [] 0.05 in
-          if rd <> [] then
-            let c, _ = Unix.accept srv in
-            Fun.protect
-              ~finally:(fun () -> try Unix.close c with Unix.Unix_error _ -> ())
-              (fun () ->
-                Unix.setsockopt_float c Unix.SO_RCVTIMEO 2.0;
-                let buf = Buffer.create 512 and tmp = Bytes.create 4096 in
-                let rec read_head () =
-                  let s = Buffer.contents buf in
-                  let rec find i =
-                    if i + 3 >= String.length s then None
-                    else if String.sub s i 4 = "\r\n\r\n" then Some i
-                    else find (i + 1)
-                  in
-                  match find 0 with
-                  | Some sep -> sep
-                  | None ->
-                      let n = Unix.read c tmp 0 4096 in
-                      if n = 0 then String.length s else (Buffer.add_subbytes buf tmp 0 n; read_head ())
-                in
-                let sep = read_head () in
-                let raw = Buffer.contents buf in
-                let head = String.sub raw 0 sep in
-                let cl =
-                  List.fold_left
-                    (fun acc line ->
-                      let l = String.lowercase_ascii (String.trim line) in
-                      if String.starts_with ~prefix:"content-length:" l then
-                        Option.value (int_of_string_opt (String.trim (String.sub l 15 (String.length l - 15)))) ~default:acc
-                      else acc)
-                    0 (String.split_on_char '\n' head)
-                in
-                let body_start = sep + 4 in
-                while Buffer.length buf - body_start < cl do
-                  let n = Unix.read c tmp 0 (min 4096 (cl - (Buffer.length buf - body_start))) in
-                  if n > 0 then Buffer.add_subbytes buf tmp 0 n
-                done;
-                let body = String.sub (Buffer.contents buf) body_start cl in
-                let resp_body = handler body in
-                let resp =
-                  Printf.sprintf
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
-                    (String.length resp_body) resp_body
-                in
-                ignore (Unix.write_substring c resp 0 (String.length resp)))
-        done)
-      ()
-  in
-  Fun.protect
-    ~finally:(fun () -> stop := true; Thread.join th; Unix.close srv)
-    (fun () -> f port)
 
 let test_budget_and_join_sink store =
   ignore (append store ~id:"pol1" ~ts:1000L ~entity_type:"policy" ~key:"pii-encryption"
@@ -238,56 +172,8 @@ let test_expand_deferral_policies_and_bitemporal store =
   check (List.exists (fun (m : Semantic_join.matched_pair) -> m.hop = 3 && m.path_confirmed = Some true) eres.matches)
     "hop 3 match records path_confirmed=Some true"
 
-let test_jev_http_and_grant_auth store =
-  let seen_rows = ref 0 in
-  let handler body =
-    let j = ok (Json_parser.parse body) in
-    check (jstr "criterion" j = "jev policy match") "jev received criterion";
-    seen_rows := !seen_rows + List.length (jarr "rows" j);
-    {|{"selected":"match","probabilities":{"match":0.91,"no_match":0.09},"model":"jev-1.14.0"}|}
-  in
-  with_mock_jev_server ~handler (fun port ->
-      let st, res =
-        post_json store "/v1/semantic/join"
-          (Printf.sprintf
-             {|{
-               "left": {"keys": [{"entity_type": "policy", "key": "pii-encryption"}]},
-               "right": {"keys": [{"entity_type": "service", "key": "payments-api"}]},
-               "criterion": "jev policy match",
-               "evaluator": {"type": "jev", "url": "http://127.0.0.1:%d/decide", "model": "jev-1.14.0"},
-               "min_probability": 0.7,
-               "budget": {"max_judgements": 4, "max_frontier": 4}
-             }|}
-             port)
-      in
-      check (st = 200) "jev HTTP join -> 200";
-      check (!seen_rows = 2) "jev received 2 bound rows";
-      let m = List.hd (jarr "matches" res) in
-      check (jstr "model" m = "jev-1.14.0" && jfloat "probability" m > 0.9) "jev model & calibrated prob preserved");
-
-  (* Grant auth: read-only succeeds without sink, 403 with sink, 200 with write grant *)
-  let secret = "0123456789abcdef0123456789abcdef-sem-test-secret" in
-  let auth = ok (Grant_auth.hs256_config ~secret ()) in
-  let mk_hdr scopes =
-    let tok = ok (Grant_jwt.sign_hs256 ~secret ~issuer:"uf-local" ~audience:"recollect" ~subject:"agent" ~scopes ~ttl_s:300 ()) in
-    [ ("authorization", "Bearer " ^ tok) ]
-  in
-  let body_no_sink =
-    {|{"left":{"keys":[{"entity_type":"policy","key":"pii-encryption"}]},"right":{"keys":[{"entity_type":"service","key":"payments-api"}]},"criterion":"pii","budget":{"max_judgements":4}}|}
-  in
-  let body_with_sink =
-    {|{"left":{"keys":[{"entity_type":"policy","key":"pii-encryption"}]},"right":{"keys":[{"entity_type":"service","key":"payments-api"}]},"criterion":"pii","budget":{"max_judgements":4},"sink":{"entity_type":"auth_binding"}}|}
-  in
-  let st_r, _ = post_json ~auth ~headers:(mk_hdr [ "recollect:read" ]) store "/v1/semantic/join" body_no_sink in
-  check (st_r = 200) "read grant allows read-only semantic join";
-  let st_403, _ = post_json ~auth ~headers:(mk_hdr [ "recollect:read" ]) store "/v1/semantic/join" body_with_sink in
-  check (st_403 = 403) "read-only grant rejected (403) when sink requested";
-  let st_rw, _ = post_json ~auth ~headers:(mk_hdr [ "recollect:read"; "recollect:write" ]) store "/v1/semantic/join" body_with_sink in
-  check (st_rw = 200) "read+write grant allows semantic join with sink"
-
 let () =
   with_temp_store (fun store ->
       test_budget_and_join_sink store;
-      test_expand_deferral_policies_and_bitemporal store;
-      test_jev_http_and_grant_auth store);
-  Printf.printf "PASS: test_semantic_join (budget, set-projection+sink, deferral+resume, policies+whole-path+bitemporal, mock Jev HTTP, grant auth)\n%!"
+      test_expand_deferral_policies_and_bitemporal store);
+  Printf.printf "PASS: test_semantic_join (budget, sink, deferral+resume, policies+whole-path+bitemporal)\n%!"

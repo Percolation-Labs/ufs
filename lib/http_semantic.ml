@@ -82,33 +82,30 @@ let parse_judge j =
   let* min_prob = Result.map (Option.value ~default:0.5) (jfloat_opt "min_probability" j) in
   if min_prob < 0.0 || min_prob > 1.0 then Error "min_probability must be in [0.0, 1.0]"
   else
-    let env_auth () =
-      match Sys.getenv_opt "JEV_API_KEY" with
-      | Some k when String.trim k <> "" -> Some ("Bearer " ^ String.trim k)
-      | _ -> None
-    in
-    let mk_http ~url ~model ~timeout_s =
-      Ok (Semantic_judge.Http { url; model; min_probability = min_prob; timeout_s; auth_header = env_auth () })
-    in
+    let env_auth () = match Sys.getenv_opt "JEV_API_KEY" with Some k when String.trim k <> "" -> Some ("Bearer " ^ String.trim k) | _ -> None in
+    let default_model = Option.value (Sys.getenv_opt "UFS_DECISION_MODEL") ~default:"jev-1.14.0" in
     match jfield "evaluator" j with
     | None | Some JNull -> (
         match Sys.getenv_opt "UFS_DECISION_URL" with
         | Some u when String.trim u <> "" ->
-            let model = Option.value (Sys.getenv_opt "UFS_DECISION_MODEL") ~default:"jev-1.14.0" in
-            mk_http ~url:(String.trim u) ~model ~timeout_s:5.0
+            Ok (Semantic_judge.Http { url = String.trim u; model = default_model; min_probability = min_prob; timeout_s = 15.0; batch_size = Semantic_judge.default_batch_size; auth_header = env_auth () })
         | _ -> Ok (Semantic_judge.Lexical { min_probability = min_prob }))
     | Some (JObject _ as ev) -> (
-        match Option.map String.lowercase_ascii (jstr_opt "type" ev) with
-        | None | Some "lexical" -> Ok (Semantic_judge.Lexical { min_probability = min_prob })
-        | Some ("http" | "jev") -> (
-            let url_opt = match jstr_opt "url" ev with Some _ as u -> u | None -> Sys.getenv_opt "UFS_DECISION_URL" in
-            match url_opt with
-            | None -> Error "evaluator.type='http'/'jev' requires 'url' or UFS_DECISION_URL"
-            | Some url ->
-                let model = Option.value (jstr_opt "model" ev) ~default:"jev-1.14.0" in
-                let* timeout_s = Result.map (Option.value ~default:5.0) (jfloat_opt "timeout_s" ev) in
-                mk_http ~url ~model ~timeout_s)
-        | Some other -> Error ("unsupported evaluator type: " ^ other))
+        let* batch_size = Result.map (Option.value ~default:Semantic_judge.default_batch_size) (jint_opt "batch_size" ev) in
+        if batch_size < 1 || batch_size > 64 then Error "evaluator.batch_size must be between 1 and 64"
+        else
+          let* timeout_s = Result.map (Option.value ~default:15.0) (jfloat_opt "timeout_s" ev) in
+          let model = Option.value (jstr_opt "model" ev) ~default:default_model in
+          match Option.map String.lowercase_ascii (jstr_opt "type" ev) with
+          | None | Some "lexical" -> Ok (Semantic_judge.Lexical { min_probability = min_prob })
+          | Some "jev" ->
+              let url = match jstr_opt "url" ev with Some u -> u | None -> Option.value (Sys.getenv_opt "UFS_DECISION_URL") ~default:Semantic_judge.default_jev_url in
+              Ok (Semantic_judge.Jev { url; model; min_probability = min_prob; timeout_s; batch_size; auth_header = env_auth () })
+          | Some "http" -> (
+              match (match jstr_opt "url" ev with Some _ as u -> u | None -> Sys.getenv_opt "UFS_DECISION_URL") with
+              | None -> Error "evaluator.type='http' requires 'url' or UFS_DECISION_URL"
+              | Some url -> Ok (Semantic_judge.Http { url; model; min_probability = min_prob; timeout_s; batch_size; auth_header = env_auth () }))
+          | Some other -> Error ("unsupported evaluator type: " ^ other))
     | Some _ -> Error "field 'evaluator' must be an object"
 
 let parse_sink j =
@@ -118,18 +115,16 @@ let parse_sink j =
       match jstr_opt "entity_type" s with
       | None -> Error "sink requires 'entity_type'"
       | Some entity_type ->
-          let schema = Option.value (jstr_opt "schema" s) ~default:"semantic_judgement@1" in
-          let author = Option.value (jstr_opt "author" s) ~default:"semantic_join" in
-          let left_edge_kind = Option.value (jstr_opt "left_edge_kind" s) ~default:"semantic_left" in
-          let right_edge_kind = Option.value (jstr_opt "right_edge_kind" s) ~default:"semantic_right" in
-          Ok (Some { Semantic_join.entity_type; schema; author; left_edge_kind; right_edge_kind }))
+          Ok (Some { Semantic_join.entity_type;
+                     schema = Option.value (jstr_opt "schema" s) ~default:"semantic_judgement@1";
+                     author = Option.value (jstr_opt "author" s) ~default:"semantic_join";
+                     left_edge_kind = Option.value (jstr_opt "left_edge_kind" s) ~default:"semantic_left";
+                     right_edge_kind = Option.value (jstr_opt "right_edge_kind" s) ~default:"semantic_right" }))
   | Some _ -> Error "field 'sink' must be an object"
 
 let parse_direction j =
   match Option.map String.lowercase_ascii (jstr_opt "direction" j) with
-  | None | Some "out" -> Ok Graph_walk.Out
-  | Some "in" -> Ok Graph_walk.In
-  | Some "both" -> Ok Graph_walk.Both
+  | None | Some "out" -> Ok Graph_walk.Out | Some "in" -> Ok Graph_walk.In | Some "both" -> Ok Graph_walk.Both
   | Some other -> Error ("invalid direction '" ^ other ^ "' (expected out, in, or both)")
 
 let parse_policy_opt j =
@@ -139,15 +134,8 @@ let parse_policy_opt j =
   | Some other -> Error ("invalid policy '" ^ other ^ "'")
 
 let row_brief ~include_payload (r : Reconstruct.rel_row) =
-  let base =
-    [ ("entity_type", JString r.entity_type); ("key", JString r.key); ("rev", JInt r.rev); ("lsn", JInt r.lsn) ]
-  in
-  let extra =
-    if include_payload then
-      [ ("payload", match Json_parser.parse r.payload with Ok j -> j | Error _ -> JString r.payload) ]
-    else []
-  in
-  JObject (base @ extra)
+  let extra = if include_payload then [ ("payload", match Json_parser.parse r.payload with Ok j -> j | Error _ -> JString r.payload) ] else [] in
+  JObject ([ ("entity_type", JString r.entity_type); ("key", JString r.key); ("rev", JInt r.rev); ("lsn", JInt r.lsn) ] @ extra)
 
 let ref_to_json (r : Semantic_join.entity_ref) =
   JObject [ ("entity_type", JString r.entity_type); ("key", JString r.key) ]
@@ -214,6 +202,7 @@ let format_result ~mode ~include_payload ~sink_res (res : Semantic_join.run_resu
           ("valid_at", JInt res.valid_at);
           ("canonical_hash", JString res.canonical_hash);
           ("judgements_used", JInt (Int64.of_int res.judgements_used));
+          ("evaluator_calls", JInt (Int64.of_int res.evaluator_calls));
           ("candidates_considered", JInt (Int64.of_int res.candidates_considered));
           ("rounds_completed", JInt (Int64.of_int res.rounds_completed));
           ("budget_exhausted", JBool res.budget_exhausted);

@@ -226,8 +226,8 @@
     },
     "evaluator": {
       "type": "jev",
-      "url": "http://127.0.0.1:8080/decide",
-      "model": "jev-1.14.0"
+      "model": "jev-1.14.0",
+      "batch_size": 16
     },
     "sink": {
       "entity_type": "policy_binding",
@@ -236,6 +236,9 @@
     }
   }'</code></pre>
         </div>
+        <p>
+          With <code>JEV_API_KEY</code> exported, <code>"type": "jev"</code> targets <code>https://api.typesafe.ai/v1/systemone</code> automatically, deduplicates entities once in <code>state.entities</code>, and packs up to <code>batch_size</code> (default <code>16</code>, max <code>64</code>) <code>noul</code> questions into a single HTTPS call. Inspect <code>evaluator_calls</code> alongside <code>judgements_used</code> in the response to verify batching.
+        </p>
         <p>
           Each set selector (<code>left</code>, <code>right</code>, <code>seed</code>, <code>policies</code>) accepts any combination of <code>entity_type</code>, exact <code>field</code>/<code>value</code> filter, keyword <code>query</code>, or explicit <code>keys</code> (<code>[{"entity_type": "...", "key": "..."}]</code>). When grants auth is enabled, read-only joins require <code>recollect:read</code> and supplying <code>sink</code> additionally requires <code>recollect:write</code>.
         </p>
@@ -285,7 +288,8 @@
               <tr><th>Mode</th><th>Configuration</th><th>When to use</th></tr>
             </thead>
             <tbody>
-              <tr><td><code>jev</code> / <code>http</code></td><td><code>evaluator.type: "jev"</code> + <code>url</code> (or <code>UFS_DECISION_URL</code>, <code>UFS_DECISION_MODEL</code>, <code>JEV_API_KEY</code>)</td><td>Production semantic joins using a fast, calibrated typed decision model (e.g. Jev 1.14). Sends <code>model</code>, <code>criterion</code>, <code>known_at</code>, <code>valid_at</code>, <code>options</code>, and <code>rows</code>; expects <code>selected</code> and calibrated <code>probabilities</code>.</td></tr>
+              <tr><td><code>jev</code></td><td><code>evaluator.type: "jev"</code> + <code>JEV_API_KEY</code> (defaults to <code>https://api.typesafe.ai/v1/systemone</code>, <code>jev-1.14.0</code>, <code>batch_size: 16</code>)</td><td>Production semantic joins using TypeSafe AI's System One model. Deduplicates entities into <code>state.entities</code> and evaluates up to <code>batch_size</code> <code>noul</code> questions per HTTPS call.</td></tr>
+              <tr><td><code>http</code></td><td><code>evaluator.type: "http"</code> + <code>url</code> (or <code>UFS_DECISION_URL</code>)</td><td>Custom self-hosted HTTP classifier endpoint. Receives batched <code>items: [...]</code> chunks (up to <code>batch_size</code>) and returns <code>answers</code> or <code>results</code>.</td></tr>
               <tr><td><code>lexical</code></td><td>Default when no <code>evaluator</code> or <code>UFS_DECISION_URL</code> is set</td><td>Deterministic local development, offline CI, and structural overlap testing with zero external network calls.</td></tr>
             </tbody>
           </table>
@@ -295,7 +299,7 @@
           <summary>
             <span class="concept-summary-left">
               <span class="concept-pill">Concept</span>
-              <span>Why a fast typed decision model (Jev) instead of a chat LLM?</span>
+              <span>Why batching Jev System One calls matters (latency &amp; token cost)</span>
             </span>
             <svg class="concept-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
               <path d="M5.5 7.5 10 12l4.5-4.5" stroke-linecap="round" stroke-linejoin="round"/>
@@ -303,7 +307,8 @@
           </summary>
           <div class="concept-body">
             
-<p>A semantic join may score dozens or hundreds of candidate pairs per wave. A small, calibrated decision model returns a discrete label (<code>match</code> / <code>no_match</code>) and well-calibrated probability in milliseconds at a fraction of LLM cost &mdash; and because it is stateless and versioned (<code>model</code>), every accepted edge in UFS carries auditable provenance.</p>
+<p>Calling Jev one pair at a time pays an HTTPS round-trip per pair and re-sends repeated entity payloads on every call. UFS batches candidate pairs per join and per expansion wave: each chunk puts unique records once in <code>state.entities</code> and asks up to <code>batch_size</code> parallel <code>noul</code> questions in <code>questions</code>.</p>
+<p>On a 3-policy &times; 4-service join (12 candidate pairs, 7 unique entities), batching evaluates all 12 pairs in <strong>1 HTTPS call (~180&ndash;230&nbsp;ms, 879 input tokens)</strong> instead of 12 sequential calls (~2,000&nbsp;ms, ~4,900 input tokens). Check <code>evaluator_calls</code> in every response to confirm batching.</p>
 
           </div>
         </details>

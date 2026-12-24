@@ -111,6 +111,11 @@
  (libraries recollect unix threads))
 
 (test
+ (name test_semantic_jev)
+ (modules test_semantic_jev)
+ (libraries recollect unix threads))
+
+(test
  (name test_vector_index)
  (modules test_vector_index)
  (libraries recollect unix))

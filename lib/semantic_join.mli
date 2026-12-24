@@ -59,6 +59,7 @@ type run_result = {
   deferred : entity_ref list;
   visited : entity_ref list;
   judgements_used : int;
+  evaluator_calls : int;
   candidates_considered : int;
   rounds_completed : int;
   budget_exhausted : bool;

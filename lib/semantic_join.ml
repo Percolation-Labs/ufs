@@ -59,6 +59,7 @@ type run_result = {
   deferred : entity_ref list;
   visited : entity_ref list;
   judgements_used : int;
+  evaluator_calls : int;
   candidates_considered : int;
   rounds_completed : int;
   budget_exhausted : bool;
@@ -141,18 +142,15 @@ let run_join widx (req : join_request) =
       let left_all = select_rows snap req.left in
       let right_all = select_rows snap req.right in
       let threshold = Option.value req.candidate_threshold ~default:0.0 in
-      let judgements = ref 0 and considered = ref 0 in
-      let matches = ref [] and deferred = ref [] in
-      let visited = ref [] and exhausted = ref false in
-      let rec eval_left idx = function
-        | [] -> Ok ()
+      let pending = ref [] and deferred = ref [] in
+      let visited = ref [] and exhausted = ref false and planned = ref 0 in
+      let rec collect_left idx = function
+        | [] -> ()
         | lrow :: lrest ->
-            if idx >= budget.max_frontier || !judgements >= budget.max_judgements then (
+            if idx >= budget.max_frontier || !planned >= budget.max_judgements then (
               exhausted := true;
-              deferred := List.map ref_of_row (lrow :: lrest);
-              Ok ())
+              deferred := List.map ref_of_row (lrow :: lrest))
             else (
-              visited := ref_of_row lrow :: !visited;
               let cands =
                 List.filter_map
                   (fun rrow ->
@@ -163,44 +161,45 @@ let run_join widx (req : join_request) =
                   right_all
                 |> take_n budget.max_candidates_per_row []
               in
-              let rec eval_cands = function
-                | [] -> Ok `Done
-                | (rrow, sc) :: crest ->
-                    if !judgements >= budget.max_judgements then (
-                      exhausted := true;
-                      deferred := List.map ref_of_row (lrow :: lrest);
-                      Ok `Stop)
-                    else (
-                      incr considered;
-                      incr judgements;
-                      match
-                        Semantic_judge.judge req.judge ~criterion:req.criterion
-                          ~known_at:req.known_at ~valid_at:req.valid_at ~rows:[ lrow; rrow ]
-                      with
-                      | Error e -> Error e
-                      | Ok v ->
-                          if v.matched then
-                            matches :=
-                              { left = lrow; right = rrow; criterion = req.criterion; verdict = v;
-                                candidate_score = sc; hop = 1; via = "semantic_join"; path_confirmed = None }
-                              :: !matches;
-                          eval_cands crest)
-              in
-              match eval_cands cands with
-              | Error e -> Error e
-              | Ok `Stop -> Ok ()
-              | Ok `Done -> eval_left (idx + 1) lrest)
+              let rem = budget.max_judgements - !planned in
+              if List.length cands > rem then (
+                let fit = take_n rem [] cands in
+                List.iter (fun (rrow, sc) -> pending := (lrow, rrow, sc) :: !pending; incr planned) fit;
+                exhausted := true;
+                deferred := List.map ref_of_row (lrow :: lrest))
+              else (
+                visited := ref_of_row lrow :: !visited;
+                List.iter (fun (rrow, sc) -> pending := (lrow, rrow, sc) :: !pending; incr planned) cands;
+                collect_left (idx + 1) lrest))
       in
-      (match eval_left 0 left_all with
+      collect_left 0 left_all;
+      let pairs = List.rev !pending in
+      let items = List.map (fun (lrow, rrow, _) -> [ lrow; rrow ]) pairs in
+      (match
+         Semantic_judge.judge_batch req.judge ~criterion:req.criterion
+           ~known_at:req.known_at ~valid_at:req.valid_at ~items
+       with
       | Error e -> Error e
-      | Ok () ->
+      | Ok { verdicts; evaluator_calls } ->
+          let matches =
+            List.fold_left2
+              (fun acc (lrow, rrow, sc) (v : Semantic_judge.verdict) ->
+                if not v.matched then acc
+                else
+                  { left = lrow; right = rrow; criterion = req.criterion; verdict = v;
+                    candidate_score = sc; hop = 1; via = "semantic_join"; path_confirmed = None }
+                  :: acc)
+              [] pairs verdicts
+            |> List.rev
+          in
           Ok
             {
-              matches = List.rev !matches;
+              matches;
               deferred = !deferred;
               visited = List.rev !visited;
-              judgements_used = !judgements;
-              candidates_considered = !considered;
+              judgements_used = List.length pairs;
+              evaluator_calls;
+              candidates_considered = List.length pairs;
               rounds_completed = 1;
               budget_exhausted = !exhausted;
               fixpoint_reached = not !exhausted;
