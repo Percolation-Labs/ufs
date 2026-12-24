@@ -23,13 +23,26 @@ let longest_alpha_run s =
   if !best_l = 0 then "" else String.sub s !best_s !best_l
 
 let emit_tokens ~min_len ~is_ch ~buf ~emit s start len =
-  Buffer.clear buf;
-  let flush () = if Buffer.length buf >= min_len then emit (Buffer.contents buf); Buffer.clear buf in
-  for i = start to start + len - 1 do
-    let c = String.unsafe_get s i in
-    if is_ch c then Buffer.add_char buf (ascii_lower c) else flush ()
-  done;
-  flush ()
+  ignore buf;
+  let last = start + len - 1 in
+  let i = ref start in
+  while !i <= last do
+    if is_ch (String.unsafe_get s !i) then (
+      let st = !i and has_upper = ref false in
+      while !i <= last && is_ch (String.unsafe_get s !i) do
+        let c = String.unsafe_get s !i in
+        if c >= 'A' && c <= 'Z' then has_upper := true;
+        incr i
+      done;
+      let tlen = !i - st in
+      if tlen >= min_len then
+        if not !has_upper then emit (String.sub s st tlen)
+        else
+          let b = Bytes.create tlen in
+          for k = 0 to tlen - 1 do Bytes.unsafe_set b k (ascii_lower (String.unsafe_get s (st + k))) done;
+          emit (Bytes.unsafe_to_string b))
+    else incr i
+  done
 
 let emit_alnum ~buf ~emit s start len = emit_tokens ~min_len:2 ~is_ch:is_alnum ~buf ~emit s start len
 let emit_kw_toks ~buf ~emit s start len = emit_tokens ~min_len:2 ~is_ch:is_kw_char ~buf ~emit s start len

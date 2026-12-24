@@ -46,7 +46,7 @@ let build ~nlist ~words ~packed ~n_slots ~slot_lsn =
       done;
       (lo, out)
     in
-    let n_dom = if n_slots < 32_768 then 1 else min 4 (Domain.recommended_domain_count ()) in
+    let n_dom = if n_slots < 32_768 then 1 else min 8 (Domain.recommended_domain_count ()) in
     let assign = Array.make n_slots 0 in
     if n_dom = 1 then
       let _, a = assign_range 0 n_slots in

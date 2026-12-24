@@ -60,15 +60,17 @@ let build_slice (rows : Reconstruct.rel_row array) lo hi =
   (lo, sem_counts, sem_by_type, freeze_postings kw_acc, freeze_postings ka_acc)
 
 let merge_posting_tables (tbls : (string, int array) Hashtbl.t list) =
-  let grouped : (string, int array list) Hashtbl.t = Hashtbl.create 1024 in
-  List.iter (Hashtbl.iter (fun k arr ->
-      let prev = match Hashtbl.find_opt grouped k with Some xs -> xs | None -> [] in
-      Hashtbl.replace grouped k (arr :: prev))) tbls;
-  let out = Hashtbl.create (Hashtbl.length grouped) in
-  Hashtbl.iter (fun k rev_arrs ->
-      let arr = match rev_arrs with [ a ] -> a | _ -> Array.concat (List.rev rev_arrs) in
-      Hashtbl.replace out k arr) grouped;
-  out
+  match tbls with
+  | [ single ] -> single
+  | _ ->
+      let grouped : (string, int array list) Hashtbl.t = Hashtbl.create 1024 in
+      List.iter (Hashtbl.iter (fun k arr ->
+          let prev = match Hashtbl.find_opt grouped k with Some xs -> xs | None -> [] in
+          Hashtbl.replace grouped k (arr :: prev))) tbls;
+      let out = Hashtbl.create (Hashtbl.length grouped) in
+      Hashtbl.iter (fun k rev_arrs ->
+          Hashtbl.replace out k (match rev_arrs with [ a ] -> a | _ -> Array.concat (List.rev rev_arrs))) grouped;
+      out
 
 let build_core ?(domains = 8) (rows : Reconstruct.rel_row array) : core =
   let n = Array.length rows in

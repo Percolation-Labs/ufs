@@ -26,8 +26,23 @@ type t = {
 
 type fence_only = { f_id : int; f_bytes : int; f_fenceposts : fencepost array }
 
+type prefix = {
+  p_id : int;
+  p_bytes : int;
+  p_record_count : int;
+  p_first_lsn : int64;
+  p_last_lsn : int64;
+  p_start_lsn : int64;
+  p_start_crc : int32;
+  p_last_crc : int32;
+  p_has_bounded_validity : bool;
+  p_has_retractions : bool;
+  p_has_dependencies : bool;
+  p_fence : fence_only;
+}
+
 let stride = 64
-let magic = "HNT1"
+let magic = "HNT2"
 let path ~dir ~id = Filename.concat dir (Printf.sprintf "seg-%08d.hint" id)
 
 let build_from_offsets ~id ~bytes ~start_lsn ~start_crc entries =
@@ -71,6 +86,7 @@ let encode (h : t) =
   add_i32 buf flags;
   add_i32 buf (Array.length h.fenceposts);
   Array.iter (fun (fp : fencepost) -> add_i64 buf fp.lsn; add_i32 buf fp.offset) h.fenceposts;
+  add_i32_raw buf (Crc.crc32c (Buffer.contents buf));
   add_i32 buf (Array.length h.winners);
   Array.iter (fun (w : key_loc) ->
       add_str buf w.entity_type; add_str buf w.key; add_i64 buf w.lsn; add_i32 buf w.offset; add_i32 buf w.len) h.winners;
@@ -102,6 +118,8 @@ let decode raw =
         let n_fp = rd_i32 () in
         if n_fp < 0 then failwith "bad fp count";
         let fenceposts = Array.init n_fp (fun _ -> let lsn = rd_i64 () and offset = rd_i32 () in { lsn; offset }) in
+        let p_crc = rd_i32_raw () in
+        if Crc.crc32c (String.sub raw 0 (!pos - 4)) <> p_crc then failwith "hint prefix crc mismatch";
         let n_win = rd_i32 () in
         if n_win < 0 then failwith "bad win count";
         let winners = Array.init n_win (fun _ ->
@@ -136,6 +154,41 @@ let read ~dir ~id =
           let buf = Bytes.create sz in
           if not (read_exact_fd fd buf 0 sz) then Error "short hint read"
           else decode (Bytes.unsafe_to_string buf))
+    with Unix.Unix_error (e, fn, _) -> Error (fn ^ ": " ^ Unix.error_message e)
+
+let read_prefix ~dir ~id =
+  let p = path ~dir ~id in
+  if not (Sys.file_exists p) then Error "missing hint"
+  else
+    try
+      let fd = Unix.openfile p [ Unix.O_RDONLY ] 0 in
+      Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+          let hdr = Bytes.create 56 in
+          if not (read_exact_fd fd hdr 0 56) then Error "short hint header"
+          else if Bytes.sub_string hdr 0 4 <> magic then Error "invalid hint magic"
+          else
+            let g32 o = Int32.to_int (Bytes.get_int32_be hdr o) and g32r o = Bytes.get_int32_be hdr o in
+            let g64 o = Bytes.get_int64_be hdr o in
+            let hid = g32 4 and bytes = g32 8 and record_count = g32 12 in
+            let first_lsn = g64 16 and last_lsn = g64 24 and start_lsn = g64 32 in
+            let start_crc = g32r 40 and last_crc = g32r 44 and flags = g32 48 and n_fp = g32 52 in
+            if n_fp < 0 || n_fp > 4_000_000 then Error "bad fp count"
+            else
+              let tail_len = n_fp * 12 + 4 in
+              let full = Bytes.create (56 + tail_len) in
+              Bytes.blit hdr 0 full 0 56;
+              if not (read_exact_fd fd full 56 tail_len) then Error "short hint prefix"
+              else
+                let crc = Bytes.get_int32_be full (56 + n_fp * 12) in
+                if Crc.crc32c (Bytes.sub_string full 0 (56 + n_fp * 12)) <> crc then Error "hint prefix crc mismatch"
+                else
+                  let fenceposts = Array.init n_fp (fun k ->
+                      let o = 56 + k * 12 in { lsn = Bytes.get_int64_be full o; offset = Int32.to_int (Bytes.get_int32_be full (o + 8)) }) in
+                  Ok { p_id = hid; p_bytes = bytes; p_record_count = record_count; p_first_lsn = first_lsn;
+                       p_last_lsn = last_lsn; p_start_lsn = start_lsn; p_start_crc = start_crc; p_last_crc = last_crc;
+                       p_has_bounded_validity = (flags land 1 <> 0); p_has_retractions = (flags land 2 <> 0);
+                       p_has_dependencies = (flags land 4 <> 0);
+                       p_fence = { f_id = hid; f_bytes = bytes; f_fenceposts = fenceposts } })
     with Unix.Unix_error (e, fn, _) -> Error (fn ^ ": " ^ Unix.error_message e)
 
 let strip_for_ram (h : t) : fence_only = { f_id = h.id; f_bytes = h.bytes; f_fenceposts = h.fenceposts }

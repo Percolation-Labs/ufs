@@ -47,6 +47,21 @@ type fence_only = {
   f_fenceposts : fencepost array;
 }
 
+type prefix = {
+  p_id : int;
+  p_bytes : int;
+  p_record_count : int;
+  p_first_lsn : int64;
+  p_last_lsn : int64;
+  p_start_lsn : int64;
+  p_start_crc : int32;
+  p_last_crc : int32;
+  p_has_bounded_validity : bool;
+  p_has_retractions : bool;
+  p_has_dependencies : bool;
+  p_fence : fence_only;
+}
+
 val stride : int
 val path : dir:string -> id:int -> string
 
@@ -60,6 +75,7 @@ val build_from_offsets :
 
 val write : dir:string -> t -> unit
 val read : dir:string -> id:int -> (t, string) result
+val read_prefix : dir:string -> id:int -> (prefix, string) result
 val strip_for_ram : t -> fence_only
 val fencepost_offset : fence_only -> target_lsn:int64 -> int
 val pread_frame_at : fd:Unix.file_descr -> offset:int -> len:int -> (Frame.t, string) result

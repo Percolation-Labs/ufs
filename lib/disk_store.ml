@@ -145,7 +145,7 @@ let receipt_of_frame (f : Frame.t) : receipt =
     deduplicated = false;
   }
 
-let index_committed_frame ~tiered ~has_bounded_validity ~stream ~frames ~keydir ~retracts_by_target
+let index_committed_frame ?(record_retry = true) ~tiered ~has_bounded_validity ~stream ~frames ~keydir ~retracts_by_target
     ~retry_table ~retry_order ~max_retry_entries (f : Frame.t) (pdigest : string) (rcpt : receipt) : unit =
   if not tiered then Dynarray.add_last frames f;
   if Option.is_some f.Frame.valid_to_ms then has_bounded_validity := true;
@@ -163,7 +163,7 @@ let index_committed_frame ~tiered ~has_bounded_validity ~stream ~frames ~keydir 
       in
       Hashtbl.replace retracts_by_target target_lsn (f :: existing)
   | Frame.Live | Frame.Tombstone | Frame.Omitted _ -> ());
-  if f.Frame.request_id <> "" then (
+  if record_retry && f.Frame.request_id <> "" then (
     if not (Hashtbl.mem retry_table f.Frame.request_id) then
       Queue.push f.Frame.request_id retry_order;
     Hashtbl.replace retry_table f.Frame.request_id (pdigest, rcpt);
@@ -206,38 +206,15 @@ let metadata_for_open dir ?max_bytes ?stream ?lineage () =
   ({ m with max_bytes = (match max_bytes with None -> m.max_bytes | some -> some) }, existing)
 
 let recovered_report (r : Disk_segments.open_summary) =
-  {
-    recovered_records = r.recovered_records;
-    recovered_lsn = r.last_lsn;
-    truncated_bytes = r.truncated_bytes;
-    valid_end_offset = r.end_offset;
-  }
+  { recovered_records = r.recovered_records; recovered_lsn = r.last_lsn; truncated_bytes = r.truncated_bytes; valid_end_offset = r.end_offset }
 
 let recovered_handle lock segments ~tiered ~has_bounded_validity ~max_retry_entries (m : Disk_meta.t)
     (r : Disk_segments.open_summary) ~frames ~keydir ~retry_table ~retry_order ~retracts_by_target =
-  {
-    lineage = m.lineage;
-    stream = m.stream;
-    epoch = m.epoch;
-    max_bytes = m.max_bytes;
-    segments;
-    owner_pid = Unix.getpid ();
-    lock;
-    fenced = false;
-    closed = false;
-    committed_lsn = r.last_lsn;
-    last_chain_crc = r.last_crc;
-    disk_bytes = r.end_offset;
-    tiered;
-    has_bounded_validity;
-    recovery = recovered_report r;
-    frames;
-    keydir;
-    retry_table;
-    retry_order;
-    max_retry_entries;
-    retracts_by_target;
-  }
+  { lineage = m.lineage; stream = m.stream; epoch = m.epoch; max_bytes = m.max_bytes; segments;
+    owner_pid = Unix.getpid (); lock; fenced = false; closed = false;
+    committed_lsn = r.last_lsn; last_chain_crc = r.last_crc; disk_bytes = r.end_offset;
+    tiered; has_bounded_validity; recovery = recovered_report r;
+    frames; keydir; retry_table; retry_order; max_retry_entries; retracts_by_target }
 
 let initialize dir ?max_bytes ?stream ?lineage ~max_segment_bytes ~max_retry_entries ~max_hot_segments lock =
   let m, existing = metadata_for_open dir ?max_bytes ?stream ?lineage () in
@@ -246,13 +223,26 @@ let initialize dir ?max_bytes ?stream ?lineage ~max_segment_bytes ~max_retry_ent
   let retry_table = Hashtbl.create 256 and retry_order = Queue.create () in
   let retracts_by_target = Hashtbl.create 256 in
   let on_frame f =
-    index_committed_frame ~tiered ~has_bounded_validity ~stream:m.stream ~frames ~keydir ~retracts_by_target
-      ~retry_table ~retry_order ~max_retry_entries f (payload_digest_of_frame f) (receipt_of_frame f)
+    let need_retry =
+      match max_retry_entries with
+      | Some cap when cap > 0 && Int64.sub m.committed_lsn f.Frame.lsn >= Int64.of_int cap -> false
+      | _ -> true
+    in
+    let pdigest = if need_retry then payload_digest_of_frame f else "" in
+    index_committed_frame ~record_retry:need_retry ~tiered ~has_bounded_validity ~stream:m.stream ~frames ~keydir ~retracts_by_target
+      ~retry_table ~retry_order ~max_retry_entries
+      f pdigest (receipt_of_frame f)
+  in
+  let on_keydir_snap snap =
+    Disk_keydir_snap.apply_to_tables ~stream:m.stream ~keydir ~retracts_by_target ~retry_order
+      ~on_retry:(fun r ->
+        let rcpt = { lineage = m.lineage; stream = m.stream; epoch = r.epoch; lsn = r.lsn; rev = r.rev; commit_ts_ms = r.commit_ts_ms; deduplicated = false } in
+        Hashtbl.replace retry_table r.req_id (r.pdigest, rcpt)) snap
   in
   let on_bounded_validity () = has_bounded_validity := true in
   let segments, r =
     Disk_segments.open_files ~dir ~max_segment_bytes ?max_hot_segments ?max_retry_entries
-      ~on_frame ~on_bounded_validity ~existing m
+      ~on_frame ~on_bounded_validity ~on_keydir_snap ~existing m
   in
   let m = { m with committed_lsn = r.last_lsn; committed_bytes = Some r.end_offset } in
   recovered_handle lock segments ~tiered ~has_bounded_validity ~max_retry_entries m r ~frames ~keydir ~retry_table ~retry_order ~retracts_by_target
@@ -635,5 +625,14 @@ let stats (t : t) : stats =
 
 let close (t : t) =
   if not t.closed then (
+    if t.tiered && not t.fenced then
+      (try
+         Disk_keydir_snap.write_from_tables ~dir:(Disk_segments.dir t.segments) ~lineage:t.lineage ~stream:t.stream
+           ~snap_lsn:t.committed_lsn ~snap_crc:t.last_chain_crc ~total_records:(Disk_segments.total_records t.segments)
+           ~has_bounded_validity:!(t.has_bounded_validity) ~has_dependencies:(Disk_segments.has_dependencies t.segments)
+           ~extents:(Disk_segments.extents t.segments) ~seg_tails:(Disk_segments.seg_tails t.segments)
+           ~keydir:t.keydir ~retracts_by_target:t.retracts_by_target ~retry_order:t.retry_order
+           ~retry_lookup:(fun id -> Option.map (fun (pd, (r : receipt)) -> (pd, r.epoch, r.lsn, r.rev, r.commit_ts_ms)) (Hashtbl.find_opt t.retry_table id))
+       with _ -> ());
     t.closed <- true;
     Store_lock.release t.lock)

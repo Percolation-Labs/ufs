@@ -45,12 +45,12 @@ let initialize_segment dir existing =
         write_all fd (Bytes.of_string "RCL1\000\001\000\000") 0 8; fsync_fd fd)
 
 let open_files ~dir ~max_segment_bytes ?max_hot_segments ?max_retry_entries
-    ?(on_frame = ignore) ?(on_bounded_validity = ignore) ~existing m =
+    ?(on_frame = ignore) ?(on_bounded_validity = ignore) ?on_keydir_snap ~existing m =
   if max_segment_bytes < 8 then invalid_arg "max_segment_bytes must be at least 8";
   initialize_segment dir existing;
   let o =
     Disk_segments_open.open_segments ~dir ?max_hot_segments ?max_retry_entries
-      ~on_frame ~on_bounded_validity m
+      ~on_frame ~on_bounded_validity ?on_keydir_snap m
   in
   let meta = { m with committed_bytes = Some o.total_bytes; committed_lsn = o.last_lsn; segments = o.extents } in
   checked (Disk_meta.write_meta_atomic ~dir ~meta_path:(Filename.concat dir "meta.rcl") meta);
@@ -185,6 +185,9 @@ let raft_cursor t = (t.meta.applied_raft_index, t.meta.applied_raft_term)
 let extents t = sizes t.meta
 let total_records t = t.total_records
 let hot_segments t = Array.fold_left (fun acc g -> if Option.is_some g then acc + 1 else acc) 0 t.groups
+let seg_tails t = t.seg_tails
+let has_dependencies t = t.dependencies
+let dir t = t.dir
 let verify t = Disk_segments_open.verify_parallel ~dir:t.dir t.meta (sizes t.meta)
 
 let frames t ~segment =

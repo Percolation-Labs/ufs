@@ -4,63 +4,68 @@
 type node_id = string * string * string
 
 type t = {
-  mutable snap : Reconstruct.snapshot;
-  mutable snap_lazy : (unit -> Reconstruct.snapshot) option;
-  rows_arr : Reconstruct.rel_row array;
-  row_tbl : (node_id, Reconstruct.rel_row) Hashtbl.t;
-  row_idx_tbl : (node_id, int) Hashtbl.t;
+  mutable snap : Reconstruct.snapshot; mutable snap_lazy : (unit -> Reconstruct.snapshot) option;
+  rows_arr : Reconstruct.rel_row array; row_idx_tbl : (node_id, int) Hashtbl.t;
   rows_by_type : (string, Reconstruct.rel_row list) Hashtbl.t;
-  out_adj : (node_id, Reconstruct.graph_edge list) Hashtbl.t;
-  in_adj : (node_id, Reconstruct.graph_edge list) Hashtbl.t;
-  out_deg : (node_id, int) Hashtbl.t;
-  in_deg : (node_id, int) Hashtbl.t;
+  out_adj_arr : Reconstruct.graph_edge list array; in_adj_arr : Reconstruct.graph_edge list array;
+  out_deg_arr : int array; in_deg_arr : int array;
+  in_adj_ext : (node_id, Reconstruct.graph_edge list) Hashtbl.t;
   obs_by_node : (node_id, (int * Reconstruct.ref_observation) list) Hashtbl.t;
-  delta : Walk_delta.t option;
-  mutable catalog_cache : Graph_walk.catalog option;
+  delta : Walk_delta.t option; mutable catalog_cache : Graph_walk.catalog option;
   mutable text_index_cache : Walk_text_index.t option;
-  field_cache : (string, (string, int array) Hashtbl.t) Hashtbl.t;
-  mu : Mutex.t;
+  field_cache : (string, (string, int array) Hashtbl.t) Hashtbl.t; mu : Mutex.t;
 }
 
 let preview_max = 180
 let make_preview s = if String.length s <= preview_max then s else String.sub s 0 preview_max ^ "..."
-let bump tbl k = Hashtbl.replace tbl k (1 + Option.value (Hashtbl.find_opt tbl k) ~default:0)
 let push_list tbl k v = Hashtbl.replace tbl k (v :: Option.value (Hashtbl.find_opt tbl k) ~default:[])
 
 let build_obs_table (snap : Reconstruct.snapshot) =
   let obs_by_node = Hashtbl.create (max 16 (List.length snap.ref_observations * 2)) in
   List.iteri (fun idx (o : Reconstruct.ref_observation) ->
       let s = (o.source_stream, o.source_type, o.source_key) and d = (o.target_stream, o.target_type, o.target_key) in
-      push_list obs_by_node s (idx, o);
-      if d <> s then push_list obs_by_node d (idx, o)) snap.ref_observations;
+      push_list obs_by_node s (idx, o); if d <> s then push_list obs_by_node d (idx, o)) snap.ref_observations;
   obs_by_node
 
 let create (snap : Reconstruct.snapshot) : t =
   let rows_arr = Array.of_list snap.rows in
-  let n_rows = max 16 (Array.length rows_arr) in
-  let row_tbl = Hashtbl.create n_rows and row_idx_tbl = Hashtbl.create n_rows and rows_by_type = Hashtbl.create 16 in
-  for i = 0 to Array.length rows_arr - 1 do
+  let n = Array.length rows_arr in
+  let row_idx_tbl = Hashtbl.create (max 16 n) and rows_by_type = Hashtbl.create 16 in
+  for i = 0 to n - 1 do
     let r = Array.unsafe_get rows_arr i in
-    let id = (r.stream, r.entity_type, r.key) in
-    Hashtbl.replace row_tbl id r; Hashtbl.replace row_idx_tbl id i; push_list rows_by_type r.entity_type r
+    Hashtbl.replace row_idx_tbl (r.stream, r.entity_type, r.key) i; push_list rows_by_type r.entity_type r
   done;
   Hashtbl.filter_map_inplace (fun _ rs -> Some (List.rev rs)) rows_by_type;
-  let out_adj = Hashtbl.create n_rows and in_adj = Hashtbl.create n_rows in
-  let out_deg = Hashtbl.create n_rows and in_deg = Hashtbl.create n_rows in
+  let out_adj_arr = Array.make n [] and in_adj_arr = Array.make n [] in
+  let out_deg_arr = Array.make n 0 and in_deg_arr = Array.make n 0 and in_adj_ext = Hashtbl.create 16 in
   List.iter (fun (e : Reconstruct.graph_edge) ->
-      let s = (e.src_stream, e.src_type, e.src_key) and d = (e.dst_stream, e.dst_type, e.dst_key) in
-      push_list out_adj s e; push_list in_adj d e; bump out_deg s; bump in_deg d) snap.edges;
-  Hashtbl.filter_map_inplace (fun _ es -> Some (List.rev es)) out_adj;
-  Hashtbl.filter_map_inplace (fun _ es -> Some (List.rev es)) in_adj;
-  { snap; snap_lazy = None; rows_arr; row_tbl; row_idx_tbl; rows_by_type; out_adj; in_adj; out_deg; in_deg;
-    obs_by_node = build_obs_table snap; delta = None; catalog_cache = None; text_index_cache = None;
+      (match Hashtbl.find_opt row_idx_tbl (e.src_stream, e.src_type, e.src_key) with
+      | Some sid -> Array.unsafe_set out_adj_arr sid (e :: Array.unsafe_get out_adj_arr sid); Array.unsafe_set out_deg_arr sid (Array.unsafe_get out_deg_arr sid + 1)
+      | None -> ());
+      let d = (e.dst_stream, e.dst_type, e.dst_key) in
+      match Hashtbl.find_opt row_idx_tbl d with
+      | Some did -> Array.unsafe_set in_adj_arr did (e :: Array.unsafe_get in_adj_arr did); Array.unsafe_set in_deg_arr did (Array.unsafe_get in_deg_arr did + 1)
+      | None -> push_list in_adj_ext d e) snap.edges;
+  for i = 0 to n - 1 do
+    if Array.unsafe_get out_deg_arr i > 1 then Array.unsafe_set out_adj_arr i (List.rev (Array.unsafe_get out_adj_arr i));
+    if Array.unsafe_get in_deg_arr i > 1 then Array.unsafe_set in_adj_arr i (List.rev (Array.unsafe_get in_adj_arr i))
+  done;
+  Hashtbl.filter_map_inplace (fun _ es -> Some (List.rev es)) in_adj_ext;
+  { snap; snap_lazy = None; rows_arr; row_idx_tbl; rows_by_type; out_adj_arr; in_adj_arr; out_deg_arr; in_deg_arr;
+    in_adj_ext; obs_by_node = build_obs_table snap; delta = None; catalog_cache = None; text_index_cache = None;
     field_cache = Hashtbl.create 8; mu = Mutex.create () }
 
-let lookup_row t id = match t.delta with Some d -> (match Hashtbl.find_opt d.row_ov id with Some opt -> opt | None -> Hashtbl.find_opt t.row_tbl id) | None -> Hashtbl.find_opt t.row_tbl id
-let lookup_out t id = match t.delta with Some d -> (match Hashtbl.find_opt d.out_adj_ov id with Some es -> es | None -> Option.value (Hashtbl.find_opt t.out_adj id) ~default:[]) | None -> Option.value (Hashtbl.find_opt t.out_adj id) ~default:[]
-let lookup_in t id = match t.delta with Some d -> (match Hashtbl.find_opt d.in_adj_ov id with Some es -> es | None -> Option.value (Hashtbl.find_opt t.in_adj id) ~default:[]) | None -> Option.value (Hashtbl.find_opt t.in_adj id) ~default:[]
-let lookup_out_deg t id = match t.delta with Some d -> (match Hashtbl.find_opt d.out_deg_ov id with Some n -> n | None -> Option.value (Hashtbl.find_opt t.out_deg id) ~default:0) | None -> Option.value (Hashtbl.find_opt t.out_deg id) ~default:0
-let lookup_in_deg t id = match t.delta with Some d -> (match Hashtbl.find_opt d.in_deg_ov id with Some n -> n | None -> Option.value (Hashtbl.find_opt t.in_deg id) ~default:0) | None -> Option.value (Hashtbl.find_opt t.in_deg id) ~default:0
+let base_find_row t id = match Hashtbl.find_opt t.row_idx_tbl id with Some i -> Some (Array.unsafe_get t.rows_arr i) | None -> None
+let base_out t id = match Hashtbl.find_opt t.row_idx_tbl id with Some i -> Array.unsafe_get t.out_adj_arr i | None -> []
+let base_in t id = match Hashtbl.find_opt t.row_idx_tbl id with Some i -> Array.unsafe_get t.in_adj_arr i | None -> Option.value (Hashtbl.find_opt t.in_adj_ext id) ~default:[]
+let base_out_deg t id = match Hashtbl.find_opt t.row_idx_tbl id with Some i -> Array.unsafe_get t.out_deg_arr i | None -> 0
+let base_in_deg t id = match Hashtbl.find_opt t.row_idx_tbl id with Some i -> Array.unsafe_get t.in_deg_arr i | None -> List.length (Option.value (Hashtbl.find_opt t.in_adj_ext id) ~default:[])
+
+let lookup_row t id = match t.delta with Some d -> (match Hashtbl.find_opt d.row_ov id with Some opt -> opt | None -> base_find_row t id) | None -> base_find_row t id
+let lookup_out t id = match t.delta with Some d -> (match Hashtbl.find_opt d.out_adj_ov id with Some es -> es | None -> base_out t id) | None -> base_out t id
+let lookup_in t id = match t.delta with Some d -> (match Hashtbl.find_opt d.in_adj_ov id with Some es -> es | None -> base_in t id) | None -> base_in t id
+let lookup_out_deg t id = match t.delta with Some d -> (match Hashtbl.find_opt d.out_deg_ov id with Some n -> n | None -> base_out_deg t id) | None -> base_out_deg t id
+let lookup_in_deg t id = match t.delta with Some d -> (match Hashtbl.find_opt d.in_deg_ov id with Some n -> n | None -> base_in_deg t id) | None -> base_in_deg t id
 
 let overlay_parts row_idx_tbl (d : Walk_delta.t) =
   let sup = ref [] and live = ref [] in
@@ -79,9 +84,9 @@ let advance_delta base ~known_at ~materialize_snap ~delta_frames =
   else
     match
       Walk_delta.build
-        ~base_find_row:(fun id -> Hashtbl.find_opt base.row_tbl id)
-        ~base_out_adj:(fun id -> Option.value (Hashtbl.find_opt base.out_adj id) ~default:[])
-        ~base_in_adj:(fun id -> Option.value (Hashtbl.find_opt base.in_adj id) ~default:[])
+        ~base_find_row:(base_find_row base)
+        ~base_out_adj:(base_out base)
+        ~base_in_adj:(base_in base)
         ~prev_delta:base.delta ~stream:base.snap.Reconstruct.stream ~delta_frames
     with
     | None -> None

@@ -91,20 +91,28 @@ let bench_tiered_5m ~frames ~entities ~hot_segments ~delta dir =
         (float_of_int base_frames /. (t_ingest /. 1000.0)) (t_ingest /. 1000.0)
         (float_of_int disk_b /. (1024.0 *. 1024.0)) segs (float_of_int hint_b /. (1024.0 *. 1024.0)) peak_heap;
       Printf.printf
-        "  REOPEN/VERIFY: hint_reopen=%.1f ms (heap=%.0f MB) | par_verify=%.1f ms (recs=%d lsn=%Ld)\n"
+        "  REOPEN/VERIFY: snap_reopen=%.1f ms (heap=%.0f MB) | par_verify=%.1f ms (recs=%d lsn=%Ld)\n"
         t_reopen reopen_heap t_verify vr vlsn;
       Printf.printf
         "  COLD/CKPT: cold_replay(1000)=%.2f ms (%d) | cold_hist(20)=%.2f ms (%d) | ckpt_save=%.1f ms | ckpt+delta(%d)=%.1f ms (%s) | walk_build=%.1f ms\n%!"
         t_cold_rep (List.length rep) t_cold_hist (List.length hist) t_ckpt_save delta t_ckpt_read
         (Snapshot_cache.source_to_string r_ckpt.source) t_walk_b);
-  (* Also measure worst-case missing-hint 8-domain parallel raw recovery *)
+  (* Tier 2 crash recovery: unlink keydir.snap, reopen via .hint + hot tail *)
+  Disk_keydir_snap.remove ~dir; Gc.full_major ();
+  let t_hint_reopen, s_h = time_ms (fun () ->
+      ok (Disk_store.open_store ~dir ~stream:"bench5m" ~max_retry_entries:10_000 ~max_hot_segments:hot_segments ())) in
+  let hint_heap = heap_mb () in
+  Disk_store.close s_h;
+  (* Tier 3 disaster recovery: unlink keydir.snap + all .hint files, reopen via 8D parallel raw scan *)
+  Disk_keydir_snap.remove ~dir;
   Array.iter (fun n -> if Filename.extension n = ".hint" then try Unix.unlink (Filename.concat dir n) with _ -> ()) (Sys.readdir dir);
   Gc.full_major ();
   let t_raw_reopen, s2 = time_ms (fun () ->
       ok (Disk_store.open_store ~dir ~stream:"bench5m" ~max_retry_entries:10_000 ~max_hot_segments:hot_segments ())) in
   let raw_heap = heap_mb () in
   Disk_store.close s2;
-  Printf.printf "  NO-HINT 8D PARALLEL RECOVERY: raw_reopen=%.1f ms (heap=%.0f MB)\n%!" t_raw_reopen raw_heap
+  Printf.printf "  CRASH/DR LADDER: hint_reopen=%.1f ms (heap=%.0f MB) | no_hint_8d_raw=%.1f ms (heap=%.0f MB)\n%!"
+    t_hint_reopen hint_heap t_raw_reopen raw_heap
 
 let make_vec dims seed =
   let st = ref (seed * 2654435761 + 17) in

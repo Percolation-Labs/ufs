@@ -21,6 +21,7 @@ val open_segments :
   ?max_retry_entries:int ->
   on_frame:(Frame.t -> unit) ->
   on_bounded_validity:(unit -> unit) ->
+  ?on_keydir_snap:(Disk_keydir_snap.t -> unit) ->
   Disk_meta.t ->
   opened
 
