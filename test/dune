@@ -126,6 +126,11 @@
  (libraries recollect unix))
 
 (test
+ (name test_scale_regimes)
+ (modules test_scale_regimes)
+ (libraries recollect unix))
+
+(test
  (name test_auto_checkpoint_drain)
  (modules test_auto_checkpoint_drain)
  (libraries recollect unix threads)

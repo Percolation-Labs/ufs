@@ -8,119 +8,150 @@ type recovered = {
   truncated_bytes : int;
 }
 
+type stream_summary = {
+  record_count : int;
+  first_lsn : int64;
+  last_lsn : int64;
+  last_crc : int32;
+  end_offset : int;
+  truncated_bytes : int;
+  min_valid : int64 option;
+  max_valid : int64 option;
+  has_retractions : bool;
+  has_dependencies : bool;
+  digest : string;
+}
+
 let magic = "RCL1\000\001\000\000"
 
-let read fd n =
-  let b = Bytes.create n in
-  if read_exact_fd fd b 0 n then b else failwith "short committed read"
+(* 64 KiB buffered sequential reader: cuts syscalls 750x on 1M-5M frame scans. *)
+type reader = { fd : Unix.file_descr; buf : bytes; mutable pos : int; mutable len : int }
 
-let frame fd remaining previous prev_epoch (m : Disk_meta.t) =
+let make_reader fd = { fd; buf = Bytes.create 65536; pos = 0; len = 0 }
+
+let rec read_exact_buf r dst off n =
+  if n = 0 then ()
+  else
+    let avail = r.len - r.pos in
+    if avail > 0 then (
+      let take = min avail n in
+      Bytes.blit r.buf r.pos dst off take;
+      r.pos <- r.pos + take;
+      read_exact_buf r dst (off + take) (n - take))
+    else if n >= Bytes.length r.buf then (
+      if not (read_exact_fd r.fd dst off n) then failwith "short committed read")
+    else
+      let rec fill () =
+        match Unix.read r.fd r.buf 0 (Bytes.length r.buf) with
+        | 0 -> failwith "short committed read"
+        | k -> r.pos <- 0; r.len <- k
+        | exception Unix.Unix_error (Unix.EINTR, _, _) -> fill ()
+      in
+      fill ();
+      read_exact_buf r dst off n
+
+let read_bytes r n =
+  let b = Bytes.create n in
+  read_exact_buf r b 0 n;
+  b
+
+let read_frame r remaining previous prev_epoch (m : Disk_meta.t) =
   if remaining < 8 then failwith "incomplete committed entry";
-  let prefix = read fd 4 in
+  let prefix = read_bytes r 4 in
   let n = Int32.to_int (Bytes.get_int32_be prefix 0) in
   if n <= 0 || n > 16 * 1024 * 1024 || n + 8 > remaining then
     failwith "invalid committed entry length";
-  let payload = read fd n in
-  let crc = Bytes.get_int32_be (read fd 4) 0 in
-  if Crc.crc32c (Bytes.to_string prefix ^ Bytes.to_string payload) <> crc then
+  let full = Bytes.create (4 + n) in
+  Bytes.blit prefix 0 full 0 4;
+  read_exact_buf r full 4 n;
+  let crc_b = read_bytes r 4 in
+  let crc = Bytes.get_int32_be crc_b 0 in
+  if Crc.crc32c (Bytes.unsafe_to_string full) <> crc then
     failwith "committed entry checksum mismatch";
-  let f =
-    match Frame.decode_record (Bytes.to_string payload) with
-    | Ok f -> f
-    | Error e -> failwith e
-  in
+  let payload_s = Bytes.sub_string full 4 n in
+  let f = match Frame.decode_record payload_s with Ok f -> f | Error e -> failwith e in
   let epoch_ok =
-    if m.applied_raft_term > 0L then
-      f.epoch >= max 1L prev_epoch && f.epoch <= m.applied_raft_term
+    if m.applied_raft_term > 0L then f.epoch >= max 1L prev_epoch && f.epoch <= m.applied_raft_term
     else f.epoch = m.epoch
   in
-  if
-    (not (Frame.verify ~expected_prev_crc:previous f))
-    || f.lineage <> m.lineage || f.stream <> m.stream || not epoch_ok
+  if (not (Frame.verify ~expected_prev_crc:previous f))
+     || f.lineage <> m.lineage || f.stream <> m.stream || not epoch_ok
   then failwith "committed frame identity mismatch";
   (f, n + 8)
 
 let recovery_error (m : Disk_meta.t) e =
   Error
     ("Recovery refused; original committed bytes preserved: " ^ e
-    ^
-    if m.committed_bytes = None then
-      "; legacy log needs explicit recovery from a preserved copy"
-    else "")
+    ^ if m.committed_bytes = None then "; legacy log needs explicit recovery from a preserved copy" else "")
 
-let scan ~fd ~start_lsn ~start_crc (m : Disk_meta.t) =
+let scan_stream ~fd ~start_lsn ~start_crc ~on_frame (m : Disk_meta.t) =
   try
     let size = (Unix.fstat fd).Unix.st_size in
     let boundary = Option.value ~default:size m.committed_bytes in
     if boundary < 8 || size < boundary then failwith "missing committed bytes";
     ignore (Unix.lseek fd 0 Unix.SEEK_SET);
-    if Bytes.to_string (read fd 8) <> magic then
-      failwith "invalid segment header";
-    let rec scan offset last crc prev_epoch acc =
-      if offset = boundary then (last, crc, List.rev acc)
-      else
-        let f, n = frame fd (boundary - offset) crc prev_epoch m in
-        if f.lsn <> Int64.succ last then failwith "non-contiguous committed LSN";
-        scan (offset + n) f.lsn f.chain_crc f.epoch (f :: acc)
-    in
-    let last_lsn, last_crc, frames = scan 8 start_lsn start_crc 0L [] in
-    Ok
-      {
-        frames;
-        end_offset = boundary;
-        last_lsn;
-        last_crc;
-        truncated_bytes = size - boundary;
-      }
+    let r = make_reader fd in
+    if Bytes.unsafe_to_string (read_bytes r 8) <> magic then failwith "invalid segment header";
+    let offset = ref 8 and last = ref start_lsn and crc = ref start_crc and prev_epoch = ref 0L in
+    let count = ref 0 and first_lsn = ref 0L in
+    let min_v = ref None and max_v = ref None and has_ret = ref false and has_dep = ref false in
+    let mat_rev = ref [] in
+    while !offset < boundary do
+      let f, n = read_frame r (boundary - !offset) !crc !prev_epoch m in
+      if f.lsn <> Int64.succ !last then failwith "non-contiguous committed LSN";
+      if !count = 0 then first_lsn := f.lsn;
+      incr count;
+      last := f.lsn; crc := f.chain_crc; prev_epoch := f.epoch; offset := !offset + n;
+      min_v := (match !min_v with None -> Some f.valid_from_ms | Some v -> Some (min v f.valid_from_ms));
+      max_v := (match (!max_v, f.valid_to_ms) with
+        | Some None, _ | _, None -> Some None
+        | None, Some t -> Some (Some t)
+        | Some (Some a), Some b -> Some (Some (max a b)));
+      (match f.kind with Frame.Retract _ -> has_ret := true; has_dep := true | _ -> ());
+      if f.refs <> [] then has_dep := true;
+      mat_rev := Frame.digest_material f :: !mat_rev;
+      on_frame f
+    done;
+    let max_valid = match !max_v with Some (Some v) -> Some v | _ -> None in
+    Ok {
+      record_count = !count; first_lsn = !first_lsn; last_lsn = !last; last_crc = !crc;
+      end_offset = boundary; truncated_bytes = size - boundary;
+      min_valid = !min_v; max_valid; has_retractions = !has_ret; has_dependencies = !has_dep;
+      digest = Crc.blake2b_256_hex (List.rev !mat_rev);
+    }
   with
   | Failure e -> recovery_error m e
   | Unix.Unix_error (e, fn, _) -> Error (fn ^ ": " ^ Unix.error_message e)
 
+let scan ~fd ~start_lsn ~start_crc (m : Disk_meta.t) =
+  let frames_rev = ref [] in
+  match scan_stream ~fd ~start_lsn ~start_crc ~on_frame:(fun f -> frames_rev := f :: !frames_rev) m with
+  | Error _ as e -> e
+  | Ok s ->
+      Ok { frames = List.rev !frames_rev; end_offset = s.end_offset; last_lsn = s.last_lsn;
+           last_crc = s.last_crc; truncated_bytes = s.truncated_bytes }
+
 let recover ~fd m =
   match scan ~fd ~start_lsn:0L ~start_crc:0l m with
   | Error e -> Error e
-  | Ok r
-    when (m.Disk_meta.committed_bytes <> None && r.last_lsn <> m.committed_lsn)
-         || r.last_lsn < m.committed_lsn ->
+  | Ok r when (m.Disk_meta.committed_bytes <> None && r.last_lsn <> m.committed_lsn) || r.last_lsn < m.committed_lsn ->
       Error "committed frontier mismatch"
   | Ok r ->
-      if r.truncated_bytes > 0 then (
-        Disk_io.ftruncate_fd fd r.end_offset;
-        Disk_io.fsync_fd fd);
+      if r.truncated_bytes > 0 then (Disk_io.ftruncate_fd fd r.end_offset; Disk_io.fsync_fd fd);
       Ok r
 
 let checked = function Ok x -> x | Error e -> failwith e
-
-let with_file path flags f =
-  let fd = Unix.openfile path flags 0 in
-  Fun.protect ~finally:(fun () -> Unix.close fd) (fun () -> f fd)
+let with_file path flags f = let fd = Unix.openfile path flags 0 in Fun.protect ~finally:(fun () -> Unix.close fd) (fun () -> f fd)
 
 let scan_files dir (m : Disk_meta.t) =
-  let extents =
-    match m.segments with
-    | [] -> [ m.committed_bytes ]
-    | xs -> List.map Option.some xs
-  in
+  let extents = match m.segments with [] -> [ m.committed_bytes ] | xs -> List.map Option.some xs in
   let last = ref 0L and crc = ref 0l in
   let results =
-    List.mapi
-      (fun i extent ->
-        with_file
-          (Filename.concat dir (Printf.sprintf "seg-%08d.rcl" (i + 1)))
-          [ Unix.O_RDONLY ]
-          (fun fd ->
-            let r =
-              checked
-                (scan ~fd ~start_lsn:!last ~start_crc:!crc
-                   { m with committed_bytes = extent })
-            in
-            last := r.last_lsn;
-            crc := r.last_crc;
-            r))
-      extents
+    List.mapi (fun i extent ->
+        with_file (Filename.concat dir (Printf.sprintf "seg-%08d.rcl" (i + 1))) [ Unix.O_RDONLY ] (fun fd ->
+            let r = checked (scan ~fd ~start_lsn:!last ~start_crc:!crc { m with committed_bytes = extent }) in
+            last := r.last_lsn; crc := r.last_crc; r)) extents
   in
-  if
-    (m.committed_bytes <> None && !last <> m.committed_lsn)
-    || !last < m.committed_lsn
-  then failwith "committed frontier mismatch";
+  if (m.committed_bytes <> None && !last <> m.committed_lsn) || !last < m.committed_lsn then
+    failwith "committed frontier mismatch";
   results

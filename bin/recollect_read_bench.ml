@@ -106,7 +106,7 @@ let build_graph_store ~nodes ~dims dir =
   ignore (Disk_store.append store (mk ~id:"h-0-v2" ~ts:9000000L ~et:"package" ~key:"core-crypto"
             {|{"domain":"payments","tier":"platinum","summary":"core crypto tls kernel patched v2"}|}));
   let st = Disk_store.stats store in
-  let cache = Snapshot_cache.create ~max_entries:8 () in
+  let cache = Snapshot_cache.create ~max_entries:8 ~incremental_index:true () in
   let t_fold, snap_res =
     time_ms (fun () ->
         Snapshot_cache.get cache store ~known_at:st.committed_lsn ~valid_at:Int64.max_int
@@ -191,9 +191,24 @@ let build_graph_store ~nodes ~dims dir =
   let se_sem_cold, se_sem_r = time_ms (fun () -> ok (Semantic_expand.run_expand widx ereq_sem)) in
   let se_sem_p50, se_sem_p95 = bench_iters 5 (fun () -> ok (Semantic_expand.run_expand widx ereq_sem)) in
 
-  (* Vector pre-filtered search at full scale *)
+  (* Parallel cold rebuild timing + incremental +200-frame live delta refresh *)
+  let rows_arr = Array.of_list snap_res.snapshot.rows in
+  let t_ti_1d, _ = time_ms (fun () -> Walk_text_index.create ~domains:1 rows_arr) in
+  let t_ti_8d, _ = time_ms (fun () -> Walk_text_index.create ~domains:8 rows_arr) in
+  let delta_inps = List.init 200 (fun j ->
+      mk ~id:(Printf.sprintf "delta-%d" j) ~ts:(Int64.of_int (9_500_000 + j)) ~et:"service"
+        ~key:(Printf.sprintf "delta-svc-%d" j) ~refs:[ r_to "calls" "service" "hop-0" ]
+        (Printf.sprintf {|{"domain":"payments","tier":"platinum","cluster":"cluster-42","summary":"live delta needle-%d cardholder"}|} j)) in
+  ignore (Disk_store.append_batch store delta_inps);
+  let lsn2 = (Disk_store.stats store).committed_lsn in
+  let t_inc_delta, wres2 = time_ms (fun () ->
+      Snapshot_cache.get_walk cache store ~known_at:lsn2 ~valid_at:Int64.max_int ~retraction_policy:Reconstruct.Reappear_earlier) in
+  let t_inc_kw, inc_kw = time_ms (fun () -> Walk_index.search ~query:"needle-42" ~limit:10 wres2.walk) in
+
+  (* Vector pre-filtered search: Exact vs Opt-In Coarse Binary IVF *)
   let live_rows = snap_res.snapshot.rows in
   let vecs = Vector_index.create () in
+  let vecs_ivf = Vector_index.create ~ivf_nlist:256 ~ivf_nprobe:24 () in
   let entries =
     List.mapi (fun i (r : Reconstruct.rel_row) ->
         ({ Vector_index.stream = r.stream; entity_type = r.entity_type; key = r.key;
@@ -201,15 +216,23 @@ let build_graph_store ~nodes ~dims dir =
       live_rows
   in
   ignore (ok (Vector_index.upsert_batch vecs ~model_id:"bench@256" ~dims ~indexed_up_to_lsn:st.committed_lsn entries));
+  ignore (ok (Vector_index.upsert_batch vecs_ivf ~model_id:"bench@256" ~dims ~indexed_up_to_lsn:st.committed_lsn entries));
   let qv = make_vec dims 77 in
   let sub10 = List.filteri (fun i _ -> i mod 10 = 0) live_rows in
   let sub1 = List.filteri (fun i _ -> i mod 100 = 0) live_rows in
+  let _, ex_res = time_ms (fun () -> ok (Vector_index.search_rows vecs ~model_id:"bench@256" ~query_vector:qv ~k:10 live_rows)) in
+  let t_ivf_cold, ivf_res = time_ms (fun () -> ok (Vector_index.search_rows vecs_ivf ~model_id:"bench@256" ~query_vector:qv ~k:10 live_rows)) in
   let v100_p50, v100_p95 = bench_iters 5 (fun () -> ok (Vector_index.search_rows vecs ~model_id:"bench@256" ~query_vector:qv ~k:10 live_rows)) in
+  let ivf100_p50, ivf100_p95 = bench_iters 10 (fun () -> ok (Vector_index.search_rows vecs_ivf ~model_id:"bench@256" ~query_vector:qv ~k:10 live_rows)) in
   let v10_p50, v10_p95 = bench_iters 10 (fun () -> ok (Vector_index.search_rows vecs ~model_id:"bench@256" ~query_vector:qv ~k:10 sub10)) in
+  let ivf10_p50, ivf10_p95 = bench_iters 10 (fun () -> ok (Vector_index.search_rows vecs_ivf ~model_id:"bench@256" ~query_vector:qv ~k:10 sub10)) in
   let v1_p50, v1_p95 = bench_iters 20 (fun () -> ok (Vector_index.search_rows vecs ~model_id:"bench@256" ~query_vector:qv ~k:10 sub1)) in
+  let top1_ok = (List.hd ex_res.hits).row.key = (List.hd ivf_res.hits).row.key in
 
   Printf.printf "\n=== Tier: %d live nodes, %d edges (full_fold=%.1fms, walk_build=%.1fms, cat_cold=%.1fms, cat_warm=%.3fms) ===\n"
     cat.node_count cat.edge_count t_fold t_wbuild t_cat_cold t_cat_warm;
+  Printf.printf "  Index rebuild: 1D=%.1fms -> 8D=%.1fms (%.2fx) | +200 live delta=%.2fms (%s) | post-delta kw=%.2fms (hits=%d)\n"
+    t_ti_1d t_ti_8d (t_ti_1d /. max 0.1 t_ti_8d) t_inc_delta (Snapshot_cache.source_to_string wres2.source) t_inc_kw inc_kw.total_matches;
   Printf.printf "  Graph walk   : 1-hop p50/p95=%.3f/%.3fms | 5-hop=%.3f/%.3fms | hub(50)=%.3f/%.3fms | hub(500+drift)=%.3f/%.3fms | 8T QPS=%.0f/s\n"
     g1_p50 g1_p95 g5_p50 g5_p95 hub50_p50 hub50_p95 hub500_p50 hub500_p95 conc_qps;
   Printf.printf "  Index search : rare_kw cold=%.2fms p50/p95=%.2f/%.2fms (hits=%d) | type+kw=%.2f/%.2fms | unindexed_field=%.2f/%.2fms\n"
@@ -218,16 +241,17 @@ let build_graph_store ~nodes ~dims dir =
     (nodes * 7 / 10) sj_cold sj_p50 sj_p95 sj_r.judgements_used (List.length sj_r.matches);
   Printf.printf "  Sem expand   : stored+20pol p50/p95=%.2f/%.2fms | PURE_SEM(no edges) cold=%.2fms p50/p95=%.2f/%.2fms (matches=%d)\n"
     se_edge_p50 se_edge_p95 se_sem_cold se_sem_p50 se_sem_p95 (List.length se_sem_r.matches);
-  Printf.printf "  Vector 256d  : 100%% p50/p95=%.2f/%.2fms | 10%%=%.2f/%.2fms | 1%%=%.2f/%.2fms\n%!"
-    v100_p50 v100_p95 v10_p50 v10_p95 v1_p50 v1_p95;
+  Printf.printf "  Vector 256d  : Exact 100%%=%.2f/%.2fms 10%%=%.2f/%.2fms 1%%=%.2f/%.2fms | IVF(256/24) build=%.1fms 100%%=%.2f/%.2fms 10%%=%.2f/%.2fms (top1=%b scored=%d/%d)\n%!"
+    v100_p50 v100_p95 v10_p50 v10_p95 v1_p50 v1_p95 t_ivf_cold ivf100_p50 ivf100_p95 ivf10_p50 ivf10_p95 top1_ok ivf_res.candidates_scored ex_res.candidates_scored;
   Disk_store.close store
 
 let () =
-  let max_nodes = ref 200_000 and dims = ref 256 in
+  let max_nodes = ref 200_000 and dims = ref 256 and only_nodes = ref None in
   Arg.parse
     [ ("--max-nodes", Arg.Set_int max_nodes, "N Max live nodes (default 200000)");
+      ("--only", Arg.Int (fun n -> only_nodes := Some n), "N Run only this exact live-node count");
       ("--dims", Arg.Set_int dims, "D Vector dims (default 256)") ]
-    (fun _ -> ()) "recollect_read_bench [--max-nodes N] [--dims D]";
-  [ 50_000; 200_000; 500_000 ]
-  |> List.filter (fun n -> n <= !max_nodes)
-  |> List.iter (fun n -> with_temp_dir (build_graph_store ~nodes:n ~dims:!dims))
+    (fun _ -> ()) "recollect_read_bench [--max-nodes N] [--only N] [--dims D]";
+  match !only_nodes with
+  | Some n -> with_temp_dir (build_graph_store ~nodes:n ~dims:!dims)
+  | None -> [ 50_000; 200_000; 500_000 ] |> List.filter (fun n -> n <= !max_nodes) |> List.iter (fun n -> with_temp_dir (build_graph_store ~nodes:n ~dims:!dims))

@@ -46,6 +46,9 @@ val serve :
   ?auth:Grant_auth.config ->
   ?surface:Grant_auth.surface ->
   ?max_connections:int ->
+  ?incremental_index:bool ->
+  ?ivf_nlist:int ->
+  ?ivf_nprobe:int ->
   port:int ->
   Disk_store.t ->
   unit

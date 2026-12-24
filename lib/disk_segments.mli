@@ -1,11 +1,21 @@
 type t
 
+type open_summary = {
+  recovered_records : int;
+  end_offset : int;
+  last_lsn : int64;
+  last_crc : int32;
+  truncated_bytes : int;
+}
+
 val open_files :
   dir:string ->
   max_segment_bytes:int ->
+  ?max_hot_segments:int ->
+  ?on_frame:(Frame.t -> unit) ->
   existing:bool ->
   Disk_meta.t ->
-  t * Disk_recovery.recovered
+  t * open_summary
 
 val append : ?raft_cursor:int64 * int64 -> t -> bytes -> Frame.t list -> unit
 val advance_raft_cursor : t -> index:int64 -> term:int64 -> unit
@@ -15,7 +25,13 @@ val bytes : t -> int
 val active_path : t -> string
 val sealed : t -> Disk_segment_index.t list
 val frames : t -> segment:int -> (Frame.t list, string) result
-val verify : t -> (Frame.t list, string) result
+val verify : t -> (int * int64 * string, string) result
+
+val total_records : t -> int
+val hot_segments : t -> int
+val find_lsn : t -> int64 -> Frame.t option
+val replay : t -> after_lsn:int64 -> limit:int -> Frame.t list
+val all_frames : t -> Frame.t list
 
 val candidates : t -> valid_at:int64 -> Frame.t list
 (** Metadata publication commits all extents together. Failures propagate and
@@ -24,7 +40,4 @@ val candidates : t -> valid_at:int64 -> Frame.t list
 *)
 
 val header_bytes : t -> int list -> int
-(** Header overhead for planned entry lengths, before any write/capacity check.
-*)
-
 val max_segment_bytes : t -> int

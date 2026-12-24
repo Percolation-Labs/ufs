@@ -199,7 +199,7 @@ let status t = Mutex.lock t.raft_mu; let st = Raft_rs.status t.engine in Mutex.u
 let raft_port t = match t.transport with Some tr -> Raft_transport.bound_port tr | None -> 0
 
 let start ~node_id ~lineage ~stream ~dir ~host ~raft_port ~peers ?max_bytes
-    ?max_segment_bytes ?max_retry_entries ?(compact_after = 1000) ?(fault_api_enabled = false)
+    ?max_segment_bytes ?max_retry_entries ?max_hot_segments ?(compact_after = 1000) ?(fault_api_enabled = false)
     ?(tick_ms = 50) ?(election_ticks = 10) ?(heartbeat_ticks = 2)
     ?(write_timeout_ms = 3000) ?(read_timeout_ms = 2000)
     ?otel_endpoint ?(otel_interval_ms = 5000) () =
@@ -207,7 +207,7 @@ let start ~node_id ~lineage ~stream ~dir ~host ~raft_port ~peers ?max_bytes
     Error "invalid raft timing parameters (require tick_ms > 0 and election_ticks > heartbeat_ticks > 0)"
   else
   let voters = List.map (fun (p : Raft_transport.peer) -> p.id) peers in
-  let* st = Disk_store.open_store ~dir ?max_bytes ~stream ~lineage ?max_segment_bytes ?max_retry_entries () in
+  let* st = Disk_store.open_store ~dir ?max_bytes ~stream ~lineage ?max_segment_bytes ?max_retry_entries ?max_hot_segments () in
   let applied, applied_term = Disk_store.applied_raft_cursor st in
   match Raft_wal.open_wal ~dir:(Filename.concat dir "raft") ~initial_voters:voters () with
   | Error e -> Disk_store.close st; Error e

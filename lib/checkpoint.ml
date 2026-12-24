@@ -79,10 +79,14 @@ let save ~dir ?valid_at ?(retraction_policy = Reconstruct.Reappear_earlier) (sto
     (checkpoint, string) result =
   let st = Disk_store.stats store in
   let effective_valid_at = Option.value valid_at ~default:Int64.max_int in
+  let frames =
+    match valid_at with
+    | None -> (match Disk_store.head_frames_if_fast store with Some fs -> fs | None -> Disk_store.committed_frames store)
+    | Some _ -> Disk_store.committed_frames store
+  in
   let snap =
     Reconstruct.reconstruct_at_time ~scope:(st.Disk_store.lineage, st.Disk_store.stream)
-      ~retraction_policy ~known_at:st.Disk_store.committed_lsn ~valid_at:effective_valid_at
-      (Disk_store.committed_frames store)
+      ~retraction_policy ~known_at:st.Disk_store.committed_lsn ~valid_at:effective_valid_at frames
   in
   let ckpt =
     {

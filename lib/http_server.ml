@@ -135,11 +135,12 @@ let handle_request ?backend ?index ?vectors ?cache ?auth ?surface store (req : r
   in
   handle_request_with ?backend ?auth ?surface ~index_for ~vectors_for ~cache_for store req
 
-let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ?backend ?auth ?surface ?(max_connections = 128) ~port store =
+let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ?backend ?auth ?surface
+    ?(max_connections = 128) ?(incremental_index = false) ?ivf_nlist ?ivf_nprobe ~port store =
   let idx_mu = Mutex.create () in
   let idx_cache = ref (store, Secondary_index_live.create store) in
-  let vec_cache = ref (store, Vector_index.create ~path:(vectors_path_for store) ()) in
-  let snap_cache = ref (store, Snapshot_cache.create ~max_entries:16 ()) in
+  let vec_cache = ref (store, Vector_index.create ~path:(vectors_path_for store) ?ivf_nlist ?ivf_nprobe ()) in
+  let snap_cache = ref (store, Snapshot_cache.create ~max_entries:16 ~incremental_index ()) in
   let conn_mu = Mutex.create () and active_conns = ref 0 and reject_conns = ref 0 in
   let max_conns = max 1 max_connections and max_rejectors = 64 in
   let busy_resp =
@@ -194,7 +195,7 @@ let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ?backend ?auth ?su
         let cur_store, cur_vec = !vec_cache in
         if s == cur_store then cur_vec
         else (
-          let next = Vector_index.create ~path:(vectors_path_for s) () in
+          let next = Vector_index.create ~path:(vectors_path_for s) ?ivf_nlist ?ivf_nprobe () in
           vec_cache := (s, next);
           next))
   in
@@ -206,7 +207,7 @@ let serve ?(host = "127.0.0.1") ?(stop = ref false) ?on_ready ?backend ?auth ?su
         let cur_store, cur_cache = !snap_cache in
         if s == cur_store then cur_cache
         else (
-          let next = Snapshot_cache.create ~max_entries:16 () in
+          let next = Snapshot_cache.create ~max_entries:16 ~incremental_index () in
           snap_cache := (s, next);
           next))
   in

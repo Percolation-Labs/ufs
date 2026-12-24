@@ -30,7 +30,9 @@ type space = {
   entries : row_entry list Int_tbl.t; mutable entry_count : int; mutable indexed_up_to_lsn : int64;
   mutable flat : Vector_flat.t option;
 }
-type t = { path : string option; mu : Mutex.t; spaces : (string, space) Hashtbl.t }
+type t = {
+  path : string option; ivf_nlist : int option; ivf_nprobe : int option; mu : Mutex.t; spaces : (string, space) Hashtbl.t;
+}
 
 let get_or_create_space t ~model_id ~dims : (space * bool, string) result =
   if not (valid_token model_id) then Error "invalid model_id"
@@ -133,8 +135,8 @@ let replay_sidecar t path =
           | _ -> ()
         in loop ())
 
-let create ?path () =
-  let t = { path; mu = Mutex.create (); spaces = Hashtbl.create 8 } in
+let create ?path ?ivf_nlist ?ivf_nprobe () =
+  let t = { path; ivf_nlist; ivf_nprobe; mu = Mutex.create (); spaces = Hashtbl.create 8 } in
   Option.iter (replay_sidecar t) path; t
 
 let with_lock t f = Mutex.lock t.mu; Fun.protect ~finally:(fun () -> Mutex.unlock t.mu) f
@@ -209,11 +211,11 @@ let cmp_row_key (r1 : Reconstruct.rel_row) (r2 : Reconstruct.rel_row) =
 let cmp_stage1 (h1, r1, _, _) (h2, r2, _, _) =
   match Int.compare h1 h2 with 0 -> cmp_row_key r1 r2 | c -> c
 
-let get_flat sp =
+let get_flat t sp =
   match sp.flat with Some _ as x -> x
   | None ->
-      let x = Vector_flat.build ~pad_dims:sp.pad_dims ~entry_count:sp.entry_count
-          ~iter:(fun f -> Int_tbl.iter (fun lsn b -> f lsn (List.map (fun e -> (e.stream, e.entity_type, e.key, e.rev, e.fields)) b)) sp.entries) in
+      let x = Vector_flat.build ?ivf_nlist:t.ivf_nlist ~pad_dims:sp.pad_dims ~entry_count:sp.entry_count
+          ~iter:(fun f -> Int_tbl.iter (fun lsn b -> f lsn (List.map (fun e -> (e.stream, e.entity_type, e.key, e.rev, e.fields)) b)) sp.entries) () in
       sp.flat <- x; x
 
 let search_rows t ~model_id ~query_vector ?vector_field ?(k = 10) rows =
@@ -222,7 +224,7 @@ let search_rows t ~model_id ~query_vector ?vector_field ?(k = 10) rows =
       | Error _ as e -> e
       | Ok (sp, q_unit) ->
           let q_bin32 = bin_to_u32 (encode_binary ~signs:sp.signs ~pad_dims:sp.pad_dims q_unit) in
-          let fc_opt = get_flat sp and k = min 10_000 (max 0 k) in
+          let fc_opt = get_flat t sp and k = min 10_000 (max 0 k) in
           let cap = max 32 (k * 4) in let limit = cap * 2 in
           let tail_count = ref 0 and scored_count = ref 0 and stage1 = ref [] and n_stage1 = ref 0 in
           let worst_h = ref max_int and worst_et = ref "" and worst_key = ref "" in
@@ -256,7 +258,7 @@ let search_rows t ~model_id ~query_vector ?vector_field ?(k = 10) rows =
               List.iter (fun (r : Reconstruct.rel_row) ->
                   if Int64.compare r.lsn sp.indexed_up_to_lsn > 0 then incr tail_count; slow_row r) rows
           | Some fc ->
-              Vector_flat.scan fc ~indexed_up_to_lsn:sp.indexed_up_to_lsn ~q_bin32 ?vector_field
+              Vector_flat.scan fc ?ivf_nprobe:t.ivf_nprobe ~indexed_up_to_lsn:sp.indexed_up_to_lsn ~q_bin32 ?vector_field
                 ~worst_h ~tail_count ~scored_count ~on_hit:maybe_push ~on_slow:slow_row rows);
           let hits =
             take cap [] (List.sort cmp_stage1 !stage1)

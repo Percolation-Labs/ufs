@@ -52,7 +52,6 @@
         <a class="suite-pill" href="https://percolation-labs.github.io/uf/">UF</a>
         <a class="suite-pill is-active" href="https://percolation-labs.github.io/ufs/" aria-current="page">UFS</a>
         <a class="suite-pill" href="https://percolation-labs.github.io/ufd/">UFD</a>
-        <a class="suite-pill" href="https://percolation-labs.github.io/BotBoard/">BB</a>
       </nav>
 
       <div class="header-right">
@@ -129,7 +128,7 @@
           <li><a href="https://percolation-labs.github.io/uf/">UF &mdash; Universal Functions</a></li>
           <li><a href="https://percolation-labs.github.io/ufs/">UFS &mdash; Recollect Storage</a></li>
           <li><a href="https://percolation-labs.github.io/ufd/">UFD &mdash; Decisions &amp; Agents</a></li>
-          <li><a href="https://percolation-labs.github.io/BotBoard/">BB &mdash; BotBoard &amp; Studio</a></li>
+          <li><a href="https://github.com/Percolation-Labs/BotBoard" target="_blank" rel="noopener noreferrer">BotBoard (bb) &nearr;</a></li>
           <li><a href="llms.txt">llms.txt (Agent Index)</a></li>
         </ul>
       </div>
@@ -186,6 +185,9 @@
               <tr><td><code>--raft-id N</code> / <code>--raft-peers</code> / <code>--raft-lineage</code></td><td>Configure embedded <code>tikv/raft-rs</code> multi-node consensus.</td></tr>
               <tr><td><code>--endpoint-file PATH</code></td><td>Atomically publish bound address JSON (used by UF embedded mode).</td></tr>
               <tr><td><code>--lifeline PATH</code> / <code>--idle-shutdown-ms N</code></td><td>Unix-socket lifeline and idle grace shutdown for embedded mode.</td></tr>
+              <tr><td><code>--hot-segments N</code></td><td>Opt-in 5M+ tiered storage: keep newest <code>N</code> segments hot in RAM and evict older sealed segments to disk (default: all hot for sub-1M).</td></tr>
+              <tr><td><code>--incremental-index</code></td><td>Opt-in copy-on-write delta overlays for sub-2&nbsp;ms live <code>Walk_index</code> &amp; <code>Walk_text_index</code> updates between full rebuilds.</td></tr>
+              <tr><td><code>--vector-ivf-nlist N</code> / <code>--vector-ivf-nprobe P</code></td><td>Opt-in coarse binary IVF index for &ge;16K vector search (sub-millisecond p50 at 500K&ndash;1M vectors with exact bitemporal pre-filtering; default: off/exact).</td></tr>
               <tr><td><code>UFS_DECISION_URL</code> / <code>UFS_DECISION_MODEL</code> / <code>JEV_API_KEY</code></td><td>Optional env vars configuring the default Jev/HTTP typed decision model for <code>/v1/semantic/join</code> and <code>/v1/semantic/expand</code>.</td></tr>
             </tbody>
           </table>

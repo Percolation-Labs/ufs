@@ -48,9 +48,11 @@ type search_result = {
   hits : scored_row list;
 }
 
-val create : ?path:string -> unit -> t
+val create : ?path:string -> ?ivf_nlist:int -> ?ivf_nprobe:int -> unit -> t
 (** Create an in-memory index, or open and replay an existing CRC-checked
-    derived sidecar file at [path] (ignoring torn tail lines). *)
+    derived sidecar file at [path] (ignoring torn tail lines). Optional
+    [ivf_nlist] and [ivf_nprobe] enable coarse binary IVF partitioning for
+    large candidate scans ([>= 16_384] rows); omit for exact linear scans. *)
 
 val upsert_batch :
   t ->

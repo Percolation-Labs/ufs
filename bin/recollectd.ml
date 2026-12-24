@@ -50,8 +50,8 @@ let parse_raft_id raw =
     | Some id when id > 0L -> id
     | _ -> raise (Arg.Bad "--raft-id requires a positive integer or 'auto'")
 
-let serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir
-    ~endpoint_file ~lifeline ~idle_shutdown_ms ~on_drain store backend close =
+let serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~incremental_index
+    ~ivf_nlist ~ivf_nprobe ~dir ~endpoint_file ~lifeline ~idle_shutdown_ms ~on_drain store backend close =
   let stop = ref false in
   let sig_received = Atomic.make false in
   let endpoint_cleanup = ref (fun () -> ()) in
@@ -100,7 +100,8 @@ let serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir
           Thread.create
             (fun () ->
               Http_server.serve ~host:admin_host ~stop ~on_ready:on_admin_ready ?backend ~auth
-                ~surface:Grant_auth.Admin ~max_connections ~port:ap store)
+                ~surface:Grant_auth.Admin ~max_connections ~incremental_index ?ivf_nlist ?ivf_nprobe
+                ~port:ap store)
             ()
         in
         (Grant_auth.Data, Some th)
@@ -114,7 +115,8 @@ let serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir
       !endpoint_cleanup ();
       close ())
     (fun () ->
-      Http_server.serve ~host ~stop ~on_ready ?backend ~auth ~surface ~max_connections ~port store)
+      Http_server.serve ~host ~stop ~on_ready ?backend ~auth ~surface ~max_connections
+        ~incremental_index ?ivf_nlist ?ivf_nprobe ~port store)
 
 let build_auth ~mode ~secret ~issuer ~audience ~stream_grant =
   match String.lowercase_ascii (String.trim mode) with
@@ -144,7 +146,8 @@ let locked_local_backend mu store : Http_types.backend =
 
 let start ~dir ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~drain_ms
     ~endpoint_file ~lifeline ~idle_shutdown_ms ~checkpoint_every ~keep_checkpoints
-    ~stream ~max_bytes ~max_segment_bytes ~max_retry_entries
+    ~stream ~max_bytes ~max_segment_bytes ~max_retry_entries ~max_hot_segments
+    ~incremental_index ~ivf_nlist ~ivf_nprobe
     ~raft_id ~raft_port ~raft_peers ~raft_lineage ~raft_compact_after ~raft_fault_api
     ~raft_tick_ms ~raft_election_ticks ~raft_heartbeat_ticks
     ~raft_write_timeout_ms ~raft_read_timeout_ms ~otel_endpoint ~otel_interval_ms =
@@ -158,8 +161,8 @@ let start ~dir ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~drain
       in
       match
         Raft_node.start ~node_id ~lineage ~stream ~dir ~host ~raft_port ~peers:raft_peers
-          ?max_bytes ?max_segment_bytes ?max_retry_entries ?compact_after:raft_compact_after
-          ~fault_api_enabled:raft_fault_api
+          ?max_bytes ?max_segment_bytes ?max_retry_entries ?max_hot_segments
+          ?compact_after:raft_compact_after ~fault_api_enabled:raft_fault_api
           ?tick_ms:raft_tick_ms ?election_ticks:raft_election_ticks
           ?heartbeat_ticks:raft_heartbeat_ticks
           ?write_timeout_ms:raft_write_timeout_ms ?read_timeout_ms:raft_read_timeout_ms
@@ -176,12 +179,12 @@ let start ~dir ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~drain
             | Ok _ -> ()
             | Error e -> Printf.eprintf "recollectd: graceful drain warning: %s\n%!" e
           in
-          serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir
-            ~endpoint_file ~lifeline ~idle_shutdown_ms ~on_drain
+          serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~incremental_index
+            ~ivf_nlist ~ivf_nprobe ~dir ~endpoint_file ~lifeline ~idle_shutdown_ms ~on_drain
             (Raft_node.store node) (Some (Raft_node.backend node))
             (fun () -> Checkpoint_auto.stop ckpt_auto; Raft_node.stop node))
   | None -> (
-      match Disk_store.open_store ~dir ?max_bytes ?max_segment_bytes ?max_retry_entries ~stream () with
+      match Disk_store.open_store ~dir ?max_bytes ?max_segment_bytes ?max_retry_entries ?max_hot_segments ~stream () with
       | Error e -> fail e
       | Ok store ->
           let store_mu = Mutex.create () in
@@ -200,8 +203,8 @@ let start ~dir ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~drain
                 | Ok e -> Some e | Error msg -> Checkpoint_auto.stop ckpt_auto; fail msg)
             | _ -> None
           in
-          serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~dir
-            ~endpoint_file ~lifeline ~idle_shutdown_ms ~on_drain:ignore store backend
+          serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~incremental_index
+            ~ivf_nlist ~ivf_nprobe ~dir ~endpoint_file ~lifeline ~idle_shutdown_ms ~on_drain:ignore store backend
             (fun () -> Checkpoint_auto.stop ckpt_auto; Option.iter Otel.stop_exporter exp; Disk_store.close store))
 
 let () =
@@ -213,6 +216,8 @@ let () =
   let stream = ref "uf.events" and max_connections = ref 128 and drain_ms = ref 1500 in
   let checkpoint_every = ref 0 and keep_checkpoints = ref 3 in
   let max_bytes = ref None and max_segment_bytes = ref None and max_retry_entries = ref (Some 100_000) in
+  let max_hot_segments = ref None and incremental_index = ref false in
+  let ivf_nlist = ref None and ivf_nprobe = ref None in
   let raft_id = ref None and raft_port = ref 7520 and raft_peers = ref [] in
   let raft_lineage = ref None and raft_compact_after = ref None and raft_fault_api = ref false in
   let raft_tick_ms = ref None and raft_election_ticks = ref None and raft_heartbeat_ticks = ref None in
@@ -241,6 +246,10 @@ let () =
       ("--max-bytes", Arg.Int (fun n -> max_bytes := Some n), "BYTES Store capacity");
       ("--max-segment-bytes", Arg.Int (fun n -> max_segment_bytes := Some n), "BYTES Segment rolling threshold");
       ("--max-retry-entries", Arg.Int (fun n -> max_retry_entries := if n <= 0 then None else Some n), "N Max in-memory retry_table entries, 0=unlimited (default: 100000)");
+      ("--hot-segments", Arg.Int (fun n -> max_hot_segments := if n <= 0 then None else Some n), "N Keep newest N segments hot in RAM; evict older sealed segments to disk (default: all hot)");
+      ("--incremental-index", Arg.Set incremental_index, "Use copy-on-write incremental delta overlays for live walk/search index updates");
+      ("--vector-ivf-nlist", Arg.Int (fun n -> ivf_nlist := if n <= 0 then None else Some n), "N Opt-in coarse binary IVF centroid count for >=16K vector search (default: off/exact)");
+      ("--vector-ivf-nprobe", Arg.Int (fun n -> ivf_nprobe := if n <= 0 then None else Some n), "P Number of binary IVF buckets to probe per query (default: sqrt(nlist))");
       ("--raft-id", Arg.String (fun s -> raft_id := Some (parse_raft_id s)), "ID Raft node ID or 'auto' (enables UFS-RAFT-1 mode)");
       ("--raft-port", Arg.Set_int raft_port, "PORT Dedicated Raft peer TCP port (default: 7520)");
       ("--raft-lineage", Arg.String (fun s -> raft_lineage := Some s), "LINEAGE Cluster-wide shared UFS lineage");
@@ -267,6 +276,8 @@ let () =
     ~lifeline:!lifeline ~idle_shutdown_ms:!idle_shutdown_ms ~checkpoint_every:!checkpoint_every
     ~keep_checkpoints:!keep_checkpoints ~stream:!stream ~max_bytes:!max_bytes
     ~max_segment_bytes:!max_segment_bytes ~max_retry_entries:!max_retry_entries
+    ~max_hot_segments:!max_hot_segments ~incremental_index:!incremental_index
+    ~ivf_nlist:!ivf_nlist ~ivf_nprobe:!ivf_nprobe
     ~raft_id:!raft_id ~raft_port:!raft_port ~raft_peers:!raft_peers
     ~raft_lineage:!raft_lineage ~raft_compact_after:!raft_compact_after
     ~raft_fault_api:!raft_fault_api ~raft_tick_ms:!raft_tick_ms

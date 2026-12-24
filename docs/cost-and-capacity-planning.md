@@ -29,7 +29,12 @@ Arrow/Parquet export (`Cold_exporter`):
 |---|---:|---:|---:|---:|---:|---:|---:|
 | **50K / 70K** | 0.023 / 0.025 ms | 0.311 ms | **306,111/s** | **0.06 / 0.23 / 0.04 ms** | **0.74 ms** | 0.29 / **1.18 ms** | **1.69 / 0.14 / 0.03 ms** |
 | **200K / 280K** | 0.023 / 0.025 ms | 0.326 ms | **247,048/s** | **0.26 / 1.34 / 0.17 ms** | **4.41 ms** | 0.28 / **7.31 ms** | **10.37 / 0.65 / 0.09 ms** |
-| **500K / 700K** | **0.023 / 0.026 ms** | **0.360 ms** | **195,092/s** | **0.54 / 3.03 / 1.26 ms** | **11.58 ms** | **0.28 / 22.04 ms** | **28.52 / 4.77 / 0.20 ms** |
+| **500K / 700K** | **0.023 / 0.026 ms** | **0.360 ms** | **195,092/s** | **0.52 / 2.99 / 1.32 ms** | **12.14 ms** | **0.28 / 18.16 ms** | **29.33 / 7.33 / 0.22 ms** |
+
+- **5,000,000-frame & 1,000,000-vector opt-in scale regimes (measured via `bin/recollect_5m_bench.exe` & `bin/recollect_read_bench.exe`, defaults unchanged for sub-1M):**
+  - **Tiered hot/cold segments (`--hot-segments 2`):** **5,000,000 frames** across 37 segments (**1,178.8 MB** on disk) ingested at **152,650 f/s** (32.7 s) with **flat bounded heap (`633–708 MB` across 1M → 5M frames)**; cold reopen in **25.7 s** at **390 MB** resident heap; streaming `verify_disk` in **19.75 s**; head `Checkpoint.save` in **312.6 ms**; `Checkpoint + 1,000-frame delta` resume in **338.2 ms**; cold `replay(1000)` from LSN 0 across evicted segments in **3.59 ms**.
+  - **Fast parallel cold rebuilds + incremental live delta (`--incremental-index`):** 8-domain parallel `Walk_text_index.create` cuts 500K-node cold rebuild from **2,142.3 ms → 650.0 ms (3.30× faster)**; `--incremental-index` advances a 500,027-node `Walk_index` + `Walk_text_index` across `+200` live writes in **1.26 ms** (post-delta keyword query **0.10 ms**).
+  - **Opt-in coarse binary IVF (`--vector-ivf-nlist N --vector-ivf-nprobe P`):** Sub-1M defaults stay exact (`Vector_flat`); at **500K × 256d**, IVF (`256/24`) drops 100% search from **29.33 ms → 0.70 ms p50** and 10% from **7.33 ms → 0.27 ms p50**; at **1,000,000 × 256d**, Exact is **16.50 ms p50** (100%) / **0.46 ms** (1%), while IVF (`512/24`) hits **0.84 ms p50** (100%) / **0.46 ms p50** (10%) with **20/20 (100%) top-1 recall** and strict `(known_at, valid_at)` + grant pre-filtering.
 
   *Notes:* `Walk_index` precomputes O(1) adjacency, degree, per-type lists, and
   drift observations once per cached snapshot, plus a bounded lazy per-field

@@ -74,6 +74,7 @@ val open_store :
   ?lineage:string ->
   ?max_segment_bytes:int ->
   ?max_retry_entries:int ->
+  ?max_hot_segments:int ->
   unit ->
   (t, string) result
 (** Open or initialize a durable store under [dir]. Creates [dir] if missing,
@@ -178,3 +179,8 @@ val frames_at : t -> valid_at:int64 -> Frame.t list
 (** Conservative temporal candidates. References or retractions force full
     history to preserve dependency resolution; ordinary independent records use
     sealed bounds. *)
+
+val head_frames_if_fast : t -> Frame.t list option
+(** When the store has no retractions and no bounded [valid_to_ms] intervals,
+    returns the in-memory latest frame per key ([keydir]) which is exact for
+    [(known_at = committed_lsn, valid_at = Int64.max_int)] reconstruction. *)

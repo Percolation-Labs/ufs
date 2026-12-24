@@ -8,6 +8,8 @@
 type t
 
 val create : Reconstruct.snapshot -> t
+val advance_delta :
+  t -> known_at:int64 -> materialize_snap:(unit -> Reconstruct.snapshot) -> delta_frames:Frame.t list -> t option
 val snapshot : t -> Reconstruct.snapshot
 val find_row : t -> entity_type:string -> key:string -> Reconstruct.rel_row option
 val row_index_of : t -> entity_type:string -> key:string -> int option

@@ -31,8 +31,11 @@ type t
 
 val source_to_string : source -> string
 
-val create : ?max_entries:int -> unit -> t
-(** Create a thread-safe bounded LRU snapshot cache (default [max_entries = 16]). *)
+val create : ?max_entries:int -> ?incremental_index:bool -> unit -> t
+(** Create a thread-safe bounded LRU snapshot cache (default [max_entries = 16],
+    [incremental_index = false]). When [incremental_index = true], [Delta_cache]
+    advances reuse the parent snapshot's {!Walk_index.t} and {!Walk_text_index.t}
+    via copy-on-write delta overlays instead of rebuilding from scratch. *)
 
 val get :
   t ->

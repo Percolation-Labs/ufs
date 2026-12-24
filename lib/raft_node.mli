@@ -47,6 +47,7 @@ val start :
   ?max_bytes:int ->
   ?max_segment_bytes:int ->
   ?max_retry_entries:int ->
+  ?max_hot_segments:int ->
   ?compact_after:int ->
   ?fault_api_enabled:bool ->
   ?tick_ms:int ->

@@ -78,6 +78,8 @@ type t = {
   mutable committed_lsn : int64;
   mutable last_chain_crc : int32;
   mutable disk_bytes : int;
+  tiered : bool;
+  has_bounded_validity : bool ref;
   recovery : recovery_report;
   frames : Frame.t Dynarray.t;
   keydir : (string, Frame.t) Hashtbl.t;
@@ -143,9 +145,10 @@ let receipt_of_frame (f : Frame.t) : receipt =
     deduplicated = false;
   }
 
-let index_committed_frame ~stream ~frames ~keydir ~retracts_by_target
+let index_committed_frame ~tiered ~has_bounded_validity ~stream ~frames ~keydir ~retracts_by_target
     ~retry_table ~retry_order ~max_retry_entries (f : Frame.t) (pdigest : string) (rcpt : receipt) : unit =
-  Dynarray.add_last frames f;
+  if not tiered then Dynarray.add_last frames f;
+  if Option.is_some f.Frame.valid_to_ms then has_bounded_validity := true;
   let ckey =
     Frame.composite_key ~stream ~entity_type:f.Frame.entity_type
       ~key:f.Frame.key
@@ -202,16 +205,16 @@ let metadata_for_open dir ?max_bytes ?stream ?lineage () =
   if existing && not (file_exists segment_path) then failwith "missing committed segment";
   ({ m with max_bytes = (match max_bytes with None -> m.max_bytes | some -> some) }, existing)
 
-let recovered_report (r : Disk_recovery.recovered) =
+let recovered_report (r : Disk_segments.open_summary) =
   {
-    recovered_records = List.length r.frames;
+    recovered_records = r.recovered_records;
     recovered_lsn = r.last_lsn;
     truncated_bytes = r.truncated_bytes;
     valid_end_offset = r.end_offset;
   }
 
-let recovered_handle lock segments ~max_retry_entries (m : Disk_meta.t)
-    (r : Disk_recovery.recovered) =
+let recovered_handle lock segments ~tiered ~has_bounded_validity ~max_retry_entries (m : Disk_meta.t)
+    (r : Disk_segments.open_summary) ~frames ~keydir ~retry_table ~retry_order ~retracts_by_target =
   {
     lineage = m.lineage;
     stream = m.stream;
@@ -225,36 +228,33 @@ let recovered_handle lock segments ~max_retry_entries (m : Disk_meta.t)
     committed_lsn = r.last_lsn;
     last_chain_crc = r.last_crc;
     disk_bytes = r.end_offset;
+    tiered;
+    has_bounded_validity;
     recovery = recovered_report r;
-    frames = Dynarray.create ();
-    keydir = Hashtbl.create 256;
-    retry_table = Hashtbl.create 256;
-    retry_order = Queue.create ();
+    frames;
+    keydir;
+    retry_table;
+    retry_order;
     max_retry_entries;
-    retracts_by_target = Hashtbl.create 256;
+    retracts_by_target;
   }
 
-let restore_index (t : t) frames =
-  List.iter
-    (fun f ->
-      index_committed_frame ~stream:t.stream ~frames:t.frames ~keydir:t.keydir
-        ~retry_table:t.retry_table ~retry_order:t.retry_order
-        ~max_retry_entries:t.max_retry_entries
-        ~retracts_by_target:t.retracts_by_target f
-        (payload_digest_of_frame f)
-        (receipt_of_frame f))
-    frames
-
-let initialize dir ?max_bytes ?stream ?lineage ~max_segment_bytes ~max_retry_entries lock =
+let initialize dir ?max_bytes ?stream ?lineage ~max_segment_bytes ~max_retry_entries ~max_hot_segments lock =
   let m, existing = metadata_for_open dir ?max_bytes ?stream ?lineage () in
-  let segments, r = Disk_segments.open_files ~dir ~max_segment_bytes ~existing m in
+  let tiered = Option.is_some max_hot_segments and has_bounded_validity = ref false in
+  let frames = Dynarray.create () and keydir = Hashtbl.create 256 in
+  let retry_table = Hashtbl.create 256 and retry_order = Queue.create () in
+  let retracts_by_target = Hashtbl.create 256 in
+  let on_frame f =
+    index_committed_frame ~tiered ~has_bounded_validity ~stream:m.stream ~frames ~keydir ~retracts_by_target
+      ~retry_table ~retry_order ~max_retry_entries f (payload_digest_of_frame f) (receipt_of_frame f)
+  in
+  let segments, r = Disk_segments.open_files ~dir ~max_segment_bytes ?max_hot_segments ~on_frame ~existing m in
   let m = { m with committed_lsn = r.last_lsn; committed_bytes = Some r.end_offset } in
-  let t = recovered_handle lock segments ~max_retry_entries m r in
-  restore_index t r.frames;
-  t
+  recovered_handle lock segments ~tiered ~has_bounded_validity ~max_retry_entries m r ~frames ~keydir ~retry_table ~retry_order ~retracts_by_target
 
 let open_store ~dir ?max_bytes ?stream ?lineage ?(max_segment_bytes = 64 * 1024 * 1024)
-    ?max_retry_entries () =
+    ?max_retry_entries ?max_hot_segments () =
   if max_segment_bytes < 8 then Error "max_segment_bytes must be at least 8"
   else
     match max_bytes with
@@ -266,7 +266,7 @@ let open_store ~dir ?max_bytes ?stream ?lineage ?(max_segment_bytes = 64 * 1024 
             match Store_lock.acquire ~dir with
             | Error e -> Error e
             | Ok lock -> (
-                try Ok (initialize dir ?max_bytes ?stream ?lineage ~max_segment_bytes ~max_retry_entries lock)
+                try Ok (initialize dir ?max_bytes ?stream ?lineage ~max_segment_bytes ~max_retry_entries ~max_hot_segments lock)
                 with
                 | (Failure _ | Unix.Unix_error _) as e ->
                     Store_lock.release lock;
@@ -440,7 +440,7 @@ let append_batch_internal ?(atomic = false) ?raft_cursor (t : t) (inputs : appen
                     (fun entry ->
                       t.committed_lsn <- entry.frame.Frame.lsn;
                       t.last_chain_crc <- entry.frame.Frame.chain_crc;
-                      index_committed_frame ~stream:t.stream ~frames:t.frames ~keydir:t.keydir ~retracts_by_target:t.retracts_by_target ~retry_table:t.retry_table ~retry_order:t.retry_order ~max_retry_entries:t.max_retry_entries entry.frame entry.pdigest entry.receipt)
+                      index_committed_frame ~tiered:t.tiered ~has_bounded_validity:t.has_bounded_validity ~stream:t.stream ~frames:t.frames ~keydir:t.keydir ~retracts_by_target:t.retracts_by_target ~retry_table:t.retry_table ~retry_order:t.retry_order ~max_retry_entries:t.max_retry_entries entry.frame entry.pdigest entry.receipt)
                     staged;
                   t.disk_bytes <- Disk_segments.bytes t.segments;
                   List.map (function Existing_dedup r | Staged_new { receipt = r; _ } | Staged_dedup { receipt = r; _ } -> Committed r | Fixed_reject msg -> Rejected msg) planned)))
@@ -458,22 +458,24 @@ let append (t : t) (inp : append_input) : append_outcome =
 (* --- Read & Integrity APIs --- *)
 
 let find_by_lsn (t : t) (target : int64) : Frame.t option =
-  let n = Dynarray.length t.frames in
-  if n = 0 || target <= 0L then None
+  if t.tiered then Disk_segments.find_lsn t.segments target
   else
-    let guess = Int64.to_int (Int64.sub target 1L) in
-    if guess >= 0 && guess < n && Int64.equal (Dynarray.get t.frames guess).Frame.lsn target then
-      Some (Dynarray.get t.frames guess)
+    let n = Dynarray.length t.frames in
+    if n = 0 || target <= 0L then None
     else
-      let rec bsearch lo hi =
-        if lo >= hi then None
-        else
-          let mid = lo + ((hi - lo) / 2) in
-          let f = Dynarray.get t.frames mid in
-          let c = Int64.compare f.Frame.lsn target in
-          if c = 0 then Some f else if c < 0 then bsearch (mid + 1) hi else bsearch lo mid
-      in
-      bsearch 0 n
+      let guess = Int64.to_int (Int64.sub target 1L) in
+      if guess >= 0 && guess < n && Int64.equal (Dynarray.get t.frames guess).Frame.lsn target then
+        Some (Dynarray.get t.frames guess)
+      else
+        let rec bsearch lo hi =
+          if lo >= hi then None
+          else
+            let mid = lo + ((hi - lo) / 2) in
+            let f = Dynarray.get t.frames mid in
+            let c = Int64.compare f.Frame.lsn target in
+            if c = 0 then Some f else if c < 0 then bsearch (mid + 1) hi else bsearch lo mid
+        in
+        bsearch 0 n
 
 let get_key (t : t) ~entity_type ~key : Frame.t option =
   let ckey = Frame.composite_key ~stream:t.stream ~entity_type ~key in
@@ -569,40 +571,36 @@ let list_keys ?entity_type ?prefix ?(limit = 100) (t : t) : key_summary list =
     in
     take limit [] matched
 
-let committed_frames (t : t) : Frame.t list = Dynarray.to_list t.frames
+let committed_frames (t : t) : Frame.t list =
+  if t.tiered then Disk_segments.all_frames t.segments else Dynarray.to_list t.frames
 
 let replay (t : t) ~after_lsn ~limit : Frame.t list =
-  let n = Dynarray.length t.frames in
-  if limit <= 0 || n = 0 then []
+  if t.tiered then Disk_segments.replay t.segments ~after_lsn ~limit
   else
-    (* Binary search for the first frame with lsn > after_lsn. *)
-    let rec bsearch lo hi =
-      if lo >= hi then lo
-      else
-        let mid = lo + ((hi - lo) / 2) in
-        let f = Dynarray.get t.frames mid in
-        if Int64.compare f.Frame.lsn after_lsn <= 0 then bsearch (mid + 1) hi
-        else bsearch lo mid
-    in
-    let start = bsearch 0 n in
-    let stop = start + Int.min (n - start) limit in
-    let rec collect idx acc =
-      if idx < start then acc
-      else collect (idx - 1) (Dynarray.get t.frames idx :: acc)
-    in
-    collect (stop - 1) []
+    let n = Dynarray.length t.frames in
+    if limit <= 0 || n = 0 then []
+    else
+      (* Binary search for the first frame with lsn > after_lsn. *)
+      let rec bsearch lo hi =
+        if lo >= hi then lo
+        else
+          let mid = lo + ((hi - lo) / 2) in
+          let f = Dynarray.get t.frames mid in
+          if Int64.compare f.Frame.lsn after_lsn <= 0 then bsearch (mid + 1) hi
+          else bsearch lo mid
+      in
+      let start = bsearch 0 n in
+      let stop = start + Int.min (n - start) limit in
+      let rec collect idx acc =
+        if idx < start then acc
+        else collect (idx - 1) (Dynarray.get t.frames idx :: acc)
+      in
+      collect (stop - 1) []
 
 let verify_disk t =
   if t.fenced || t.owner_pid <> Unix.getpid () then
     Error "store fenced; reopen required"
-  else
-    match Disk_segments.verify t.segments with
-    | Error e -> Error e
-    | Ok frames ->
-        Ok
-          ( List.length frames,
-            t.committed_lsn,
-            Crc.blake2b_256_hex (List.map Frame.digest_material frames) )
+  else Disk_segments.verify t.segments
 
 let sealed_segments t = Disk_segments.sealed t.segments
 
@@ -612,6 +610,11 @@ let segment_frames t ~segment =
   else Disk_segments.frames t.segments ~segment
 
 let frames_at t ~valid_at = Disk_segments.candidates t.segments ~valid_at
+
+let head_frames_if_fast t =
+  if Hashtbl.length t.retracts_by_target = 0 && not !(t.has_bounded_validity) then
+    Some (Hashtbl.fold (fun _ f acc -> f :: acc) t.keydir [])
+  else None
 let recovery_report (t : t) : recovery_report = t.recovery
 
 let stats (t : t) : stats =
@@ -620,7 +623,7 @@ let stats (t : t) : stats =
     stream = t.stream;
     epoch = t.epoch;
     committed_lsn = t.committed_lsn;
-    record_count = Dynarray.length t.frames;
+    record_count = if t.tiered then Disk_segments.total_records t.segments else Dynarray.length t.frames;
     disk_bytes = t.disk_bytes;
     truncated_bytes_on_open = t.recovery.truncated_bytes;
     segment_path = Disk_segments.active_path t.segments;
