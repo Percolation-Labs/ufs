@@ -146,11 +146,11 @@
           <div class="code-header">
             <span class="code-label"><span>Start a 3-node local Raft cluster</span><span class="code-lang">sh</span></span>
           </div>
-<pre><code>PEERS="1=127.0.0.1:7521,2=127.0.0.1:7522,3=127.0.0.1:7523"
+<pre><code>PEERS="1@127.0.0.1:7521,2@127.0.0.1:7522,3@127.0.0.1:7523"
 
-recollectd --dir /tmp/n1 --port 7421 --raft-id 1 --raft-peers "$PEERS" --raft-lineage demo &amp;
-recollectd --dir /tmp/n2 --port 7422 --raft-id 2 --raft-peers "$PEERS" --raft-lineage demo &amp;
-recollectd --dir /tmp/n3 --port 7423 --raft-id 3 --raft-peers "$PEERS" --raft-lineage demo &amp;</code></pre>
+recollectd --dir /tmp/n1 --port 7421 --raft-id 1 --raft-port 7521 --raft-peers "$PEERS" --raft-lineage demo &amp;
+recollectd --dir /tmp/n2 --port 7422 --raft-id 2 --raft-port 7522 --raft-peers "$PEERS" --raft-lineage demo &amp;
+recollectd --dir /tmp/n3 --port 7423 --raft-id 3 --raft-port 7523 --raft-peers "$PEERS" --raft-lineage demo &amp;</code></pre>
         </div>
         <p>Writes sent to a follower are routed or redirected cleanly; reads observe linearizable committed state.</p>
       </section>

@@ -87,6 +87,8 @@ spec:
             - {{ .Values.auth.mode | quote }}
             {{- end }}
             {{- if gt (int .Values.auth.adminPort) 0 }}
+            - "--admin-host"
+            - {{ .Values.http.host | quote }}
             - "--admin-port"
             - {{ .Values.auth.adminPort | quote }}
             {{- end }}

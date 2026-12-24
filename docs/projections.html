@@ -194,9 +194,9 @@ RECOLLECT_PROJECT=./recollect_project \
           <div class="code-header">
             <span class="code-label"><span>Export a temporal slice to KuzuDB</span><span class="code-lang">sh</span></span>
           </div>
-<pre><code>dune exec applications/kuzu/kuzu_export.exe -- \
+<pre><code>dune exec applications/kuzu/recollect_kuzu.exe -- \
   --url http://127.0.0.1:7420 \
-  --out /tmp/kuzu-slice</code></pre>
+  --out-dir /tmp/kuzu-slice</code></pre>
         </div>
         <p>See <a href="https://github.com/Percolation-Labs/ufs/blob/main/applications/kuzu/readme.md" target="_blank" rel="noopener noreferrer">applications/kuzu/readme.md</a> for Cypher query examples.</p>
       </section>
