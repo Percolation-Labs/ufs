@@ -81,7 +81,6 @@ type t = {
   recovery : recovery_report;
   frames : Frame.t Dynarray.t;
   keydir : (string, Frame.t) Hashtbl.t;
-  lsn_index : (int64, Frame.t) Hashtbl.t;
   retracts_by_target : (int64, Frame.t list) Hashtbl.t;
   retry_table : (string, string * receipt) Hashtbl.t;
   retry_order : string Queue.t;
@@ -144,7 +143,7 @@ let receipt_of_frame (f : Frame.t) : receipt =
     deduplicated = false;
   }
 
-let index_committed_frame ~stream ~frames ~keydir ~lsn_index ~retracts_by_target
+let index_committed_frame ~stream ~frames ~keydir ~retracts_by_target
     ~retry_table ~retry_order ~max_retry_entries (f : Frame.t) (pdigest : string) (rcpt : receipt) : unit =
   Dynarray.add_last frames f;
   let ckey =
@@ -152,7 +151,6 @@ let index_committed_frame ~stream ~frames ~keydir ~lsn_index ~retracts_by_target
       ~key:f.Frame.key
   in
   Hashtbl.replace keydir ckey f;
-  Hashtbl.replace lsn_index f.Frame.lsn f;
   (match f.Frame.kind with
   | Frame.Retract target_lsn ->
       let existing =
@@ -230,7 +228,6 @@ let recovered_handle lock segments ~max_retry_entries (m : Disk_meta.t)
     recovery = recovered_report r;
     frames = Dynarray.create ();
     keydir = Hashtbl.create 256;
-    lsn_index = Hashtbl.create 256;
     retry_table = Hashtbl.create 256;
     retry_order = Queue.create ();
     max_retry_entries;
@@ -241,7 +238,7 @@ let restore_index (t : t) frames =
   List.iter
     (fun f ->
       index_committed_frame ~stream:t.stream ~frames:t.frames ~keydir:t.keydir
-        ~lsn_index:t.lsn_index ~retry_table:t.retry_table ~retry_order:t.retry_order
+        ~retry_table:t.retry_table ~retry_order:t.retry_order
         ~max_retry_entries:t.max_retry_entries
         ~retracts_by_target:t.retracts_by_target f
         (payload_digest_of_frame f)
@@ -443,7 +440,7 @@ let append_batch_internal ?(atomic = false) ?raft_cursor (t : t) (inputs : appen
                     (fun entry ->
                       t.committed_lsn <- entry.frame.Frame.lsn;
                       t.last_chain_crc <- entry.frame.Frame.chain_crc;
-                      index_committed_frame ~stream:t.stream ~frames:t.frames ~keydir:t.keydir ~lsn_index:t.lsn_index ~retracts_by_target:t.retracts_by_target ~retry_table:t.retry_table ~retry_order:t.retry_order ~max_retry_entries:t.max_retry_entries entry.frame entry.pdigest entry.receipt)
+                      index_committed_frame ~stream:t.stream ~frames:t.frames ~keydir:t.keydir ~retracts_by_target:t.retracts_by_target ~retry_table:t.retry_table ~retry_order:t.retry_order ~max_retry_entries:t.max_retry_entries entry.frame entry.pdigest entry.receipt)
                     staged;
                   t.disk_bytes <- Disk_segments.bytes t.segments;
                   List.map (function Existing_dedup r | Staged_new { receipt = r; _ } | Staged_dedup { receipt = r; _ } -> Committed r | Fixed_reject msg -> Rejected msg) planned)))
@@ -459,6 +456,24 @@ let append (t : t) (inp : append_input) : append_outcome =
   | _ -> Rejected "internal_error"
 
 (* --- Read & Integrity APIs --- *)
+
+let find_by_lsn (t : t) (target : int64) : Frame.t option =
+  let n = Dynarray.length t.frames in
+  if n = 0 || target <= 0L then None
+  else
+    let guess = Int64.to_int (Int64.sub target 1L) in
+    if guess >= 0 && guess < n && Int64.equal (Dynarray.get t.frames guess).Frame.lsn target then
+      Some (Dynarray.get t.frames guess)
+    else
+      let rec bsearch lo hi =
+        if lo >= hi then None
+        else
+          let mid = lo + ((hi - lo) / 2) in
+          let f = Dynarray.get t.frames mid in
+          let c = Int64.compare f.Frame.lsn target in
+          if c = 0 then Some f else if c < 0 then bsearch (mid + 1) hi else bsearch lo mid
+      in
+      bsearch 0 n
 
 let get_key (t : t) ~entity_type ~key : Frame.t option =
   let ckey = Frame.composite_key ~stream:t.stream ~entity_type ~key in
@@ -478,7 +493,7 @@ let history_walk (t : t) ~entity_type ~key ~limit : Frame.t list =
             match f.Frame.prev_key_lsn with
             | None -> List.rev acc
             | Some prev_lsn -> (
-                match Hashtbl.find_opt t.lsn_index prev_lsn with
+                match find_by_lsn t prev_lsn with
                 | None -> List.rev acc
                 | Some prev_f -> walk acc rem prev_f)
         in
@@ -501,7 +516,7 @@ let key_frames (t : t) ~entity_type ~key : Frame.t list =
         match f.Frame.prev_key_lsn with
         | None -> ()
         | Some prev_lsn -> (
-            match Hashtbl.find_opt t.lsn_index prev_lsn with
+            match find_by_lsn t prev_lsn with
             | None -> ()
             | Some prev_f -> walk_prev prev_f)
       in

@@ -17,9 +17,25 @@ segments (`Disk_store`) with optional Raft consensus (`recollect_raft`) and cold
 Arrow/Parquet export (`Cold_exporter`):
 
 - **Disk per committed record:** roughly `200–500 B` for typical typed UF JSON
-  events (`~250–500 MB` per 1M records before cold Parquet compression).
-- **Sustained write throughput (measured):** `12,938 events/s` on a 5-node local
-  Raft cluster (`applications/graph_bench`), `23,692 frames/s` forward replay.
+  events (`~270 MB` measured for 1,000,000 frames across 9 rolled segments).
+- **Sustained write throughput (measured):** `132,205 frames/s` single-node
+  (`1M` frames, `bin/recollect_scale_bench.exe --extreme`), `32,626 events/s` on
+  a 5-node local Raft cluster (`250,011` events, `4.81 s` multi-segment snapshot
+  catch-up with 5/5 BLAKE2B-256 parity, `19.2 ms` graceful leader drain),
+  `22,244 frames/s` forward replay.
+- **Extreme read-time latency (measured via `bin/recollect_read_bench.exe`, Apple Silicon, OCaml 5.4 native):**
+
+| Live Scale (Nodes / Edges) | 1-Hop / 5-Hop Walk | 500-Deg Hub + Drift | 8-Thread Walk QPS | Rare Keyword (`/v1/index`) | Sem Join (`20 pol × 70% svc`) | Sem Expand (Edges+20pol / Pure-Sem) | Vector 256d (100% / 10% / 1%) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **50K / 70K** | 0.024 / 0.025 ms | 0.316 ms | **302,478/s** | **0.07 ms** | **0.76 ms** | 0.30 / **1.59 ms** | 3.99 / 0.51 / 0.04 ms |
+| **200K / 280K** | 0.023 / 0.024 ms | 0.321 ms | **162,264/s** | **0.26 ms** | **4.08 ms** | 0.28 / **5.65 ms** | 12.00 / 4.97 / 0.17 ms |
+| **500K / 700K** | **0.023 / 0.025 ms** | **0.347 ms** | **209,335/s** | **0.67 ms** | **11.99 ms** | **0.27 / 18.03 ms** | **34.16 / 17.96 / 0.37 ms** |
+
+  *Notes:* `Walk_index` precomputes O(1) adjacency, degree, per-type lists, and
+  drift observations once per cached snapshot; `Walk_text_index` builds a lazy
+  per-type inverted token index with exact Bayardo prefix filtering (zero false
+  negatives) on first keyword or semantic-threshold read. Warm `/v1/catalog` is
+  `<= 0.001 ms`.
 - **Compute floor (AWS Graviton3 `m7g`, US-East On-Demand):**
   - Single-node dev/small prod: `1× m7g.medium` (1 vCPU, 4 GiB RAM) ≈ **$29/mo** + EBS `gp3` ($0.08/GB-mo).
   - 3-node Raft HA cluster: `3× m7g.medium` ≈ **$87/mo** + 3× EBS `gp3`.

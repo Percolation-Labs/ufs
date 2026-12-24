@@ -89,44 +89,34 @@ let validate_budget (b : budget) =
     Error "budget.max_candidates_per_row must be between 1 and 1000"
   else Ok b
 
-let contains_ci haystack needle =
-  let h = String.lowercase_ascii haystack and n = String.lowercase_ascii needle in
-  let hl = String.length h and nl = String.length n in
+let ascii_lower c =
+  if c >= 'A' && c <= 'Z' then Char.unsafe_chr (Char.code c + 32) else c
+
+let contains_ci haystack needle_lc =
+  let hl = String.length haystack and nl = String.length needle_lc in
   if nl = 0 then true
   else if nl > hl then false
   else
-    let rec loop i =
-      if i + nl > hl then false
-      else if String.sub h i nl = n then true
-      else loop (i + 1)
+    let n0 = String.unsafe_get needle_lc 0 and last = hl - nl in
+    let rec m i j =
+      j = nl || (ascii_lower (String.unsafe_get haystack (i + j)) = String.unsafe_get needle_lc j && m i (j + 1))
     in
+    let rec loop i = i <= last && ((ascii_lower (String.unsafe_get haystack i) = n0 && m i 1) || loop (i + 1)) in
     loop 0
 
-let row_matches_spec (spec : set_spec) (r : Reconstruct.rel_row) =
-  let type_ok = match spec.entity_type with None -> true | Some t -> r.entity_type = t in
-  let key_ok =
-    match spec.keys with
-    | [] -> true
-    | ks -> List.exists (fun (k : entity_ref) -> k.entity_type = r.entity_type && k.key = r.key) ks
-  in
-  let field_ok =
-    match (spec.field, spec.value) with
-    | Some f, Some v -> (
-        match f with
-        | "entity_type" -> r.entity_type = v | "key" -> r.key = v
-        | "author" -> r.author = v | "schema" -> r.schema = v
-        | _ -> List.exists (fun (k, vl) -> k = f && vl = v) (Secondary_index.extract_payload_fields r.payload))
-    | _ -> true
-  in
-  let query_ok =
-    match spec.query with
-    | None -> true
-    | Some q -> contains_ci r.key q || contains_ci r.entity_type q || contains_ci r.payload q
-  in
-  type_ok && key_ok && field_ok && query_ok
+let row_matches_spec ~query_lc (spec : set_spec) (r : Reconstruct.rel_row) =
+  (match spec.entity_type with None -> true | Some t -> r.entity_type = t)
+  && (match spec.keys with [] -> true | ks -> List.exists (fun (k : entity_ref) -> k.entity_type = r.entity_type && k.key = r.key) ks)
+  && (match (spec.field, spec.value) with
+      | Some "entity_type", Some v -> r.entity_type = v | Some "key", Some v -> r.key = v
+      | Some "author", Some v -> r.author = v | Some "schema", Some v -> r.schema = v
+      | Some f, Some v -> List.exists (fun (k, vl) -> k = f && vl = v) (Secondary_index.extract_payload_fields r.payload)
+      | _ -> true)
+  && match query_lc with None -> true | Some q -> contains_ci r.payload q || contains_ci r.key q || contains_ci r.entity_type q
 
 let select_rows (snap : Reconstruct.snapshot) (spec : set_spec) =
-  List.filter (row_matches_spec spec) snap.rows
+  let query_lc = Option.map String.lowercase_ascii spec.query in
+  List.filter (row_matches_spec ~query_lc spec) snap.rows
   |> List.sort (fun (a : Reconstruct.rel_row) b -> compare (a.entity_type, a.key) (b.entity_type, b.key))
 
 let row_table (snap : Reconstruct.snapshot) =
@@ -134,14 +124,47 @@ let row_table (snap : Reconstruct.snapshot) =
   List.iter (fun r -> Hashtbl.replace tbl (id_of_row r) r) snap.rows;
   tbl
 
+let select_rows_fast widx (spec : set_spec) =
+  let snap = Walk_index.snapshot widx in
+  let query_lc = Option.map String.lowercase_ascii spec.query in
+  let base =
+    if spec.keys <> [] then
+      List.filter_map (fun (k : entity_ref) -> Walk_index.find_row widx ~entity_type:k.entity_type ~key:k.key) spec.keys
+    else
+      match spec.entity_type with
+      | Some et -> Walk_index.rows_of_type widx et
+      | None -> snap.rows
+  in
+  if Option.is_none spec.field && Option.is_none spec.query && spec.keys = [] then base
+  else
+    List.filter (row_matches_spec ~query_lc spec) base
+    |> List.sort (fun (a : Reconstruct.rel_row) b -> compare (a.entity_type, a.key) (b.entity_type, b.key))
+
 let run_join widx (req : join_request) =
   match validate_budget req.budget with
   | Error e -> Error e
   | Ok budget ->
       let snap = Walk_index.snapshot widx in
-      let left_all = select_rows snap req.left in
-      let right_all = select_rows snap req.right in
+      let left_all = select_rows_fast widx req.left in
       let threshold = Option.value req.candidate_threshold ~default:0.0 in
+      let need_sim = threshold > 0.0 in
+      let simple_right =
+        req.right.keys = [] && Option.is_none req.right.field && Option.is_none req.right.query
+      in
+      let right_all = if need_sim && simple_right then [] else select_rows_fast widx req.right in
+      let allowed_right_ids =
+        if need_sim && not simple_right then (
+          let tbl = Hashtbl.create (max 16 (List.length right_all)) in
+          List.iter
+            (fun (r : Reconstruct.rel_row) ->
+              match Walk_index.row_index_of widx ~entity_type:r.entity_type ~key:r.key with
+              | Some rid -> Hashtbl.replace tbl rid ()
+              | None -> ())
+            right_all;
+          Some tbl)
+        else None
+      in
+      let ti_opt = if need_sim then Some (Walk_index.text_index widx) else None in
       let pending = ref [] and deferred = ref [] in
       let visited = ref [] and exhausted = ref false and planned = ref 0 in
       let rec collect_left idx = function
@@ -151,15 +174,20 @@ let run_join widx (req : join_request) =
               exhausted := true;
               deferred := List.map ref_of_row (lrow :: lrest))
             else (
+              let lid = id_of_row lrow in
               let cands =
-                List.filter_map
-                  (fun rrow ->
-                    if id_of_row lrow = id_of_row rrow then None
-                    else
-                      let sc = Semantic_judge.lexical_similarity ~criterion:req.criterion lrow rrow in
-                      if sc >= threshold then Some (rrow, sc) else None)
-                  right_all
-                |> take_n budget.max_candidates_per_row []
+                match ti_opt with
+                | Some ti ->
+                    Walk_text_index.semantic_candidates ?entity_type:req.right.entity_type
+                      ?allowed_ids:allowed_right_ids ~criterion:req.criterion ~source:lrow
+                      ~threshold ~limit:budget.max_candidates_per_row ti
+                | None ->
+                    let rec pick acc n = function
+                      | [] -> List.rev acc
+                      | _ when n <= 0 -> List.rev acc
+                      | rrow :: tl -> if id_of_row rrow = lid then pick acc n tl else pick ((rrow, 1.0) :: acc) (n - 1) tl
+                    in
+                    pick [] budget.max_candidates_per_row right_all
               in
               let rem = budget.max_judgements - !planned in
               if List.length cands > rem then (

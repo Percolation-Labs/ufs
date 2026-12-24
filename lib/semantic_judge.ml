@@ -39,7 +39,9 @@ type config =
 let default_jev_url = "https://api.typesafe.ai/v1/systemone"
 let default_batch_size = 16
 
-let tokenize s =
+type token_set = (string, unit) Hashtbl.t
+
+let tokenize s : token_set =
   let tbl = Hashtbl.create 32 and buf = Buffer.create 24 in
   let flush () =
     if Buffer.length buf >= 2 then Hashtbl.replace tbl (Buffer.contents buf) ();
@@ -52,6 +54,8 @@ let tokenize s =
     s;
   flush ();
   tbl
+
+let tokenize_text = tokenize
 
 let collect_json_values buf j =
   let rec walk = function
@@ -73,6 +77,8 @@ let row_text (r : Reconstruct.rel_row) =
   | Error _ -> Buffer.add_char buf ' '; Buffer.add_string buf r.payload);
   Buffer.contents buf
 
+let tokenize_row (r : Reconstruct.rel_row) : token_set = tokenize (row_text r)
+
 let jaccard a b =
   let sa = Hashtbl.length a and sb = Hashtbl.length b in
   if sa = 0 || sb = 0 then 0.0
@@ -81,12 +87,10 @@ let jaccard a b =
     let union = sa + sb - hits in
     if union <= 0 then 0.0 else float_of_int hits /. float_of_int union
 
-let lexical_similarity ~criterion (left : Reconstruct.rel_row) (right : Reconstruct.rel_row) =
-  let ta = tokenize (row_text left) and tb = tokenize (row_text right) in
+let similarity_tokens ~criterion_tokens:tc ta tb =
   let base = jaccard ta tb in
   if base <= 0.0 then 0.0
   else
-    let tc = tokenize criterion in
     let boost =
       if Hashtbl.length tc = 0 then 0.0
       else
@@ -94,6 +98,9 @@ let lexical_similarity ~criterion (left : Reconstruct.rel_row) (right : Reconstr
         0.15 *. (float_of_int both_c /. float_of_int (Hashtbl.length tc))
     in
     min 1.0 (base +. boost)
+
+let lexical_similarity ~criterion (left : Reconstruct.rel_row) (right : Reconstruct.rel_row) =
+  similarity_tokens ~criterion_tokens:(tokenize criterion) (tokenize_row left) (tokenize_row right)
 
 let judge_lexical ~min_probability ~criterion ~rows =
   match rows with

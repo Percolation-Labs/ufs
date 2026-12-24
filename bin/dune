@@ -1,7 +1,7 @@
 (executables
- (names recollectd recollect_export uf_event_demo recollect_scale_bench)
- (modules recollectd recollect_export uf_event_demo recollect_scale_bench)
- (libraries recollect unix))
+ (names recollectd recollect_export uf_event_demo recollect_scale_bench recollect_read_bench)
+ (modules recollectd recollect_export uf_event_demo recollect_scale_bench recollect_read_bench)
+ (libraries recollect unix threads))
 
 (executable
  (name recollect_spike)

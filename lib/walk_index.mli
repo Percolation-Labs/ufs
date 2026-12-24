@@ -9,6 +9,10 @@ type t
 
 val create : Reconstruct.snapshot -> t
 val snapshot : t -> Reconstruct.snapshot
+val find_row : t -> entity_type:string -> key:string -> Reconstruct.rel_row option
+val row_index_of : t -> entity_type:string -> key:string -> int option
+val rows_of_type : t -> string -> Reconstruct.rel_row list
+val text_index : t -> Walk_text_index.t
 val catalog : t -> Graph_walk.catalog
 
 val summarize_rows :

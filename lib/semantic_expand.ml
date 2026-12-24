@@ -28,13 +28,24 @@ let ( let* ) = Result.bind
 let run_expand widx (req : expand_request) =
   let* budget = validate_budget req.budget in
   let snap = Walk_index.snapshot widx in
-  let rows_tbl = row_table snap in
-  let pool =
-    match req.target_type with
-    | None -> snap.rows
-    | Some t -> List.filter (fun (r : Reconstruct.rel_row) -> r.entity_type = t) snap.rows
+  let use_sem_pool = (not req.use_stored_edges) || Option.is_some req.candidate_threshold in
+  let threshold = Option.value req.candidate_threshold ~default:0.0 in
+  let ti_opt = if use_sem_pool && threshold > 0.0 then Some (Walk_index.text_index widx) else None in
+  let fallback_pool =
+    if use_sem_pool && Option.is_none ti_opt then
+      match req.target_type with Some t -> Walk_index.rows_of_type widx t | None -> snap.rows
+    else []
   in
-  let policies = match req.policies with None -> [] | Some ps -> select_rows snap ps in
+  let lookup_ref (rf : entity_ref) = Walk_index.find_row widx ~entity_type:rf.entity_type ~key:rf.key in
+  let select_fast (spec : set_spec) =
+    if spec.keys <> [] && Option.is_none spec.field && Option.is_none spec.query then
+      List.filter_map lookup_ref spec.keys
+      |> List.filter (fun (r : Reconstruct.rel_row) -> match spec.entity_type with None -> true | Some t -> r.entity_type = t)
+    else if spec.keys = [] && Option.is_none spec.field && Option.is_none spec.query then
+      match spec.entity_type with Some t -> Walk_index.rows_of_type widx t | None -> snap.rows
+    else select_rows snap spec
+  in
+  let policies = match req.policies with None -> [] | Some ps -> select_fast ps in
   let visited_tbl = Hashtbl.create 64 and queued_tbl = Hashtbl.create 64 in
   let paths_tbl : (string * string, Reconstruct.rel_row list) Hashtbl.t = Hashtbl.create 64 in
   List.iter (fun r -> Hashtbl.replace visited_tbl (id_of_ref r) ()) req.visited_in;
@@ -47,14 +58,11 @@ let run_expand widx (req : expand_request) =
       Queue.add (row, hop) q)
   in
   let initial_rows =
-    if req.deferred_in <> [] then
-      List.filter_map (fun rf -> Hashtbl.find_opt rows_tbl (id_of_ref rf)) req.deferred_in
-    else select_rows snap req.seed
+    if req.deferred_in <> [] then List.filter_map lookup_ref req.deferred_in else select_fast req.seed
   in
   List.iter (fun r -> enqueue r 0 [ r ]) initial_rows;
   let judgements = ref 0 and eval_calls = ref 0 and considered = ref 0 and rounds = ref 0 in
   let matches = ref [] and exhausted = ref false in
-  let threshold = Option.value req.candidate_threshold ~default:0.0 in
   let stored_neighbors (r : Reconstruct.rel_row) =
     if not req.use_stored_edges then []
     else
@@ -66,7 +74,7 @@ let run_expand widx (req : expand_request) =
       List.filter_map
         (fun (ns : Graph_walk.node_summary) ->
           if ns.entity_type = r.entity_type && ns.key = r.key then None
-          else Hashtbl.find_opt rows_tbl (ns.entity_type, ns.key))
+          else Walk_index.find_row widx ~entity_type:ns.entity_type ~key:ns.key)
         exp.nodes
   in
   let candidates_for (r : Reconstruct.rel_row) =
@@ -78,18 +86,26 @@ let run_expand widx (req : expand_request) =
           Hashtbl.replace seen id ();
           out := (nb, 1.0, "stored_edge") :: !out))
       (stored_neighbors r);
-    (match req.candidate_threshold with
-    | None when req.use_stored_edges -> ()
-    | _ ->
-        List.iter
-          (fun cand ->
-            let id = id_of_row cand in
-            if id <> id_of_row r && not (Hashtbl.mem visited_tbl id || Hashtbl.mem seen id) then
-              let sc = Semantic_judge.lexical_similarity ~criterion:req.criterion r cand in
-              if sc >= threshold then (
+    if use_sem_pool then
+      (match ti_opt with
+      | Some ti ->
+          let lim = budget.max_candidates_per_row + Hashtbl.length visited_tbl + Hashtbl.length seen in
+          List.iter
+            (fun (cand, sc) ->
+              let id = id_of_row cand in
+              if id <> id_of_row r && not (Hashtbl.mem visited_tbl id || Hashtbl.mem seen id) then (
                 Hashtbl.replace seen id ();
                 out := (cand, sc, "semantic_threshold") :: !out))
-          pool);
+            (Walk_text_index.semantic_candidates ?entity_type:req.target_type ~criterion:req.criterion
+               ~source:r ~threshold ~limit:lim ti)
+      | None ->
+          List.iter
+            (fun cand ->
+              let id = id_of_row cand in
+              if id <> id_of_row r && not (Hashtbl.mem visited_tbl id || Hashtbl.mem seen id) then (
+                Hashtbl.replace seen id ();
+                out := (cand, 1.0, "semantic_threshold") :: !out))
+            fallback_pool);
     List.rev !out |> take_n budget.max_candidates_per_row []
   in
   let run_batch items =

@@ -4,7 +4,7 @@ type t = {
   dir : string;
   limit : int;
   mutable meta : Disk_meta.t;
-  mutable groups : Frame.t list list;
+  mutable groups : Frame.t Dynarray.t array;
   mutable indexes : Disk_segment_index.t list;
   mutable dependencies : bool;
 }
@@ -30,16 +30,14 @@ let descriptor file flags f =
 
 let scan_files = Disk_recovery.scan_files
 
-let indexes ?(cached = []) dir extents groups =
-  List.mapi
-    (fun i frames ->
-      if i < List.length cached then List.nth cached i
+let indexes ?(cached = []) dir extents (groups : Frame.t Dynarray.t array) =
+  let n_sealed = max 0 (Array.length groups - 1) in
+  let cached_len = List.length cached in
+  List.init n_sealed (fun i ->
+      if i < cached_len then List.nth cached i
       else
-        Disk_segment_index.build ~id:(i + 1) ~bytes:(List.nth extents i) frames)
-    (List.filteri (fun i _ -> i < List.length groups - 1) groups)
-  |> List.map (fun (expected : Disk_segment_index.t) ->
-      if expected.id <= List.length cached then expected
-      else
+        let frames = Dynarray.to_list groups.(i) in
+        let expected = Disk_segment_index.build ~id:(i + 1) ~bytes:(List.nth extents i) frames in
         match Disk_segment_index.read ~dir ~id:expected.id with
         | Ok actual when actual = expected -> actual
         | _ ->
@@ -58,10 +56,10 @@ let truncate_tails dir results =
             fsync_fd fd))
     results
 
-let recovery_report t results (last : Disk_recovery.recovered) groups =
+let recovery_report t results (last : Disk_recovery.recovered) frame_lists =
   {
     last with
-    frames = List.concat groups;
+    frames = List.concat frame_lists;
     end_offset = bytes t;
     truncated_bytes =
       List.fold_left
@@ -86,9 +84,10 @@ let open_files ~dir ~max_segment_bytes ~existing m =
   let extents =
     List.map (fun (r : Disk_recovery.recovered) -> r.end_offset) results
   in
-  let groups =
+  let frame_lists =
     List.map (fun (r : Disk_recovery.recovered) -> r.frames) results
   in
+  let groups = Array.of_list (List.map Dynarray.of_list frame_lists) in
   truncate_tails dir results;
   let last = List.hd (List.rev results) in
   let meta =
@@ -110,60 +109,62 @@ let open_files ~dir ~max_segment_bytes ~existing m =
       meta;
       groups;
       indexes = indexes dir extents groups;
-      dependencies = List.exists (List.exists depends) groups;
+      dependencies = List.exists (List.exists depends) frame_lists;
     }
   in
-  let recovered = recovery_report t results last groups in
+  let recovered = recovery_report t results last frame_lists in
   (t, recovered)
 
 let sealed t = t.indexes
 
-let split t buffer frames =
+(* Coalesce contiguous buffer ranges per target segment: 1 write syscall per touched segment, zero Bytes.sub copies. *)
+type seg_run = {
+  seg_id : int;
+  file_offset : int;
+  buf_pos : int;
+  mutable byte_len : int;
+  mutable end_offset : int;
+  mutable rev_frames : Frame.t list;
+}
+
+let split_runs t buffer frames =
   let extents = sizes t.meta in
   let id = ref (List.length extents)
   and offset = ref (List.hd (List.rev extents)) in
-  let pos = ref 0 and chunks = ref [] in
+  let pos = ref 0 and runs = ref [] in
   List.iter
     (fun f ->
       let length = Int32.to_int (Bytes.get_int32_be buffer !pos) + 8 in
       if !offset > 8 && length > t.limit - !offset then (
         incr id;
         offset := 8);
-      chunks := (!id, !offset, Bytes.sub buffer !pos length, f) :: !chunks;
+      (match !runs with
+      | cur :: _ when cur.seg_id = !id && cur.buf_pos + cur.byte_len = !pos && cur.end_offset = !offset ->
+          cur.byte_len <- cur.byte_len + length;
+          cur.end_offset <- cur.end_offset + length;
+          cur.rev_frames <- f :: cur.rev_frames
+      | _ ->
+          runs :=
+            { seg_id = !id; file_offset = !offset; buf_pos = !pos; byte_len = length;
+              end_offset = !offset + length; rev_frames = [ f ] }
+            :: !runs);
       offset := !offset + length;
       pos := !pos + length)
     frames;
-  List.rev !chunks
+  List.rev !runs
 
-let write_group t id chunks =
-  let is_new = id > List.length (sizes t.meta) in
-  let flags =
-    if is_new then [ Unix.O_RDWR; Unix.O_CREAT; Unix.O_TRUNC ]
-    else [ Unix.O_RDWR ]
-  in
-  descriptor (path t id) flags (fun fd ->
-      if is_new then write_all fd (Bytes.of_string "RCL1\000\001\000\000") 0 8;
-      List.iter
-        (fun (_, offset, data, _) ->
-          ignore (Unix.lseek fd offset Unix.SEEK_SET);
-          write_all fd data 0 (Bytes.length data))
-        chunks;
-      fsync_fd fd)
-
-let write_chunks t chunks =
-  let rec take id acc = function
-    | ((next, _, _, _) as chunk) :: rest when next = id ->
-        take id (chunk :: acc) rest
-    | rest -> (List.rev acc, rest)
-  in
-  let rec loop = function
-    | [] -> ()
-    | (id, _, _, _) :: _ as rest ->
-        let group, remaining = take id [] rest in
-        write_group t id group;
-        loop remaining
-  in
-  loop chunks;
+let write_runs t buffer runs =
+  let existing_count = List.length (sizes t.meta) in
+  List.iter
+    (fun run ->
+      let is_new = run.seg_id > existing_count in
+      let flags = if is_new then [ Unix.O_RDWR; Unix.O_CREAT; Unix.O_TRUNC ] else [ Unix.O_RDWR ] in
+      descriptor (path t run.seg_id) flags (fun fd ->
+          if is_new then write_all fd (Bytes.of_string "RCL1\000\001\000\000") 0 8;
+          ignore (Unix.lseek fd run.file_offset Unix.SEEK_SET);
+          write_all fd buffer run.buf_pos run.byte_len;
+          fsync_fd fd))
+    runs;
   fsync_dir t.dir
 
 let publish t meta =
@@ -172,38 +173,31 @@ let publish t meta =
        ~meta_path:(Filename.concat t.dir "meta.rcl")
        meta)
 
-let apply_chunks t chunks =
-  let count =
-    List.fold_left
-      (fun n (id, _, _, _) -> max n id)
-      (List.length t.groups) chunks
+let apply_runs t runs =
+  let max_id = List.fold_left (fun n r -> max n r.seg_id) (Array.length t.groups) runs in
+  let groups =
+    if max_id = Array.length t.groups then t.groups
+    else
+      Array.init max_id (fun i ->
+          if i < Array.length t.groups then t.groups.(i) else Dynarray.create ())
   in
-  let added = Array.make count [] in
+  let old_extents = sizes t.meta in
+  let old_ext_arr = Array.of_list old_extents in
   let extents =
-    Array.init count (fun i ->
-        if i < List.length (sizes t.meta) then List.nth (sizes t.meta) i else 8)
+    Array.init max_id (fun i -> if i < Array.length old_ext_arr then old_ext_arr.(i) else 8)
   in
   List.iter
-    (fun (id, offset, data, f) ->
-      added.(id - 1) <- f :: added.(id - 1);
-      extents.(id - 1) <- offset + Bytes.length data)
-    chunks;
-  let groups =
-    Array.to_list
-      (Array.mapi
-         (fun i extra ->
-           let old =
-             if i < List.length t.groups then List.nth t.groups i else []
-           in
-           if extra = [] then old else old @ List.rev extra)
-         added)
-  and extents = Array.to_list extents in
-  (groups, extents)
+    (fun run ->
+      let da = groups.(run.seg_id - 1) in
+      List.iter (Dynarray.add_last da) (List.rev run.rev_frames);
+      extents.(run.seg_id - 1) <- run.end_offset)
+    runs;
+  (groups, Array.to_list extents)
 
 let append ?raft_cursor t buffer frames =
-  let chunks = split t buffer frames in
-  write_chunks t chunks;
-  let groups, extents = apply_chunks t chunks in
+  let runs = split_runs t buffer frames in
+  write_runs t buffer runs;
+  let groups, extents = apply_runs t runs in
   let index = indexes ~cached:t.indexes t.dir extents groups in
   let last = List.hd (List.rev frames) in
   let applied_raft_index, applied_raft_term =
@@ -245,13 +239,14 @@ let verify t =
 
 let frames t ~segment =
   try
-    if segment < 1 || segment >= List.length t.groups then
+    if segment < 1 || segment >= Array.length t.groups then
       Error "unknown or active segment"
     else
       let start_lsn, start_crc =
         if segment = 1 then (0L, 0l)
         else
-          let f = List.hd (List.rev (List.nth t.groups (segment - 2))) in
+          let prev_da = t.groups.(segment - 2) in
+          let f = Dynarray.get prev_da (Dynarray.length prev_da - 1) in
           (f.Frame.lsn, f.chain_crc)
       in
       let extent = List.nth (sizes t.meta) (segment - 1) in
@@ -273,17 +268,22 @@ let frames t ~segment =
   | Unix.Unix_error (e, fn, _) -> Error (fn ^ ": " ^ Unix.error_message e)
 
 let candidates t ~valid_at =
-  if t.dependencies then List.concat t.groups
-  else
-    List.mapi
-      (fun i frames ->
-        if
-          i = List.length t.groups - 1
-          || Disk_segment_index.may_contain ~valid_at (List.nth t.indexes i)
-        then frames
-        else [])
-      t.groups
-    |> List.concat
+  let n = Array.length t.groups in
+  let collect_group i acc =
+    let da = t.groups.(i) in
+    let rec loop j acc = if j < 0 then acc else loop (j - 1) (Dynarray.get da j :: acc) in
+    loop (Dynarray.length da - 1) acc
+  in
+  let rec loop i acc =
+    if i < 0 then acc
+    else
+      let include_seg =
+        t.dependencies || i = n - 1
+        || Disk_segment_index.may_contain ~valid_at (List.nth t.indexes i)
+      in
+      loop (i - 1) (if include_seg then collect_group i acc else acc)
+  in
+  loop (n - 1) []
 
 let header_bytes t lengths =
   let offset = ref (List.hd (List.rev (sizes t.meta))) and overhead = ref 0 in

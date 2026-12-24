@@ -6,13 +6,17 @@ type node_id = string * string * string
 
 type t = {
   snap : Reconstruct.snapshot;
+  rows_arr : Reconstruct.rel_row array;
   row_tbl : (node_id, Reconstruct.rel_row) Hashtbl.t;
+  row_idx_tbl : (node_id, int) Hashtbl.t;
+  rows_by_type : (string, Reconstruct.rel_row list) Hashtbl.t;
   out_adj : (node_id, Reconstruct.graph_edge list) Hashtbl.t;
   in_adj : (node_id, Reconstruct.graph_edge list) Hashtbl.t;
   out_deg : (node_id, int) Hashtbl.t;
   in_deg : (node_id, int) Hashtbl.t;
   obs_by_node : (node_id, (int * Reconstruct.ref_observation) list) Hashtbl.t;
   mutable catalog_cache : Graph_walk.catalog option;
+  mutable text_index_cache : Walk_text_index.t option;
   mu : Mutex.t;
 }
 
@@ -26,10 +30,18 @@ let push_list tbl k v =
   Hashtbl.replace tbl k (v :: Option.value (Hashtbl.find_opt tbl k) ~default:[])
 
 let create (snap : Reconstruct.snapshot) : t =
-  let n_rows = max 16 (List.length snap.rows) in
-  let row_tbl = Hashtbl.create n_rows in
-  List.iter (fun (r : Reconstruct.rel_row) -> Hashtbl.replace row_tbl (r.stream, r.entity_type, r.key) r)
-    snap.rows;
+  let rows_arr = Array.of_list snap.rows in
+  let n_rows = max 16 (Array.length rows_arr) in
+  let row_tbl = Hashtbl.create n_rows and row_idx_tbl = Hashtbl.create n_rows in
+  let rows_by_type = Hashtbl.create 16 in
+  for i = 0 to Array.length rows_arr - 1 do
+    let r = Array.unsafe_get rows_arr i in
+    let id = (r.stream, r.entity_type, r.key) in
+    Hashtbl.replace row_tbl id r;
+    Hashtbl.replace row_idx_tbl id i;
+    push_list rows_by_type r.entity_type r
+  done;
+  Hashtbl.filter_map_inplace (fun _ rs -> Some (List.rev rs)) rows_by_type;
   let out_adj = Hashtbl.create n_rows and in_adj = Hashtbl.create n_rows in
   let out_deg = Hashtbl.create n_rows and in_deg = Hashtbl.create n_rows in
   List.iter
@@ -50,9 +62,25 @@ let create (snap : Reconstruct.snapshot) : t =
       push_list obs_by_node s (idx, o);
       if d <> s then push_list obs_by_node d (idx, o))
     snap.ref_observations;
-  { snap; row_tbl; out_adj; in_adj; out_deg; in_deg; obs_by_node; catalog_cache = None; mu = Mutex.create () }
+  { snap; rows_arr; row_tbl; row_idx_tbl; rows_by_type; out_adj; in_adj; out_deg; in_deg; obs_by_node; catalog_cache = None; text_index_cache = None; mu = Mutex.create () }
 
 let snapshot t = t.snap
+let find_row t ~entity_type ~key = Hashtbl.find_opt t.row_tbl (t.snap.stream, entity_type, key)
+let row_index_of t ~entity_type ~key = Hashtbl.find_opt t.row_idx_tbl (t.snap.stream, entity_type, key)
+let rows_of_type t et = Option.value (Hashtbl.find_opt t.rows_by_type et) ~default:[]
+
+let text_index t =
+  match t.text_index_cache with
+  | Some ti -> ti
+  | None ->
+      Mutex.lock t.mu;
+      Fun.protect ~finally:(fun () -> Mutex.unlock t.mu) (fun () ->
+          match t.text_index_cache with
+          | Some ti -> ti
+          | None ->
+              let ti = Walk_text_index.create t.rows_arr in
+              t.text_index_cache <- Some ti;
+              ti)
 
 let catalog t =
   Mutex.lock t.mu;
@@ -79,14 +107,25 @@ let summarize_row t ~include_payload (r : Reconstruct.rel_row) : Graph_walk.node
 let summarize_rows ?(include_payload = false) t rows =
   List.map (summarize_row t ~include_payload) rows
 
-let contains_substring ~hay ~needle =
+let ascii_lower c =
+  if c >= 'A' && c <= 'Z' then Char.unsafe_chr (Char.code c + 32) else c
+
+let contains_ci ~hay ~needle =
   let hlen = String.length hay and nlen = String.length needle in
   if nlen = 0 then true
   else if nlen > hlen then false
   else
+    let n0 = String.unsafe_get needle 0 in
+    let rec match_at i j =
+      if j = nlen then true
+      else if ascii_lower (String.unsafe_get hay (i + j)) = String.unsafe_get needle j then
+        match_at i (j + 1)
+      else false
+    in
+    let last = hlen - nlen in
     let rec loop i =
-      if i + nlen > hlen then false
-      else if String.sub hay i nlen = needle then true
+      if i > last then false
+      else if ascii_lower (String.unsafe_get hay i) = n0 && match_at i 1 then true
       else loop (i + 1)
     in
     loop 0
@@ -106,38 +145,56 @@ let row_matches_field ~field ~value (r : Reconstruct.rel_row) =
       | Frame.Live -> value = "live" | Frame.Tombstone -> value = "tombstone"
       | Frame.Retract _ -> value = "retract" | Frame.Omitted _ -> value = "omitted")
   | _ ->
-      List.exists (fun (k, v) -> k = field && v = value)
-        (Secondary_index.extract_payload_fields r.payload)
+      let field_lc = String.lowercase_ascii field and val_lc = String.lowercase_ascii value in
+      if (not (contains_ci ~hay:r.payload ~needle:field_lc)) || not (contains_ci ~hay:r.payload ~needle:val_lc) then
+        false
+      else
+        List.exists (fun (k, v) -> k = field && v = value)
+          (Secondary_index.extract_payload_fields r.payload)
 
 let row_matches_tokens tokens (r : Reconstruct.rel_row) =
   match tokens with
   | [] -> true
   | _ ->
-      let hay =
-        String.lowercase_ascii
-          (r.entity_type ^ " " ^ r.key ^ " " ^ r.author ^ " " ^ r.schema ^ " " ^ r.payload)
-      in
-      List.for_all (fun needle -> contains_substring ~hay ~needle) tokens
+      List.for_all
+        (fun needle ->
+          contains_ci ~hay:r.payload ~needle
+          || contains_ci ~hay:r.key ~needle
+          || contains_ci ~hay:r.entity_type ~needle
+          || contains_ci ~hay:r.author ~needle
+          || contains_ci ~hay:r.schema ~needle)
+        tokens
 
 let search ?entity_type ?field ?value ?query ?(limit = 50) ?(include_payload = false) t :
     Graph_walk.search_result =
   let tokens = match query with None -> [] | Some q -> query_tokens q in
   let total = ref 0 and acc = ref [] and count = ref 0 in
   let lim = max 0 limit in
-  List.iter
-    (fun (r : Reconstruct.rel_row) ->
-      let ok_type = match entity_type with None -> true | Some et -> r.entity_type = et in
-      let ok_field =
-        match (field, value) with
-        | Some f, Some v -> row_matches_field ~field:f ~value:v r
-        | _ -> true
-      in
-      if ok_type && ok_field && row_matches_tokens tokens r then (
-        incr total;
-        if !count < lim then (
-          incr count;
-          acc := summarize_row t ~include_payload r :: !acc)))
-    t.snap.rows;
+  let check_row (r : Reconstruct.rel_row) =
+    let ok_type = match entity_type with None -> true | Some et -> r.entity_type = et in
+    let ok_field =
+      match (field, value) with
+      | Some f, Some v -> row_matches_field ~field:f ~value:v r
+      | _ -> true
+    in
+    if ok_type && ok_field && row_matches_tokens tokens r then (
+      incr total;
+      if !count < lim then (
+        incr count;
+        acc := summarize_row t ~include_payload r :: !acc))
+  in
+  let cand_ids =
+    match tokens with
+    | [] -> None
+    | _ when Array.length t.rows_arr >= 256 -> Walk_text_index.keyword_candidates (text_index t) ~tokens
+    | _ -> None
+  in
+  (match cand_ids with
+  | Some ids -> Array.iter (fun rid -> check_row (Array.unsafe_get t.rows_arr rid)) ids
+  | None -> (
+      match entity_type with
+      | Some et -> List.iter check_row (rows_of_type t et)
+      | None -> List.iter check_row t.snap.rows));
   { total_matches = !total; truncated = !total > !count; matches = List.rev !acc }
 
 let edge_key (e : Reconstruct.graph_edge) =

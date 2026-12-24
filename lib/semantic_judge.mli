@@ -44,6 +44,12 @@ type config =
 val default_jev_url : string
 val default_batch_size : int
 
+type token_set
+
+val tokenize_text : string -> token_set
+val tokenize_row : Reconstruct.rel_row -> token_set
+val similarity_tokens : criterion_tokens:token_set -> token_set -> token_set -> float
+
 val lexical_similarity : criterion:string -> Reconstruct.rel_row -> Reconstruct.rel_row -> float
 (** Symmetric Jaccard similarity in [[0.0, 1.0]] over payload leaf values and
     entity keys, used as a monotone candidate threshold or by the deterministic
