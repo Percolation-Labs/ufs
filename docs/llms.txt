@@ -30,4 +30,4 @@
 
 - [UF llms.txt](https://percolation-labs.github.io/uf/llms.txt): Universal Functions compiler & runtime (CLI, HTTP, SSE, MCP, gRPC, Webhooks, Workflows, Helm chart).
 - [UFD llms.txt](https://percolation-labs.github.io/ufd/llms.txt): Typed decision policies, ontology-driven AI agents stored in UFS, approvals, and AG-UI streaming.
-- [BotBoard (bb)](https://github.com/Percolation-Labs/BotBoard): Git-backed surface engineering board used to coordinate designs, ownership, and verified contracts across people and agents.
+- [BotBoard (bb) llms.txt](https://percolation-labs.github.io/BotBoard/llms.txt): Git-backed surface engineering board used to coordinate designs, ownership, and verified contracts across people and agents.
