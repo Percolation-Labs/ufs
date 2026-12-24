@@ -42,7 +42,12 @@ first-class cases, not only successful writes followed by node failure.
 
 Record the exact revision, command, observed outcome and coverage limits on the
 board. Prefer the smallest useful checks; do not add tests that restate constants
-or derived expectations. Performance reports name hardware, workload, batch size,
+or derived expectations. Where a surface has a finite parameter space—CLI flags,
+HTTP routes and methods, query parameters, auth surfaces, and documented flags
+or endpoints—test the permutation matrix up front as an automated gauge rather
+than relying on hand-picked happy paths; invalid, partial, boundary, and
+out-of-sync documented parameters should fail in CI before they reach a user.
+Performance reports name hardware, workload, batch size,
 acknowledgement policy and failure conditions. Recovery claims state assumptions
 about surviving durable replicas and completed backups.
 
