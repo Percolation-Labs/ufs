@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kubernetes Deployment &mdash; UFS (Recollect) Docs</title>
+  <meta name="description" content="Deploy a 5-node hardened UFS Raft StatefulSet on Kubernetes with headless peer DNS, PodDisruptionBudget, /ready barriers, and preStop leader drain.">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;700;750&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+  <script>
+    (function () {
+      try {
+        if (localStorage.getItem('percolation-labs-theme') === 'dark') {
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="header-left">
+        <button
+          id="mobile-menu-btn"
+          class="icon-btn mobile-menu-btn"
+          type="button"
+          aria-label="Toggle navigation menu"
+          aria-controls="sidebar-toc"
+          aria-expanded="false"
+        >
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <path d="M3 5.5h14M3 10h14M3 14.5h14" stroke-linecap="round"/>
+          </svg>
+        </button>
+
+        <a class="brand" href="index.html">
+          <span class="brand-name">
+            <span class="brand-text-full">Percolation Labs</span>
+            <span class="brand-tag">UFS</span>
+          </span>
+        </a>
+      </div>
+
+      <nav class="suite-nav" aria-label="Percolation Labs documentation suite">
+        <a class="suite-pill" href="https://percolation-labs.github.io/uf/">UF</a>
+        <a class="suite-pill is-active" href="https://percolation-labs.github.io/ufs/" aria-current="page">UFS</a>
+        <a class="suite-pill" href="https://percolation-labs.github.io/ufd/">UFD</a>
+      </nav>
+
+      <div class="header-right">
+        <a
+          class="icon-btn"
+          href="https://github.com/Percolation-Labs/ufs"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="View UFS on GitHub"
+        >
+          <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" clip-rule="evenodd" d="M10 1.8a8.2 8.2 0 0 0-2.59 15.98c.41.08.56-.18.56-.4v-1.42c-2.28.5-2.76-1.1-2.76-1.1-.37-.95-.91-1.2-.91-1.2-.75-.51.06-.5.06-.5.83.06 1.26.85 1.26.85.74 1.26 1.93.9 2.4.69.07-.53.29-.9.52-1.1-1.82-.21-3.74-.91-3.74-4.05 0-.9.32-1.63.84-2.2-.08-.21-.36-1.04.08-2.17 0 0 .69-.22 2.26.84a7.8 7.8 0 0 1 4.1 0c1.57-1.06 2.26-.84 2.26-.84.44 1.13.16 1.96.08 2.17.52.57.84 1.3.84 2.2 0 3.15-1.92 3.84-3.75 4.04.3.25.56.75.56 1.52v2.25c0 .22.15.48.57.4A8.2 8.2 0 0 0 10 1.8Z"/>
+          </svg>
+          <span class="github-label">GitHub</span>
+        </a>
+
+        <button
+          id="theme-toggle"
+          class="icon-btn theme-toggle"
+          type="button"
+          aria-label="Switch to dark theme"
+          title="Switch to dark theme"
+          aria-pressed="false"
+        >
+          <svg class="icon-moon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M16.5 12.2A6.8 6.8 0 0 1 7.8 3.5a6.8 6.8 0 1 0 8.7 8.7Z" stroke-linejoin="round"/>
+          </svg>
+          <svg class="icon-sun" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <circle cx="10" cy="10" r="3.5"/>
+            <path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="page-shell is-book">
+    <aside id="sidebar-toc" class="sidebar" aria-label="Documentation navigation">
+      <div class="nav-group">
+        <p class="nav-group-title">Getting Started</p>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="index.html"><span>Introduction</span></a></li>
+          <li><a class="nav-link" href="quickstart.html"><span>Quickstart (5 min)</span></a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group-title">Core Guides</p>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="bitemporal.html"><span>Appends, CAS &amp; Time Travel</span></a></li>
+          <li><a class="nav-link" href="graph.html"><span>Entity Graphs &amp; Drift</span></a></li>
+          <li><a class="nav-link" href="uf-integration.html"><span>Using UFS with UF</span></a></li>
+          <li><a class="nav-link" href="projections.html"><span>PostgreSQL &amp; KuzuDB Views</span></a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group-title">Operations &amp; Reference</p>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="cluster.html"><span>Raft Clusters, Auth &amp; Ops</span></a></li>
+          <li><a class="nav-link is-active" href="kubernetes.html" aria-current="page"><span>Kubernetes Deployment</span></a></li>
+          <li><a class="nav-link" href="reference.html"><span>HTTP API &amp; CLI Reference</span></a></li>
+        </ul>
+      </div>
+      <hr class="nav-divider">
+      <div class="nav-group">
+        <p class="nav-group-title">Project &amp; Admin</p>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="admin.html"><span>BotBoard &amp; Surface Schematic</span><span class="nav-badge">Admin</span></a></li>
+        </ul>
+      </div>
+      <div class="sidebar-meta">
+        <p class="sidebar-meta-title">Percolation Suite</p>
+        <ul class="sidebar-meta-links">
+          <li><a href="https://percolation-labs.github.io/uf/">UF &mdash; Universal Functions</a></li>
+          <li><a href="https://percolation-labs.github.io/ufs/">UFS &mdash; Recollect Storage</a></li>
+          <li><a href="https://percolation-labs.github.io/ufd/">UFD &mdash; Decisions &amp; Agents</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main id="main" class="main-content">
+      <header class="page-head">
+        <p class="page-breadcrumb">Operations &amp; Reference</p>
+        <h1>Kubernetes Deployment</h1>
+        <p class="page-lead">Deploy a hardened 5-node UFS Raft <code>StatefulSet</code> with headless peer DNS, quorum-aware <code>/ready</code> probes, <code>PodDisruptionBudget</code>, and graceful <code>preStop</code> leader drain.</p>
+      </header>
+
+      <section id="container" class="doc-section">
+        <h2>1. Build the Container Image</h2>
+        <p>UFS ships a production multi-stage Dockerfile at <code>deploy/kubernetes/dockerfile</code> that builds <code>recollectd</code> with Rust + OCaml and copies only the native binary into a non-root <code>debian:bookworm-slim</code> runtime image (UID <code>10001</code>, ports <code>7420</code> HTTP and <code>7520</code> Raft TCP):</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Build container image from the UFS repo root</span><span class="code-lang">sh</span></span>
+          </div>
+<pre><code>docker build -f deploy/kubernetes/dockerfile -t recollect:v0.3.0 .</code></pre>
+        </div>
+      </section>
+
+      <section id="services-pdb" class="doc-section">
+        <h2>2. Headless Peer Service, Client Service &amp; PDB</h2>
+        <p>A replicated UFS cluster uses two Kubernetes Services plus a <code>PodDisruptionBudget</code> (from <code>deploy/kubernetes/raft-manifest.yaml</code>):</p>
+        <ul>
+          <li><code>recollect-raft-peers</code> (<code>clusterIP: None</code>, <code>publishNotReadyAddresses: true</code>) &mdash; stable DNS names so pods can form quorum before passing <code>/ready</code>.</li>
+          <li><code>recollect-raft</code> (<code>ClusterIP</code>) &mdash; client traffic Service routing only to pods passing quorum-aware <code>GET /ready</code>.</li>
+          <li><code>recollect-raft-pdb</code> (<code>minAvailable: 3</code>) &mdash; preserves a 3-of-5 Raft quorum during voluntary node drains.</li>
+        </ul>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>deploy/kubernetes/raft-manifest.yaml — Services &amp; PDB</span><span class="code-lang">yaml</span></span>
+          </div>
+<pre><code>apiVersion: v1
+kind: Namespace
+metadata:
+  name: recollect
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: recollect-raft-peers
+  namespace: recollect
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: recollect-raft
+  ports:
+    - name: raft
+      port: 7520
+      targetPort: raft
+    - name: http
+      port: 7420
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: recollect-raft
+  namespace: recollect
+spec:
+  type: ClusterIP
+  selector:
+    app: recollect-raft
+  ports:
+    - name: http
+      port: 7420
+      targetPort: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: recollect-raft-pdb
+  namespace: recollect
+spec:
+  minAvailable: 3
+  selector:
+    matchLabels:
+      app: recollect-raft</code></pre>
+        </div>
+      </section>
+
+      <section id="statefulset" class="doc-section">
+        <h2>3. 5-Node Hardened <code>StatefulSet</code></h2>
+        <p>Each pod derives its Raft ID automatically from its StatefulSet ordinal via <code>--raft-id auto</code> (<code>recollect-raft-0</code> &rarr; ID <code>1</code>, &hellip;, <code>recollect-raft-4</code> &rarr; ID <code>5</code>), runs with a read-only root filesystem, and gracefully transfers Raft leadership on shutdown via <code>preStop</code>:</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>deploy/kubernetes/raft-manifest.yaml — StatefulSet</span><span class="code-lang">yaml</span></span>
+          </div>
+<pre><code>apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: recollect-raft
+  namespace: recollect
+spec:
+  serviceName: recollect-raft-peers
+  replicas: 5
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: recollect-raft
+  template:
+    metadata:
+      labels:
+        app: recollect-raft
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 40
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector: { matchLabels: { app: recollect-raft } }
+                topologyKey: topology.kubernetes.io/zone
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: recollect
+          image: recollect:v0.3.0
+          args:
+            - "--host"
+            - "0.0.0.0"
+            - "--dir"
+            - "/data/store"
+            - "--port"
+            - "7420"
+            - "--drain-ms"
+            - "3000"
+            - "--checkpoint-every"
+            - "5000"
+            - "--keep-checkpoints"
+            - "3"
+            - "--raft-id"
+            - "auto"
+            - "--raft-port"
+            - "7520"
+            - "--raft-lineage"
+            - "recollect-k8s-v1"
+            - "--raft-peers"
+            - "1@recollect-raft-0.recollect-raft-peers.recollect.svc.cluster.local:7520,2@recollect-raft-1.recollect-raft-peers.recollect.svc.cluster.local:7520,3@recollect-raft-2.recollect-raft-peers.recollect.svc.cluster.local:7520,4@recollect-raft-3.recollect-raft-peers.recollect.svc.cluster.local:7520,5@recollect-raft-4.recollect-raft-peers.recollect.svc.cluster.local:7520"
+          ports:
+            - name: http
+              containerPort: 7420
+            - name: raft
+              containerPort: 7520
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 20
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - "/bin/bash"
+                  - "-c"
+                  - 'if exec 3&lt;&gt;/dev/tcp/127.0.0.1/7420; then printf "POST /v1/raft/drain HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" &gt;&amp;3; cat &lt;&amp;3 &gt;/dev/null 2&gt;&amp;1 || true; fi; sleep 2'
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests: { storage: 10Gi }</code></pre>
+        </div>
+
+        <details class="concept-box">
+          <summary>
+            <span class="concept-summary-left">
+              <span class="concept-pill">Concept</span>
+              <span>Why `/ready` for readinessProbe vs. `/health` for livenessProbe?</span>
+            </span>
+            <svg class="concept-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M5.5 7.5 10 12l4.5-4.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </summary>
+          <div class="concept-body">
+            
+<p><code>GET /ready</code> performs a live Raft <code>ReadIndex</code> quorum barrier and returns <code>503</code> if the pod is booting, draining, or partitioned from quorum &mdash; pulling it cleanly out of the <code>recollect-raft</code> client Service without restarting it.</p>
+<p><code>GET /health</code> checks only that the HTTP process is alive, preventing Kubernetes from crash-looping healthy followers during transient network splits.</p>
+
+          </div>
+        </details>
+
+        <details class="concept-box">
+          <summary>
+            <span class="concept-summary-left">
+              <span class="concept-pill">Concept</span>
+              <span>How `preStop` calls `/v1/raft/drain` for zero-downtime rolling upgrades</span>
+            </span>
+            <svg class="concept-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M5.5 7.5 10 12l4.5-4.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </summary>
+          <div class="concept-body">
+            
+<p>Before Kubernetes sends <code>SIGTERM</code> to a pod, the <code>preStop</code> hook calls <code>POST /v1/raft/drain</code>. If that pod is the current Raft leader, it transfers leadership to a healthy follower and drains in-flight HTTP requests for <code>--drain-ms</code> before exiting &mdash; avoiding election stalls during upgrades.</p>
+
+          </div>
+        </details>
+      </section>
+
+      <section id="projector-k8s" class="doc-section">
+        <h2>4. Optional PostgreSQL Projector Deployment</h2>
+        <p>If you want continuous SQL projections in PostgreSQL, run <code>recollect_project</code> / <code>apply_feed.sh</code> as a single-replica Deployment pointing at the in-cluster <code>recollect-raft</code> Service:</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Environment variables for the continuous projector pod</span><span class="code-lang">yaml</span></span>
+          </div>
+<pre><code>env:
+  - name: RECOLLECT_URL
+    value: "http://recollect-raft.recollect.svc.cluster.local:7420"
+  - name: PG_SCHEMA
+    value: "recollect"
+  - name: DATABASE_URL
+    valueFrom:
+      secretKeyRef:
+        name: postgres-creds
+        key: url</code></pre>
+        </div>
+      </section>
+
+      <section id="kind-test" class="doc-section">
+        <h2>5. Test the Full 5-Node Cluster Locally in <code>kind</code></h2>
+        <p>Before deploying to production, you can boot the exact 5-pod <code>StatefulSet</code> locally in <code>kind</code> and run both the failover smoke suite and the chaos adversary suite:</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Run live 5-node Kubernetes smoke &amp; chaos tests in kind</span><span class="code-lang">sh</span></span>
+          </div>
+<pre><code><span class="tok-cm"># End-to-end 5-node kind deployment + failover + BLAKE2B-256 verification:</span>
+deploy/kubernetes/raft-smoke.sh
+
+<span class="tok-cm"># Or drive it with the recollect_raft CLI:</span>
+dune exec bin/recollect_raft.exe -- kind --suite smoke
+dune exec bin/recollect_raft.exe -- kind --suite adversary</code></pre>
+        </div>
+      </section>
+
+
+      <nav class="page-pager" aria-label="Guide pagination">
+        <a class="pager-link" href="cluster.html">
+          <span class="pager-dir">&larr; Previous</span>
+          <span class="pager-title">Raft Clusters, Auth &amp; Ops</span>
+        </a>
+        <a class="pager-link is-next" href="reference.html">
+          <span class="pager-dir">Next &rarr;</span>
+          <span class="pager-title">HTTP API &amp; CLI Reference</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="on-this-page" aria-label="On this page">
+      <p class="toc-heading">On This Page</p>
+      <ul class="toc-list">
+        <li><a class="toc-link" href="#container">1. Container Image</a></li>
+        <li><a class="toc-link" href="#services-pdb">2. Services & PDB</a></li>
+        <li><a class="toc-link" href="#statefulset">3. 5-Node StatefulSet</a></li>
+        <li><a class="toc-link" href="#projector-k8s">4. Postgres Projector</a></li>
+        <li><a class="toc-link" href="#kind-test">5. Test in kind</a></li>
+      </ul>
+    </aside>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span>Percolation Labs &middot; Recollect (UFS)</span>
+      <div class="footer-links">
+        <a href="quickstart.html">Quickstart</a>
+        <a href="graph.html">Entity Graphs</a>
+        <a href="kubernetes.html">Kubernetes</a>
+        <a href="reference.html">API Reference</a>
+        <a href="admin.html">Admin / BotBoard</a>
+        <a href="https://github.com/Percolation-Labs/ufs" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="site.js" defer></script>
+</body>
+</html>
