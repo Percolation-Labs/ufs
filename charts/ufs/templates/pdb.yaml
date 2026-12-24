@@ -1,0 +1,14 @@
+{{- if and .Values.pdb.enabled (gt (int .Values.replicaCount) 1) }}
+{{- $quorum := add (div (int .Values.replicaCount) 2) 1 }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "ufs.fullname" . }}
+  labels:
+    {{- include "ufs.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ if .Values.pdb.minAvailable }}{{ .Values.pdb.minAvailable }}{{ else }}{{ $quorum }}{{ end }}
+  selector:
+    matchLabels:
+      {{- include "ufs.selectorLabels" . | nindent 6 }}
+{{- end }}

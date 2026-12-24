@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "ufs.peersServiceName" . }}
+  labels:
+    {{- include "ufs.labels" . | nindent 4 }}
+    app.kubernetes.io/component: store
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "ufs.selectorLabels" . | nindent 4 }}
+  ports:
+    {{- if .Values.raft.enabled }}
+    - name: raft
+      port: {{ .Values.raft.port }}
+      targetPort: raft
+      protocol: TCP
+    {{- end }}
+    - name: http
+      port: {{ .Values.http.port }}
+      targetPort: http
+      protocol: TCP

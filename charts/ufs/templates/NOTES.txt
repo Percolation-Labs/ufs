@@ -1,0 +1,18 @@
+Recollect (UFS) has been deployed!
+
+1. Watch StatefulSet pods reach quorum readiness:
+   kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }} -w
+
+2. Port-forward the client Service and open the Live Bitemporal Console:
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "ufs.fullname" . }} 7420:{{ .Values.service.port }}
+   open http://127.0.0.1:7420/
+
+3. Connect any in-cluster UF service via uf.json:
+   {
+     "recollect": {
+       "url": "http://{{ include "ufs.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}",
+       "namespace": "prod"
+     }
+   }
+
+Documentation: https://percolation-labs.github.io/ufs/kubernetes.html

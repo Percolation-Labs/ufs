@@ -1,0 +1,177 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "ufs.fullname" . }}
+  labels:
+    {{- include "ufs.labels" . | nindent 4 }}
+    app.kubernetes.io/component: store
+spec:
+  serviceName: {{ include "ufs.peersServiceName" . }}
+  replicas: {{ .Values.replicaCount }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      {{- include "ufs.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ufs.labels" . | nindent 8 }}
+        app.kubernetes.io/component: store
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if .Values.antiAffinity.enabled }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    {{- include "ufs.selectorLabels" . | nindent 20 }}
+                topologyKey: topology.kubernetes.io/zone
+            - weight: 50
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    {{- include "ufs.selectorLabels" . | nindent 20 }}
+                topologyKey: kubernetes.io/hostname
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: recollect
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - "--host"
+            - {{ .Values.http.host | quote }}
+            - "--dir"
+            - {{ .Values.storage.dir | quote }}
+            - "--port"
+            - {{ .Values.http.port | quote }}
+            - "--max-connections"
+            - {{ .Values.http.maxConnections | quote }}
+            - "--drain-ms"
+            - {{ .Values.raft.drainMs | quote }}
+            - "--max-retry-entries"
+            - {{ .Values.storage.maxRetryEntries | quote }}
+            - "--checkpoint-every"
+            - {{ .Values.storage.checkpointEvery | quote }}
+            - "--keep-checkpoints"
+            - {{ .Values.storage.keepCheckpoints | quote }}
+            - "--stream"
+            - {{ .Values.raft.stream | quote }}
+            {{- if .Values.raft.enabled }}
+            - "--raft-id"
+            - "auto"
+            - "--raft-port"
+            - {{ .Values.raft.port | quote }}
+            - "--raft-lineage"
+            - {{ .Values.raft.lineage | quote }}
+            - "--raft-tick-ms"
+            - {{ .Values.raft.tickMs | quote }}
+            - "--raft-election-ticks"
+            - {{ .Values.raft.electionTicks | quote }}
+            - "--raft-heartbeat-ticks"
+            - {{ .Values.raft.heartbeatTicks | quote }}
+            - "--raft-peers"
+            - {{ include "ufs.raftPeers" . | quote }}
+            {{- end }}
+            {{- if .Values.auth.mode }}
+            - "--auth-mode"
+            - {{ .Values.auth.mode | quote }}
+            {{- end }}
+            {{- if gt (int .Values.auth.adminPort) 0 }}
+            - "--admin-port"
+            - {{ .Values.auth.adminPort | quote }}
+            {{- end }}
+            {{- if .Values.otel.endpoint }}
+            - "--otel-endpoint"
+            - {{ .Values.otel.endpoint | quote }}
+            {{- end }}
+            {{- range .Values.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          {{- with .Values.extraEnv }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if .Values.auth.existingSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.auth.existingSecret }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.http.port }}
+              protocol: TCP
+            {{- if .Values.raft.enabled }}
+            - name: raft
+              containerPort: {{ .Values.raft.port }}
+              protocol: TCP
+            {{- end }}
+            {{- if gt (int .Values.auth.adminPort) 0 }}
+            - name: admin
+              containerPort: {{ .Values.auth.adminPort }}
+              protocol: TCP
+            {{- end }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: {{ if .Values.raft.enabled }}/ready{{ else }}/health{{ end }}
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            timeoutSeconds: 5
+            periodSeconds: 20
+            failureThreshold: 3
+          {{- if .Values.raft.enabled }}
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - "/bin/bash"
+                  - "-c"
+                  - {{ printf "if exec 3<>/dev/tcp/127.0.0.1/%d; then printf \"POST /v1/raft/drain HTTP/1.1\\r\\nHost: 127.0.0.1:%d\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n\" >&3; cat <&3 >/dev/null 2>&1 || true; fi; sleep 2" (int .Values.http.port) (int .Values.http.port) | quote }}
+          {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          {{- toYaml .Values.storage.accessModes | nindent 10 }}
+        {{- if .Values.storage.storageClassName }}
+        storageClassName: {{ .Values.storage.storageClassName | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.storage.size }}

@@ -1,0 +1,112 @@
+# Default values for ufs (Recollect bitemporal storage)
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Use 3 or 5 replicas for Raft quorum, or 1 with raft.enabled=false for single-node dev.
+replicaCount: 5
+
+image:
+  repository: ghcr.io/percolation-labs/ufs
+  tag: "v0.3.0"
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+http:
+  host: "0.0.0.0"
+  port: 7420
+  maxConnections: 128
+
+raft:
+  enabled: true
+  port: 7520
+  lineage: "recollect-k8s-v1"
+  stream: "uf.events"
+  tickMs: 100
+  electionTicks: 15
+  heartbeatTicks: 3
+  drainMs: 3000
+
+storage:
+  dir: "/data/store"
+  size: "10Gi"
+  storageClassName: ""
+  accessModes:
+    - ReadWriteOnce
+  checkpointEvery: 5000
+  keepCheckpoints: 3
+  maxRetryEntries: 100000
+
+auth:
+  # Set to "dev-hs256" to require UF-compatible HS256 bearer grants.
+  mode: ""
+  adminPort: 0
+  # Optional Kubernetes Secret providing UF_SECRET (and/or RECOLLECT_TOKEN).
+  existingSecret: ""
+
+otel:
+  endpoint: ""
+
+extraArgs: []
+extraEnv: []
+
+service:
+  type: ClusterIP
+  port: 7420
+  annotations: {}
+
+pdb:
+  enabled: true
+  # Leave empty to auto-calculate Raft quorum: floor(replicaCount/2) + 1
+  minAvailable: ""
+
+terminationGracePeriodSeconds: 40
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+
+antiAffinity:
+  enabled: true
+
+nodeSelector: {}
+tolerations: []
+
+# Optional continuous PostgreSQL projector (recollect_project / apply_feed.sh)
+projector:
+  enabled: false
+  image:
+    repository: ghcr.io/percolation-labs/ufs-projector
+    tag: "v0.3.0"
+    pullPolicy: IfNotPresent
+  pgSchema: "recollect"
+  # Secret containing DATABASE_URL (and optionally RECOLLECT_TOKEN)
+  existingSecret: ""
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi

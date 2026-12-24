@@ -1,0 +1,52 @@
+{{- if .Values.projector.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ufs.fullname" . }}-projector
+  labels:
+    {{- include "ufs.labels" . | nindent 4 }}
+    app.kubernetes.io/component: projector
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "ufs.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: projector
+  template:
+    metadata:
+      labels:
+        {{- include "ufs.labels" . | nindent 8 }}
+        app.kubernetes.io/component: projector
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: projector
+          image: "{{ .Values.projector.image.repository }}:{{ .Values.projector.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.projector.image.pullPolicy }}
+          env:
+            - name: RECOLLECT_URL
+              value: {{ printf "http://%s.%s.svc.cluster.local:%d" (include "ufs.fullname" .) .Release.Namespace (int .Values.service.port) | quote }}
+            - name: PG_SCHEMA
+              value: {{ .Values.projector.pgSchema | quote }}
+            {{- with .Values.projector.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- if .Values.projector.existingSecret }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.projector.existingSecret }}
+          {{- end }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.projector.resources | nindent 12 }}
+{{- end }}

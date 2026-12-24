@@ -1,0 +1,19 @@
+apiVersion: v2
+name: ufs
+description: Recollect (UFS) — deploy a hardened bitemporal storage StatefulSet with embedded tikv/raft-rs consensus and optional PostgreSQL projector
+type: application
+version: 0.1.0
+appVersion: "0.3.0"
+home: https://percolation-labs.github.io/ufs/
+sources:
+  - https://github.com/Percolation-Labs/ufs
+keywords:
+  - ocaml
+  - recollect
+  - ufs
+  - bitemporal
+  - raft
+  - graph
+maintainers:
+  - name: Percolation Labs
+    url: https://github.com/Percolation-Labs

@@ -138,8 +138,48 @@
         <p class="page-lead">Deploy a hardened 5-node UFS Raft <code>StatefulSet</code> with headless peer DNS, quorum-aware <code>/ready</code> probes, <code>PodDisruptionBudget</code>, and graceful <code>preStop</code> leader drain.</p>
       </header>
 
+      <section id="helm-chart" class="doc-section">
+        <h2>1. Install with the Official Helm Chart</h2>
+        <p>
+          Deploy a 5-node hardened Raft <code>StatefulSet</code> (with headless peer DNS, quorum-aware <code>/ready</code> probes, <code>PodDisruptionBudget</code>, <code>preStop</code> leader drain, and optional PostgreSQL projector) via the official <strong>UFS Helm chart</strong>:
+        </p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Add the UFS Helm repository and install a 5-node Raft cluster</span><span class="code-lang">sh</span></span>
+          </div>
+<pre><code>helm repo add percolation-ufs https://percolation-labs.github.io/ufs/charts
+helm repo update
+
+<span class="tok-cm"># Production 5-node Raft cluster:</span>
+helm install recollect percolation-ufs/ufs \
+  --namespace recollect --create-namespace
+
+<span class="tok-cm"># Or 3-node cluster with grants auth &amp; continuous PostgreSQL projector:</span>
+helm install recollect percolation-ufs/ufs \
+  --namespace recollect --create-namespace \
+  --set replicaCount=3 \
+  --set auth.mode=dev-hs256 \
+  --set auth.existingSecret=ufs-auth \
+  --set projector.enabled=true \
+  --set projector.existingSecret=pg-creds
+
+<span class="tok-cm"># Or single-node dev deployment (no Raft):</span>
+helm install recollect-dev percolation-ufs/ufs \
+  --namespace dev --create-namespace \
+  --set replicaCount=1 --set raft.enabled=false</code></pre>
+        </div>
+        <div class="callout">
+          <div class="callout-title">Chart Links &amp; Source</div>
+          <a href="charts/index.yaml">Helm Repo Index (<code>charts/index.yaml</code>)</a> &middot;
+          <a href="charts/ufs-0.1.0.tgz">Download <code>ufs-0.1.0.tgz</code></a> &middot;
+          <a href="https://github.com/Percolation-Labs/ufs/tree/main/charts/ufs" target="_blank" rel="noopener noreferrer">Chart Source on GitHub &rarr;</a> &middot;
+          <a href="https://github.com/Percolation-Labs/ufs/blob/main/charts/ufs/values.yaml" target="_blank" rel="noopener noreferrer">Full <code>values.yaml</code> &rarr;</a>
+        </div>
+      </section>
+
       <section id="container" class="doc-section">
-        <h2>1. Build the Container Image</h2>
+        <h2>2. Build the Container Image</h2>
         <p>UFS ships a production multi-stage Dockerfile at <code>deploy/kubernetes/dockerfile</code> that builds <code>recollectd</code> with Rust + OCaml and copies only the native binary into a non-root <code>debian:bookworm-slim</code> runtime image (UID <code>10001</code>, ports <code>7420</code> HTTP and <code>7520</code> Raft TCP):</p>
 
         <div class="code-block">
@@ -151,7 +191,7 @@
       </section>
 
       <section id="services-pdb" class="doc-section">
-        <h2>2. Headless Peer Service, Client Service &amp; PDB</h2>
+        <h2>3. Raw YAML: Peer Service, Client Service &amp; PDB</h2>
         <p>A replicated UFS cluster uses two Kubernetes Services plus a <code>PodDisruptionBudget</code> (from <code>deploy/kubernetes/raft-manifest.yaml</code>):</p>
         <ul>
           <li><code>recollect-raft-peers</code> (<code>clusterIP: None</code>, <code>publishNotReadyAddresses: true</code>) &mdash; stable DNS names so pods can form quorum before passing <code>/ready</code>.</li>
@@ -214,7 +254,7 @@ spec:
       </section>
 
       <section id="statefulset" class="doc-section">
-        <h2>3. 5-Node Hardened <code>StatefulSet</code></h2>
+        <h2>4. Raw YAML: 5-Node Hardened <code>StatefulSet</code></h2>
         <p>Each pod derives its Raft ID automatically from its StatefulSet ordinal via <code>--raft-id auto</code> (<code>recollect-raft-0</code> &rarr; ID <code>1</code>, &hellip;, <code>recollect-raft-4</code> &rarr; ID <code>5</code>), runs with a read-only root filesystem, and gracefully transfers Raft leadership on shutdown via <code>preStop</code>:</p>
 
         <div class="code-block">
@@ -353,7 +393,7 @@ spec:
       </section>
 
       <section id="projector-k8s" class="doc-section">
-        <h2>4. Optional PostgreSQL Projector Deployment</h2>
+        <h2>5. Optional PostgreSQL Projector Deployment</h2>
         <p>If you want continuous SQL projections in PostgreSQL, run <code>recollect_project</code> / <code>apply_feed.sh</code> as a single-replica Deployment pointing at the in-cluster <code>recollect-raft</code> Service:</p>
 
         <div class="code-block">
@@ -374,7 +414,7 @@ spec:
       </section>
 
       <section id="kind-test" class="doc-section">
-        <h2>5. Test the Full 5-Node Cluster Locally in <code>kind</code></h2>
+        <h2>6. Test the Full 5-Node Cluster Locally in <code>kind</code></h2>
         <p>Before deploying to production, you can boot the exact 5-pod <code>StatefulSet</code> locally in <code>kind</code> and run both the failover smoke suite and the chaos adversary suite:</p>
 
         <div class="code-block">
@@ -406,11 +446,12 @@ dune exec bin/recollect_raft.exe -- kind --suite adversary</code></pre>
     <aside class="on-this-page" aria-label="On this page">
       <p class="toc-heading">On This Page</p>
       <ul class="toc-list">
-        <li><a class="toc-link" href="#container">1. Container Image</a></li>
-        <li><a class="toc-link" href="#services-pdb">2. Services & PDB</a></li>
-        <li><a class="toc-link" href="#statefulset">3. 5-Node StatefulSet</a></li>
-        <li><a class="toc-link" href="#projector-k8s">4. Postgres Projector</a></li>
-        <li><a class="toc-link" href="#kind-test">5. Test in kind</a></li>
+        <li><a class="toc-link" href="#helm-chart">1. Helm Chart Install</a></li>
+        <li><a class="toc-link" href="#container">2. Container Image</a></li>
+        <li><a class="toc-link" href="#services-pdb">3. Services & PDB</a></li>
+        <li><a class="toc-link" href="#statefulset">4. 5-Node StatefulSet</a></li>
+        <li><a class="toc-link" href="#projector-k8s">5. Postgres Projector</a></li>
+        <li><a class="toc-link" href="#kind-test">6. Test in kind</a></li>
       </ul>
     </aside>
   </div>
