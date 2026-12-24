@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Raft Clusters, Auth & Ops &mdash; UFS (Recollect) Docs</title>
+  <meta name="description" content="Run multi-node Raft clusters with tikv/raft-rs, enable UF-compatible grants auth, separate admin ports, and monitor health.">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;700;750&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+  <script>
+    (function () {
+      try {
+        if (localStorage.getItem('percolation-labs-theme') === 'dark') {
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="header-left">
+        <button
+          id="mobile-menu-btn"
+          class="icon-btn mobile-menu-btn"
+          type="button"
+          aria-label="Toggle navigation menu"
+          aria-controls="sidebar-toc"
+          aria-expanded="false"
+        >
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <path d="M3 5.5h14M3 10h14M3 14.5h14" stroke-linecap="round"/>
+          </svg>
+        </button>
+
+        <a class="brand" href="index.html">
+          <span class="brand-name">
+            <span class="brand-text-full">Percolation Labs</span>
+            <span class="brand-tag">UFS</span>
+          </span>
+        </a>
+      </div>
+
+      <nav class="suite-nav" aria-label="Percolation Labs documentation suite">
+        <a class="suite-pill" href="https://percolation-labs.github.io/uf/">UF</a>
+        <a class="suite-pill is-active" href="https://percolation-labs.github.io/ufs/" aria-current="page">UFS</a>
+        <a class="suite-pill" href="https://percolation-labs.github.io/ufd/">UFD</a>
+      </nav>
+
+      <div class="header-right">
+        <a
+          class="icon-btn"
+          href="https://github.com/Percolation-Labs/ufs"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="View UFS on GitHub"
+        >
+          <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" clip-rule="evenodd" d="M10 1.8a8.2 8.2 0 0 0-2.59 15.98c.41.08.56-.18.56-.4v-1.42c-2.28.5-2.76-1.1-2.76-1.1-.37-.95-.91-1.2-.91-1.2-.75-.51.06-.5.06-.5.83.06 1.26.85 1.26.85.74 1.26 1.93.9 2.4.69.07-.53.29-.9.52-1.1-1.82-.21-3.74-.91-3.74-4.05 0-.9.32-1.63.84-2.2-.08-.21-.36-1.04.08-2.17 0 0 .69-.22 2.26.84a7.8 7.8 0 0 1 4.1 0c1.57-1.06 2.26-.84 2.26-.84.44 1.13.16 1.96.08 2.17.52.57.84 1.3.84 2.2 0 3.15-1.92 3.84-3.75 4.04.3.25.56.75.56 1.52v2.25c0 .22.15.48.57.4A8.2 8.2 0 0 0 10 1.8Z"/>
+          </svg>
+          <span class="github-label">GitHub</span>
+        </a>
+
+        <button
+          id="theme-toggle"
+          class="icon-btn theme-toggle"
+          type="button"
+          aria-label="Switch to dark theme"
+          title="Switch to dark theme"
+          aria-pressed="false"
+        >
+          <svg class="icon-moon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M16.5 12.2A6.8 6.8 0 0 1 7.8 3.5a6.8 6.8 0 1 0 8.7 8.7Z" stroke-linejoin="round"/>
+          </svg>
+          <svg class="icon-sun" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <circle cx="10" cy="10" r="3.5"/>
+            <path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="page-shell is-book">
+    <aside id="sidebar-toc" class="sidebar" aria-label="Documentation navigation">
+      <div class="nav-group">
+        <p class="nav-group-title">Getting Started</p>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="index.html"><span>Introduction</span></a></li>
+          <li><a class="nav-link" href="quickstart.html"><span>Quickstart (5 min)</span></a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group-title">Core Guides</p>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="bitemporal.html"><span>Appends, CAS &amp; Time Travel</span></a></li>
+          <li><a class="nav-link" href="graph.html"><span>Entity Graphs &amp; Drift</span></a></li>
+          <li><a class="nav-link" href="uf-integration.html"><span>Using UFS with UF</span></a></li>
+          <li><a class="nav-link" href="projections.html"><span>PostgreSQL &amp; KuzuDB Views</span></a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group-title">Operations &amp; Reference</p>
+        <ul class="nav-list">
+          <li><a class="nav-link is-active" href="cluster.html" aria-current="page"><span>Raft Clusters, Auth &amp; Ops</span></a></li>
+          <li><a class="nav-link" href="reference.html"><span>HTTP API &amp; CLI Reference</span></a></li>
+        </ul>
+      </div>
+      <hr class="nav-divider">
+      <div class="nav-group">
+        <p class="nav-group-title">Project &amp; Admin</p>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="admin.html"><span>BotBoard &amp; Surface Schematic</span><span class="nav-badge">Admin</span></a></li>
+        </ul>
+      </div>
+      <div class="sidebar-meta">
+        <p class="sidebar-meta-title">Percolation Suite</p>
+        <ul class="sidebar-meta-links">
+          <li><a href="https://percolation-labs.github.io/uf/">UF &mdash; Universal Functions</a></li>
+          <li><a href="https://percolation-labs.github.io/ufs/">UFS &mdash; Recollect Storage</a></li>
+          <li><a href="https://percolation-labs.github.io/ufd/">UFD &mdash; Decisions &amp; Agents</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main id="main" class="main-content">
+      <header class="page-head">
+        <p class="page-breadcrumb">Operations &amp; Reference</p>
+        <h1>Raft Clusters, Security &amp; Ops</h1>
+        <p class="page-lead">Scale from a single binary to a replicated Raft cluster with UF-compatible bearer grants, admin port isolation, disk verification, and OpenTelemetry.</p>
+      </header>
+
+      <section id="raft" class="doc-section">
+        <h2>1. Run a Replicated Raft Cluster</h2>
+        <p>UFS embeds <code>tikv/raft-rs</code> via <code>raft-rs-ffi</code> for strongly consistent multi-node replication with linearizable reads (<code>ReadIndex</code>), PreVote/CheckQuorum, streaming snapshots, and graceful leader step-down drain:</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Start a 3-node local Raft cluster</span><span class="code-lang">sh</span></span>
+          </div>
+<pre><code>PEERS="1=127.0.0.1:7521,2=127.0.0.1:7522,3=127.0.0.1:7523"
+
+recollectd --dir /tmp/n1 --port 7421 --raft-id 1 --raft-peers "$PEERS" --raft-lineage demo &amp;
+recollectd --dir /tmp/n2 --port 7422 --raft-id 2 --raft-peers "$PEERS" --raft-lineage demo &amp;
+recollectd --dir /tmp/n3 --port 7423 --raft-id 3 --raft-peers "$PEERS" --raft-lineage demo &amp;</code></pre>
+        </div>
+        <p>Writes sent to a follower are routed or redirected cleanly; reads observe linearizable committed state.</p>
+      </section>
+
+      <section id="auth" class="doc-section">
+        <h2>2. Grants Authentication &amp; Admin Port Separation</h2>
+        <p>Enable HS256 bearer token verification compatible with UF grants using <code>--auth-mode dev-hs256</code> and isolate administrative endpoints on <code>--admin-port</code>:</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Enable grants auth and mint a scoped token</span><span class="code-lang">sh</span></span>
+          </div>
+<pre><code>export UF_SECRET='0123456789abcdef0123456789abcdef'
+recollectd --dir /tmp/recollect-data --port 7420 \
+  --admin-port 7421 --auth-mode dev-hs256
+
+export RECOLLECT_TOKEN=$(dune exec bin/recollect_raft.exe -- token \
+  --sub dev-operator \
+  --grants 'recollect:read recollect:write recollect:verify recollect:otel:read recollect:admin:read')
+
+curl -sS -H "Authorization: Bearer $RECOLLECT_TOKEN" \
+  'http://127.0.0.1:7420/v1/entity?type=service&amp;key=billing'</code></pre>
+        </div>
+        <p><code>GET /</code> still serves the static Live Console HTML shell (zero store data); paste your bearer token into the Console header bar to authorize browser queries.</p>
+      </section>
+
+      <section id="health-ops" class="doc-section">
+        <h2>3. Health Probes, Verification &amp; Telemetry</h2>
+        <ul>
+          <li><code>GET /ready</code> &mdash; readiness probe for Kubernetes and load balancers.</li>
+          <li><code>GET /v1/verify</code> &mdash; verifies on-disk segment integrity against BLAKE2B-256 digests.</li>
+          <li><code>POST /v1/checkpoint</code> &mdash; writes a state checkpoint for accelerated reconstruction on large histories.</li>
+          <li><code>GET /v1/otel/metrics</code> &amp; OTLP push &mdash; built-in OpenTelemetry observability.</li>
+        </ul>
+      </section>
+
+
+      <nav class="page-pager" aria-label="Guide pagination">
+        <a class="pager-link" href="projections.html">
+          <span class="pager-dir">&larr; Previous</span>
+          <span class="pager-title">PostgreSQL &amp; KuzuDB Views</span>
+        </a>
+        <a class="pager-link is-next" href="reference.html">
+          <span class="pager-dir">Next &rarr;</span>
+          <span class="pager-title">HTTP API &amp; CLI Reference</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="on-this-page" aria-label="On this page">
+      <p class="toc-heading">On This Page</p>
+      <ul class="toc-list">
+        <li><a class="toc-link" href="#raft">1. Raft Clusters</a></li>
+        <li><a class="toc-link" href="#auth">2. Grants Auth</a></li>
+        <li><a class="toc-link" href="#health-ops">3. Probes & Telemetry</a></li>
+      </ul>
+    </aside>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span>Percolation Labs &middot; Recollect (UFS)</span>
+      <div class="footer-links">
+        <a href="quickstart.html">Quickstart</a>
+        <a href="graph.html">Entity Graphs</a>
+        <a href="reference.html">API Reference</a>
+        <a href="admin.html">Admin / BotBoard</a>
+        <a href="https://github.com/Percolation-Labs/ufs" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="site.js" defer></script>
+</body>
+</html>

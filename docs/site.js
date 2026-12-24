@@ -1,653 +1,388 @@
-/* ==========================================================================
-   Percolation Labs Docs Interactivity — UFS / Recollect
-   Theme persistence, scroll-spy TOC, mobile nav, tabs, and clipboard copy.
-   ========================================================================== */
-
+/* Percolation Labs Documentation Interactivity — UFS (Recollect) */
 (function () {
-  "use strict";
+  'use strict';
 
-  const THEME_KEY = "percolation-labs-theme";
+  var THEME_KEY = 'percolation-labs-theme';
+  var root = document.documentElement;
 
-  /* 1. Theme toggle + localStorage persistence */
-  function getPreferredTheme() {
+  /* 1. Theme Persistence & Toggle */
+  function getSavedTheme() {
     try {
-      const saved = localStorage.getItem(THEME_KEY);
-      if (saved === "light" || saved === "dark") return saved;
-    } catch (_) {
-      /* Ignore storage access errors in private contexts */
-    }
-    if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
-      return "dark";
-    }
-    return "light";
+      var stored = localStorage.getItem(THEME_KEY);
+      if (stored === 'dark' || stored === 'light') return stored;
+    } catch (_) {}
+    return 'light';
   }
 
   function applyTheme(theme) {
-    document.documentElement.setAttribute("data-theme", theme);
-    const btn = document.getElementById("theme-toggle");
+    if (theme === 'dark') root.setAttribute('data-theme', 'dark');
+    else root.removeAttribute('data-theme');
+    var btn = document.getElementById('theme-toggle');
     if (btn) {
-      const next = theme === "dark" ? "light" : "dark";
-      btn.setAttribute("aria-label", "Switch to " + next + " theme");
-      btn.setAttribute("title", "Switch to " + next + " theme");
+      var isDark = theme === 'dark';
+      btn.setAttribute('aria-pressed', String(isDark));
+      btn.setAttribute('aria-label', isDark ? 'Switch to light theme' : 'Switch to dark theme');
+      btn.setAttribute('title', isDark ? 'Switch to light theme' : 'Switch to dark theme');
     }
   }
 
-  applyTheme(getPreferredTheme());
-
-  const themeBtn = document.getElementById("theme-toggle");
+  applyTheme(getSavedTheme());
+  var themeBtn = document.getElementById('theme-toggle');
   if (themeBtn) {
-    themeBtn.addEventListener("click", function () {
-      const current = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
-      const next = current === "dark" ? "light" : "dark";
+    themeBtn.addEventListener('click', function () {
+      var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
       applyTheme(next);
-      try {
-        localStorage.setItem(THEME_KEY, next);
-      } catch (_) {
-        /* Ignore storage errors */
+      try { localStorage.setItem(THEME_KEY, next); } catch (_) {}
+    });
+  }
+
+  /* 2. Mobile Sidebar Collapse */
+  var menuBtn = document.getElementById('mobile-menu-btn');
+  var sidebar = document.getElementById('sidebar-toc');
+  function setMenuOpen(open) {
+    if (!sidebar || !menuBtn) return;
+    sidebar.classList.toggle('is-open', open);
+    menuBtn.setAttribute('aria-expanded', String(open));
+  }
+  if (menuBtn && sidebar) {
+    menuBtn.addEventListener('click', function () {
+      setMenuOpen(!sidebar.classList.contains('is-open'));
+    });
+    sidebar.addEventListener('click', function (e) {
+      if (e.target && e.target.closest('a')) setMenuOpen(false);
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && sidebar.classList.contains('is-open')) {
+        setMenuOpen(false);
+        menuBtn.focus();
       }
     });
   }
 
-  /* 2. Responsive Mobile Navigation Drawer */
-  const menuBtn = document.getElementById("mobile-menu-btn");
-  const sidebar = document.getElementById("sidebar");
-  const backdrop = document.getElementById("sidebar-backdrop");
+  /* 3. Scroll-Spy for Right-Hand On This Page TOC */
+  var tocLinks = Array.prototype.slice.call(document.querySelectorAll('.toc-link[href^="#"]'));
+  if (tocLinks.length > 0) {
+    var sections = tocLinks
+      .map(function (link) { return document.getElementById(link.getAttribute('href').slice(1)); })
+      .filter(Boolean);
 
-  function setDrawerOpen(open) {
-    if (!sidebar || !backdrop || !menuBtn) return;
-    sidebar.classList.toggle("is-open", open);
-    backdrop.classList.toggle("is-open", open);
-    menuBtn.setAttribute("aria-expanded", open ? "true" : "false");
-  }
-
-  if (menuBtn) {
-    menuBtn.addEventListener("click", function () {
-      const isOpen = sidebar && sidebar.classList.contains("is-open");
-      setDrawerOpen(!isOpen);
-    });
-  }
-
-  if (backdrop) {
-    backdrop.addEventListener("click", function () {
-      setDrawerOpen(false);
-    });
-  }
-
-  document.addEventListener("keydown", function (e) {
-    if (e.key === "Escape") setDrawerOpen(false);
-  });
-
-  if (sidebar) {
-    sidebar.querySelectorAll("a").forEach(function (link) {
-      link.addEventListener("click", function () {
-        setDrawerOpen(false);
+    function setActiveToc(id) {
+      if (!id) return;
+      tocLinks.forEach(function (link) {
+        var match = link.getAttribute('href') === '#' + id;
+        link.classList.toggle('is-active', match);
+        if (match) link.setAttribute('aria-current', 'location');
+        else link.removeAttribute('aria-current');
       });
-    });
-  }
+    }
 
-  /* 3. Sticky Sidebar TOC Scroll-Spy (IntersectionObserver) */
-  const tocLinks = Array.from(document.querySelectorAll(".toc-link[href^='#']"));
-  const sections = tocLinks
-    .map(function (link) {
-      const id = link.getAttribute("href").slice(1);
-      return document.getElementById(id);
-    })
-    .filter(Boolean);
+    if (sections[0]) setActiveToc(sections[0].id);
 
-  function setActiveToc(id) {
-    tocLinks.forEach(function (link) {
-      const active = link.getAttribute("href") === "#" + id;
-      link.classList.toggle("is-active", active);
-      if (active) {
-        link.setAttribute("aria-current", "location");
-      } else {
-        link.removeAttribute("aria-current");
-      }
-    });
-  }
-
-  if (sections.length > 0 && "IntersectionObserver" in window) {
-    const visible = new Map();
-    const observer = new IntersectionObserver(
-      function (entries) {
-        entries.forEach(function (entry) {
-          visible.set(entry.target.id, entry.isIntersecting ? entry.boundingClientRect.top : Infinity);
-        });
-        let bestId = null;
-        let bestTop = Infinity;
-        visible.forEach(function (top, id) {
-          if (top < bestTop) {
-            bestTop = top;
-            bestId = id;
+    if ('IntersectionObserver' in window && sections.length > 0) {
+      var visible = new Map();
+      var observer = new IntersectionObserver(
+        function (entries) {
+          entries.forEach(function (entry) { visible.set(entry.target.id, entry.isIntersecting); });
+          for (var i = 0; i < sections.length; i++) {
+            if (visible.get(sections[i].id)) {
+              setActiveToc(sections[i].id);
+              return;
+            }
           }
-        });
-        if (bestId) {
-          setActiveToc(bestId);
-        }
-      },
-      {
-        rootMargin: "-80px 0px -60% 0px",
-        threshold: [0, 0.25, 0.6],
-      }
-    );
-
-    sections.forEach(function (sec) {
-      observer.observe(sec);
-    });
-  } else if (sections.length > 0) {
-    setActiveToc(sections[0].id);
+        },
+        { rootMargin: '-84px 0px -58% 0px', threshold: [0, 0.15, 0.5] }
+      );
+      sections.forEach(function (sec) { observer.observe(sec); });
+    }
   }
 
-  /* 4. Interactive Accessible Tabs */
-  document.querySelectorAll("[data-tabs]").forEach(function (container) {
-    const tabs = Array.from(container.querySelectorAll("[role='tab']"));
-    const panels = Array.from(container.querySelectorAll("[role='tabpanel']"));
+  /* 4. Accessible Interactive Tab Panels */
+  document.querySelectorAll('[data-tabs]').forEach(function (group) {
+    var tabs = Array.prototype.slice.call(group.querySelectorAll('[role="tab"]'));
+    var panels = Array.prototype.slice.call(group.querySelectorAll('[role="tabpanel"]'));
 
-    function activateTab(targetTab, focusTab) {
-      const targetId = targetTab.getAttribute("aria-controls");
-      tabs.forEach(function (tab) {
-        const selected = tab === targetTab;
-        tab.setAttribute("aria-selected", selected ? "true" : "false");
-        tab.setAttribute("tabindex", selected ? "0" : "-1");
+    function activateTab(tab, focusTab) {
+      var targetId = tab.getAttribute('aria-controls');
+      tabs.forEach(function (t) {
+        var selected = t === tab;
+        t.setAttribute('aria-selected', String(selected));
+        t.setAttribute('tabindex', selected ? '0' : '-1');
       });
-      panels.forEach(function (panel) {
-        panel.hidden = panel.id !== targetId;
-      });
-      if (focusTab) targetTab.focus();
+      panels.forEach(function (p) { p.hidden = p.id !== targetId; });
+      if (focusTab) tab.focus();
     }
 
-    tabs.forEach(function (tab, idx) {
-      tab.addEventListener("click", function () {
-        activateTab(tab, false);
-      });
-
-      tab.addEventListener("keydown", function (e) {
-        if (e.key === "ArrowRight") {
+    tabs.forEach(function (tab, index) {
+      tab.addEventListener('click', function () { activateTab(tab, false); });
+      tab.addEventListener('keydown', function (e) {
+        var nextIndex = null;
+        if (e.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft') nextIndex = (index - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') nextIndex = 0;
+        else if (e.key === 'End') nextIndex = tabs.length - 1;
+        if (nextIndex !== null) {
           e.preventDefault();
-          activateTab(tabs[(idx + 1) % tabs.length], true);
-        } else if (e.key === "ArrowLeft") {
-          e.preventDefault();
-          activateTab(tabs[(idx - 1 + tabs.length) % tabs.length], true);
-        } else if (e.key === "Home") {
-          e.preventDefault();
-          activateTab(tabs[0], true);
-        } else if (e.key === "End") {
-          e.preventDefault();
-          activateTab(tabs[tabs.length - 1], true);
+          activateTab(tabs[nextIndex], true);
         }
       });
     });
   });
 
-  /* 5. Copy-to-Clipboard Buttons on All Code Blocks */
+  /* 5. Copy-to-Clipboard */
+  var copyIconSvg =
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">' +
+    '<rect x="5" y="5" width="8.5" height="8.5" rx="1.5"></rect>' +
+    '<path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5"></path>' +
+    '</svg>';
+  var checkIconSvg =
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">' +
+    '<path d="M3.2 8.4 6.4 11.6 12.8 4.8" stroke-linecap="round" stroke-linejoin="round"></path>' +
+    '</svg>';
+
   function copyText(text) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      return navigator.clipboard.writeText(text);
+    if (navigator.clipboard && window.isSecureContext) {
+      return navigator.clipboard.writeText(text).catch(function () {});
     }
-    return new Promise(function (resolve, reject) {
-      try {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.setAttribute("readonly", "");
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
-        resolve();
-      } catch (err) {
-        reject(err);
-      }
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } finally { document.body.removeChild(ta); }
+    return Promise.resolve();
+  }
+
+  function wireCopyButton(btn, getText) {
+    btn.innerHTML = copyIconSvg + '<span>Copy</span>';
+    btn.addEventListener('click', function () {
+      var text = getText().trim();
+      if (!text) return;
+      copyText(text).then(function () {
+        btn.classList.add('is-copied');
+        btn.innerHTML = checkIconSvg + '<span>Copied</span>';
+        window.clearTimeout(btn._copyTimer);
+        btn._copyTimer = window.setTimeout(function () {
+          btn.classList.remove('is-copied');
+          btn.innerHTML = copyIconSvg + '<span>Copy</span>';
+        }, 1800);
+      });
     });
   }
 
-  document.querySelectorAll(".code-block").forEach(function (block) {
-    const btn = block.querySelector(".copy-btn");
-    const code = block.querySelector("pre code");
-    if (!btn || !code) return;
-
-    btn.addEventListener("click", function () {
-      const raw = code.innerText.replace(/\n$/, "");
-      copyText(raw).then(function () {
-        const original = btn.textContent;
-        btn.textContent = "Copied";
-        btn.classList.add("is-copied");
-        window.setTimeout(function () {
-          btn.textContent = original;
-          btn.classList.remove("is-copied");
-        }, 1600);
-      });
+  document.querySelectorAll('[data-copy-target]').forEach(function (btn) {
+    var targetId = btn.getAttribute('data-copy-target');
+    wireCopyButton(btn, function () {
+      var el = document.getElementById(targetId);
+      return el ? el.textContent : '';
     });
   });
 
-  /* 6. BotBoard Artifact Viewer (docs/botboard/schematic.svg | schematic.json | board.html) */
-  const SVG_NS = "http://www.w3.org/2000/svg";
+  document.querySelectorAll('.code-block').forEach(function (block) {
+    var pre = block.querySelector('pre');
+    if (!pre) return;
+    var header = block.querySelector('.code-header');
+    if (!header || header.querySelector('.copy-btn')) return;
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'copy-btn';
+    btn.setAttribute('aria-label', 'Copy code to clipboard');
+    header.appendChild(btn);
+    wireCopyButton(btn, function () { return pre.textContent || ''; });
+  });
+
+  /* 6. BotBoard Artifact Viewer (UFS schematic.json + board.html) */
+  var bbCanvas = document.getElementById('bb-schematic-canvas');
+  var bbInspector = document.getElementById('bb-inspector');
+  var bbSourceBadge = document.getElementById('bb-schematic-source');
+  var bbStatsBadge = document.getElementById('bb-schematic-stats');
+  var bbResetBtn = document.getElementById('bb-reset-selection');
+  var bbSnapshotSlot = document.getElementById('bb-snapshot-slot');
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
 
   function svgEl(tag, attrs, text) {
-    const el = document.createElementNS(SVG_NS, tag);
+    var el = document.createElementNS('http://www.w3.org/2000/svg', tag);
     if (attrs) {
-      Object.keys(attrs).forEach(function (k) {
-        el.setAttribute(k, String(attrs[k]));
-      });
+      Object.keys(attrs).forEach(function (k) { el.setAttribute(k, String(attrs[k])); });
     }
     if (text !== undefined) el.textContent = text;
     return el;
   }
 
-  function escapeHtml(str) {
-    return String(str)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
+  function renderUfsSchematic(data) {
+    if (!bbCanvas || !data || !Array.isArray(data.nodes)) return;
+    var nodesById = {};
+    data.nodes.forEach(function (n) { nodesById[n.id] = n; });
+    var edges = Array.isArray(data.edges) ? data.edges : [];
 
-  function computeEdgePath(src, dst, edge) {
-    const sx = src.x + src.w / 2 + (edge.fromOffset || 0);
-    const sy = src.y + src.h / 2;
-    const dx = dst.x + dst.w / 2 + (edge.toOffset || 0);
-    const dy = dst.y + dst.h / 2;
-    const sameRow = Math.abs(sy - dy) < 40;
-
-    if (sameRow) {
-      const leftToRight = src.x < dst.x;
-      const x1 = leftToRight ? src.x + src.w : src.x;
-      const x2 = leftToRight ? dst.x : dst.x + dst.w;
-      const y1 = sy;
-      const y2 = dy;
-      return {
-        d: "M " + x1 + " " + y1 + " L " + x2 + " " + y2,
-        lx: (x1 + x2) / 2,
-        ly: (y1 + y2) / 2 - 16,
-      };
+    if (bbSourceBadge) bbSourceBadge.textContent = 'docs/botboard/schematic.json';
+    if (bbStatsBadge && data.totals) {
+      bbStatsBadge.textContent =
+        data.totals.botboard_modules + ' modules · ' +
+        edges.length + ' surface crossings · ' +
+        data.totals.tracked_files + ' tracked files';
     }
 
-    const down = sy < dy;
-    const x1 = sx;
-    const y1 = down ? src.y + src.h : src.y;
-    const x2 = dx;
-    const y2 = down ? dst.y : dst.y + dst.h;
-    const midY = (y1 + y2) / 2;
-    return {
-      d: "M " + x1 + " " + y1 + " C " + x1 + " " + midY + ", " + x2 + " " + midY + ", " + x2 + " " + y2,
-      lx: (x1 + x2) / 2,
-      ly: midY,
-    };
-  }
-
-  function renderInteractiveSchematic(data, canvas, inspector, statusPill, resetBtn) {
-    const nodesById = new Map();
-    data.nodes.forEach(function (n) {
-      nodesById.set(n.id, n);
+    var svg = svgEl('svg', {
+      class: 'bb-svg',
+      viewBox: data.viewBox || '0 0 860 468',
+      role: 'img',
+      'aria-label': data.title || 'UFS Surface Schematic'
     });
 
-    if (statusPill && data.totals) {
-      statusPill.textContent =
-        "Source: docs/botboard/schematic.json · " +
-        data.totals.botboard_modules +
-        " modules · " +
-        data.totals.tracked_files +
-        " tracked files";
-    }
-
-    const svg = svgEl("svg", {
-      class: "bb-schematic-svg",
-      viewBox: data.viewBox || "0 0 860 468",
-      role: "img",
-      "aria-label": data.title || "BotBoard Surface Schematic",
-    });
-
-    const defs = svgEl("defs");
-    const marker = svgEl("marker", {
-      id: "bb-arrow",
-      viewBox: "0 0 10 10",
-      refX: "8.5",
-      refY: "5",
-      markerWidth: "6",
-      markerHeight: "6",
-      orient: "auto-start-reverse",
-    });
-    marker.appendChild(svgEl("path", { d: "M 0 1 L 10 5 L 0 9 z", fill: "var(--muted)" }));
-
-    const markerActive = svgEl("marker", {
-      id: "bb-arrow-active",
-      viewBox: "0 0 10 10",
-      refX: "8.5",
-      refY: "5",
-      markerWidth: "6",
-      markerHeight: "6",
-      orient: "auto-start-reverse",
-    });
-    markerActive.appendChild(svgEl("path", { d: "M 0 1 L 10 5 L 0 9 z", fill: "var(--accent-ink)" }));
-
-    defs.appendChild(marker);
-    defs.appendChild(markerActive);
+    var defs = svgEl('defs');
+    var mk = svgEl('marker', { id: 'bb-arrow', viewBox: '0 0 10 10', refX: '8.5', refY: '5', markerWidth: '6', markerHeight: '6', orient: 'auto-start-reverse' });
+    mk.appendChild(svgEl('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: 'var(--muted)' }));
+    var mkA = svgEl('marker', { id: 'bb-arrow-active', viewBox: '0 0 10 10', refX: '8.5', refY: '5', markerWidth: '6', markerHeight: '6', orient: 'auto-start-reverse' });
+    mkA.appendChild(svgEl('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: 'var(--accent)' }));
+    defs.appendChild(mk);
+    defs.appendChild(mkA);
     svg.appendChild(defs);
 
-    const edgesLayer = svgEl("g", { class: "bb-edges-layer" });
-    const nodesLayer = svgEl("g", { class: "bb-nodes-layer" });
-    svg.appendChild(edgesLayer);
-    svg.appendChild(nodesLayer);
+    var edgeLayer = svgEl('g');
+    var nodeLayer = svgEl('g');
+    svg.appendChild(edgeLayer);
+    svg.appendChild(nodeLayer);
 
-    const edgeEls = [];
-    data.edges.forEach(function (edge) {
-      const src = nodesById.get(edge.from);
-      const dst = nodesById.get(edge.to);
+    var edgeItems = [];
+    edges.forEach(function (edge) {
+      var src = nodesById[edge.from];
+      var dst = nodesById[edge.to];
       if (!src || !dst) return;
-
-      const geom = computeEdgePath(src, dst, edge);
-      const g = svgEl("g", { class: "bb-edge", "data-from": edge.from, "data-to": edge.to });
-      const path = svgEl("path", { d: geom.d, "marker-end": "url(#bb-arrow)" });
-      g.appendChild(path);
-
-      const labelW = Math.max(76, edge.label.length * 6.4 + 14);
-      g.appendChild(
-        svgEl("rect", {
-          class: "bb-edge-pill",
-          x: (geom.lx - labelW / 2).toFixed(1),
-          y: (geom.ly - 10).toFixed(1),
-          width: labelW.toFixed(1),
-          height: "20",
-          rx: "4",
-        })
-      );
-      g.appendChild(
-        svgEl(
-          "text",
-          {
-            x: geom.lx.toFixed(1),
-            y: (geom.ly + 3.5).toFixed(1),
-            "text-anchor": "middle",
-            fill: "var(--muted)",
-            "font-family": "var(--font-mono)",
-            "font-size": "10",
-          },
-          edge.label
-        )
-      );
-
-      edgesLayer.appendChild(g);
-      edgeEls.push({ edge: edge, el: g, path: path });
+      var sx = src.x + src.w / 2 + (edge.fromOffset || 0);
+      var sy = src.y + src.h / 2;
+      var dx = dst.x + dst.w / 2 + (edge.toOffset || 0);
+      var dy = dst.y + dst.h / 2;
+      var d, lx, ly;
+      if (Math.abs(sy - dy) < 40) {
+        var ltr = src.x < dst.x;
+        var x1 = ltr ? src.x + src.w : src.x;
+        var x2 = ltr ? dst.x : dst.x + dst.w;
+        d = 'M ' + x1 + ' ' + sy + ' L ' + x2 + ' ' + dy;
+        lx = (x1 + x2) / 2;
+        ly = (sy + dy) / 2 - 12;
+      } else {
+        var down = sy < dy;
+        var y1 = down ? src.y + src.h : src.y;
+        var y2 = down ? dst.y : dst.y + dst.h;
+        var midY = (y1 + y2) / 2;
+        d = 'M ' + sx + ' ' + y1 + ' C ' + sx + ' ' + midY + ', ' + dx + ' ' + midY + ', ' + dx + ' ' + y2;
+        lx = (sx + dx) / 2;
+        ly = midY;
+      }
+      var g = svgEl('g', { class: 'bb-edge' });
+      var p = svgEl('path', { d: d, fill: 'none', stroke: 'var(--muted)', 'stroke-width': '1.4', 'marker-end': 'url(#bb-arrow)' });
+      g.appendChild(p);
+      g.appendChild(svgEl('text', { x: lx.toFixed(1), y: (ly - 4).toFixed(1), 'text-anchor': 'middle', fill: 'var(--muted)', 'font-size': '10', class: 'svg-mono' }, edge.label || ''));
+      edgeLayer.appendChild(g);
+      edgeItems.push({ edge: edge, el: g, path: p });
     });
 
-    const nodeEls = [];
-    data.nodes.forEach(function (node) {
-      const g = svgEl("g", {
-        class: "bb-node",
-        "data-id": node.id,
-        tabindex: "0",
-        role: "button",
-        "aria-label": node.label + " (" + node.files + " files)",
-      });
-
-      g.appendChild(
-        svgEl("rect", {
-          class: "bb-node-box",
-          x: node.x,
-          y: node.y,
-          width: node.w,
-          height: node.h,
-          rx: "9",
-        })
-      );
-
-      g.appendChild(
-        svgEl(
-          "text",
-          {
-            x: node.x + 14,
-            y: node.y + 24,
-            fill: "var(--accent-ink)",
-            "font-family": "var(--font-mono)",
-            "font-size": "10.5",
-            "font-weight": "600",
-          },
-          node.module
-        )
-      );
-
-      g.appendChild(
-        svgEl(
-          "text",
-          {
-            x: node.x + node.w - 14,
-            y: node.y + 24,
-            "text-anchor": "end",
-            fill: "var(--muted)",
-            "font-family": "var(--font-mono)",
-            "font-size": "10.5",
-          },
-          node.files + " files"
-        )
-      );
-
-      g.appendChild(
-        svgEl(
-          "text",
-          {
-            x: node.x + 14,
-            y: node.y + 49,
-            fill: "var(--ink)",
-            "font-family": "var(--font-sans)",
-            "font-size": "13.5",
-            "font-weight": "600",
-          },
-          node.label
-        )
-      );
-
-      const firstIface = node.interfaces && node.interfaces[0] ? node.interfaces[0] : "";
-      g.appendChild(
-        svgEl(
-          "text",
-          {
-            x: node.x + 14,
-            y: node.y + 70,
-            fill: "var(--muted)",
-            "font-family": "var(--font-mono)",
-            "font-size": "10.2",
-          },
-          firstIface
-        )
-      );
-
-      nodesLayer.appendChild(g);
-      nodeEls.push({ node: node, el: g });
-    });
-
-    const defaultInspectorHtml = inspector ? inspector.innerHTML : "";
-    let selectedId = null;
+    var nodeItems = [];
+    var selectedId = null;
 
     function selectNode(id) {
       selectedId = id;
-      if (resetBtn) resetBtn.hidden = !id;
-
-      if (!id) {
-        nodeEls.forEach(function (n) {
-          n.el.classList.remove("is-selected", "is-connected", "is-dimmed");
-        });
-        edgeEls.forEach(function (e) {
-          e.el.classList.remove("is-highlighted", "is-dimmed");
-          e.path.setAttribute("marker-end", "url(#bb-arrow)");
-        });
-        if (inspector) inspector.innerHTML = defaultInspectorHtml;
+      if (bbResetBtn) bbResetBtn.hidden = !id;
+      var connected = {};
+      if (id) connected[id] = true;
+      edgeItems.forEach(function (it) {
+        var rel = !id || it.edge.from === id || it.edge.to === id;
+        if (id && rel) { connected[it.edge.from] = true; connected[it.edge.to] = true; }
+        it.el.classList.toggle('is-dimmed', Boolean(id && !rel));
+        it.el.classList.toggle('is-highlighted', Boolean(id && rel));
+        it.path.setAttribute('marker-end', id && rel ? 'url(#bb-arrow-active)' : 'url(#bb-arrow)');
+      });
+      nodeItems.forEach(function (it) {
+        it.el.classList.toggle('is-selected', it.node.id === id);
+        it.el.classList.toggle('is-dimmed', Boolean(id && !connected[it.node.id]));
+      });
+      if (!bbInspector) return;
+      if (!id || !nodesById[id]) {
+        bbInspector.innerHTML =
+          '<div class="bb-inspector-head"><h3 class="bb-inspector-title">Select a module above to inspect its surface boundary</h3><span class="bb-pill">UFS Surface Map</span></div>' +
+          '<p class="bb-inspector-desc" style="margin-bottom:0;">Click any module box to highlight its surface crossings, ownership boundary, what it must not own, and its public <code>.mli</code> interfaces.</p>';
         return;
       }
-
-      const activeNode = nodesById.get(id);
-      if (!activeNode) return;
-
-      const connectedIds = new Set([id]);
-      const relatedEdges = [];
-
-      edgeEls.forEach(function (item) {
-        const hit = item.edge.from === id || item.edge.to === id;
-        item.el.classList.toggle("is-highlighted", hit);
-        item.el.classList.toggle("is-dimmed", !hit);
-        item.path.setAttribute("marker-end", hit ? "url(#bb-arrow-active)" : "url(#bb-arrow)");
-        if (hit) {
-          connectedIds.add(item.edge.from);
-          connectedIds.add(item.edge.to);
-          relatedEdges.push(item.edge);
-        }
-      });
-
-      nodeEls.forEach(function (item) {
-        const isSelf = item.node.id === id;
-        const isConn = !isSelf && connectedIds.has(item.node.id);
-        item.el.classList.toggle("is-selected", isSelf);
-        item.el.classList.toggle("is-connected", isConn);
-        item.el.classList.toggle("is-dimmed", !isSelf && !isConn);
-      });
-
-      if (inspector) {
-        const ifaceChips = (activeNode.interfaces || [])
-          .map(function (f) {
-            return '<span class="bb-chip">' + escapeHtml(f) + "</span>";
-          })
-          .join("");
-
-        const crossingsHtml = relatedEdges
-          .map(function (e) {
-            const dir = e.from === id ? "&rarr; " + escapeHtml(e.to) : "&larr; " + escapeHtml(e.from);
-            return (
-              "<li><code>" +
-              dir +
-              "</code> (<strong>" +
-              escapeHtml(e.label) +
-              "</strong>): " +
-              escapeHtml(e.contract) +
-              "</li>"
-            );
-          })
-          .join("");
-
-        inspector.innerHTML =
-          '<div class="bb-inspector-head">' +
-          '<h3 class="bb-inspector-title">' +
-          escapeHtml(activeNode.label) +
-          "</h3>" +
-          '<div class="bb-inspector-meta">' +
-          '<span class="endpoint-badge">module: ' +
-          escapeHtml(activeNode.module) +
-          "</span>" +
-          '<span class="endpoint-badge">' +
-          escapeHtml(activeNode.files) +
-          " files</span>" +
-          "</div>" +
-          "</div>" +
-          '<p style="margin:0;font-size:0.88rem;color:var(--muted);">' +
-          escapeHtml(activeNode.summary) +
-          "</p>" +
-          '<div class="bb-inspector-grid">' +
-          '<div class="bb-inspector-block"><h4>Owns</h4><p>' +
-          escapeHtml(activeNode.owns) +
-          "</p></div>" +
-          '<div class="bb-inspector-block"><h4>Must Not Own</h4><p>' +
-          escapeHtml(activeNode.must_not_own) +
-          "</p></div>" +
-          '<div class="bb-inspector-block"><h4>Key Contracts &amp; Entrypoints</h4><div class="bb-chip-list">' +
-          ifaceChips +
-          "</div></div>" +
-          '<div class="bb-inspector-block"><h4>Surface Crossings (' +
-          relatedEdges.length +
-          ')</h4><ul class="bb-crossing-list">' +
-          crossingsHtml +
-          "</ul></div>" +
-          "</div>";
-      }
+      var n = nodesById[id];
+      var ifaces = (n.interfaces || []).map(function (f) { return '<li><code>' + escapeHtml(f) + '</code></li>'; }).join('');
+      var relEdges = edges.filter(function (e) { return e.from === id || e.to === id; }).map(function (e) {
+        return '<li><code>' + escapeHtml(e.from) + ' &rarr; ' + escapeHtml(e.to) + '</code>: ' + escapeHtml(e.label || '') + '</li>';
+      }).join('');
+      bbInspector.innerHTML =
+        '<div class="bb-inspector-head"><h3 class="bb-inspector-title">' + escapeHtml(n.label) + '</h3><span class="bb-pill is-accent">' + escapeHtml(n.module || n.id) + ' · ' + (n.files || 0) + ' files</span></div>' +
+        '<p class="bb-inspector-desc">' + escapeHtml(n.summary || '') + '</p>' +
+        '<div class="bb-inspector-grid">' +
+          '<div class="bb-inspector-box"><p class="bb-inspector-label">Owns</p><p class="bb-inspector-desc" style="margin:0;">' + escapeHtml(n.owns || '') + '</p></div>' +
+          '<div class="bb-inspector-box"><p class="bb-inspector-label">Must Not Own</p><p class="bb-inspector-desc" style="margin:0;">' + escapeHtml(n.must_not_own || '') + '</p></div>' +
+          '<div class="bb-inspector-box"><p class="bb-inspector-label">Key Interfaces</p><ul class="bb-inspector-list">' + ifaces + '</ul></div>' +
+          '<div class="bb-inspector-box"><p class="bb-inspector-label">Surface Crossings</p><ul class="bb-inspector-list">' + (relEdges || '<li>None</li>') + '</ul></div>' +
+        '</div>';
     }
 
-    nodeEls.forEach(function (item) {
-      item.el.addEventListener("click", function () {
-        selectNode(selectedId === item.node.id ? null : item.node.id);
+    data.nodes.forEach(function (node) {
+      var isSurface = node.tier === 'surface';
+      var g = svgEl('g', { class: 'bb-node', tabindex: '0', role: 'button', 'aria-label': node.label });
+      g.appendChild(svgEl('rect', {
+        class: 'bb-node-box',
+        x: node.x, y: node.y, width: node.w, height: node.h, rx: '9',
+        fill: isSurface ? 'var(--accent-soft)' : 'var(--surface)',
+        stroke: isSurface ? 'var(--accent)' : 'var(--border)',
+        'stroke-width': '1.5'
+      }));
+      g.appendChild(svgEl('text', { x: node.x + 12, y: node.y + 22, fill: 'var(--accent-ink)', 'font-size': '10.5', 'font-weight': '600', class: 'svg-mono' }, node.module || node.id));
+      g.appendChild(svgEl('text', { x: node.x + node.w - 12, y: node.y + 22, 'text-anchor': 'end', fill: 'var(--muted)', 'font-size': '10', class: 'svg-mono' }, (node.files || 0) + ' files'));
+      g.appendChild(svgEl('text', { x: node.x + 12, y: node.y + 46, fill: 'var(--ink)', 'font-size': '13.5', 'font-weight': '700' }, node.label));
+      g.appendChild(svgEl('text', { x: node.x + 12, y: node.y + 66, fill: 'var(--muted)', 'font-size': '11' }, (node.tier || '').toUpperCase()));
+      g.addEventListener('click', function () { selectNode(selectedId === node.id ? null : node.id); });
+      g.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectNode(selectedId === node.id ? null : node.id); }
       });
-      item.el.addEventListener("keydown", function (e) {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          selectNode(selectedId === item.node.id ? null : item.node.id);
-        }
-      });
+      nodeLayer.appendChild(g);
+      nodeItems.push({ node: node, el: g });
     });
 
-    if (resetBtn) {
-      resetBtn.addEventListener("click", function () {
-        selectNode(null);
-      });
-    }
-
-    canvas.innerHTML = "";
-    canvas.appendChild(svg);
+    if (bbResetBtn) bbResetBtn.addEventListener('click', function () { selectNode(null); });
+    bbCanvas.innerHTML = '';
+    bbCanvas.appendChild(svg);
   }
 
-  function initBotBoardViewer() {
-    const canvas = document.getElementById("bb-schematic-canvas");
-    const inspector = document.getElementById("bb-inspector");
-    const statusPill = document.getElementById("bb-schematic-source");
-    const resetBtn = document.getElementById("bb-reset-btn");
-    const snapshotMount = document.getElementById("bb-snapshot-mount");
-
-    if (canvas) {
-      /* Auto-detect optional custom docs/botboard/schematic.svg first */
-      fetch("botboard/schematic.svg", { cache: "no-cache" })
-        .then(function (res) {
-          if (!res.ok) throw new Error("no custom svg");
-          return res.text();
-        })
-        .then(function (svgText) {
-          if (svgText.indexOf("<svg") === -1) throw new Error("not svg");
-          canvas.innerHTML = '<div class="bb-custom-svg-wrap">' + svgText + "</div>";
-          if (statusPill) {
-            statusPill.textContent = "Source: docs/botboard/schematic.svg (custom drop-in)";
-          }
-          if (inspector) {
-            inspector.innerHTML =
-              '<p style="margin:0;font-size:0.88rem;color:var(--muted);">Rendering custom <code>docs/botboard/schematic.svg</code>. Structured module metadata remains available in <a href="botboard/schematic.json">docs/botboard/schematic.json</a>.</p>';
-          }
-        })
-        .catch(function () {
-          fetch("botboard/schematic.json", { cache: "no-cache" })
-            .then(function (res) {
-              if (!res.ok) throw new Error("failed to fetch schematic.json");
-              return res.json();
-            })
-            .then(function (data) {
-              renderInteractiveSchematic(data, canvas, inspector, statusPill, resetBtn);
-            })
-            .catch(function () {
-              canvas.innerHTML =
-                '<p style="margin:0;color:var(--muted);font-size:0.88rem;">Open over HTTP (or GitHub Pages) to load <code>docs/botboard/schematic.json</code> interactively.</p>';
-            });
-        });
-    }
-
-    /* Probe optional docs/botboard/board.html snapshot */
-    if (snapshotMount) {
-      fetch("botboard/board.html", { cache: "no-cache" })
-        .then(function (res) {
-          if (!res.ok) throw new Error("no board snapshot");
-          const ct = (res.headers.get("content-type") || "").toLowerCase();
-          return res.text().then(function (text) {
-            return { ct: ct, text: text };
+  if (bbCanvas && typeof fetch === 'function') {
+    fetch('botboard/schematic.svg', { cache: 'no-cache' })
+      .then(function (r) { if (!r.ok) throw new Error(); return r.text(); })
+      .then(function (txt) {
+        if (txt.indexOf('<svg') === -1) throw new Error();
+        bbCanvas.innerHTML = txt;
+        if (bbSourceBadge) bbSourceBadge.textContent = 'docs/botboard/schematic.svg';
+      })
+      .catch(function () {
+        fetch('botboard/schematic.json', { cache: 'no-cache' })
+          .then(function (r) { if (!r.ok) throw new Error(); return r.json(); })
+          .then(renderUfsSchematic)
+          .catch(function () {
+            bbCanvas.innerHTML = '<p class="tab-panel-desc" style="margin:0;">Open over HTTP or GitHub Pages to load <code>docs/botboard/schematic.json</code>.</p>';
           });
-        })
-        .then(function (payload) {
-          if (payload.text.indexOf("<html") === -1 && payload.text.indexOf("<!DOCTYPE") === -1) {
-            throw new Error("not html snapshot");
-          }
-          snapshotMount.innerHTML =
-            '<div class="bb-snapshot-bar">' +
-            '<span class="bb-status-pill">Loaded: docs/botboard/board.html</span>' +
-            '<a class="qs-pill" href="botboard/board.html" target="_blank" rel="noopener noreferrer">Open full screen &nearr;</a>' +
-            "</div>" +
-            '<iframe class="bb-snapshot-frame" src="botboard/board.html" sandbox="allow-scripts allow-same-origin" title="BotBoard static snapshot"></iframe>';
-        })
-        .catch(function () {
-          /* Keep the crisp ready-to-drop instructions card already rendered in HTML */
-        });
-    }
+      });
   }
 
-  initBotBoardViewer();
+  if (bbSnapshotSlot && typeof fetch === 'function') {
+    fetch('botboard/board.html', { cache: 'no-cache' })
+      .then(function (r) { if (!r.ok) throw new Error(); return r.text(); })
+      .then(function (txt) {
+        if (txt.indexOf('<html') === -1 && txt.indexOf('<!DOCTYPE') === -1) throw new Error();
+        bbSnapshotSlot.innerHTML =
+          '<div class="bb-toolbar"><span class="bb-pill is-accent">docs/botboard/board.html</span>' +
+          '<a class="btn btn-secondary" href="botboard/board.html" target="_blank" rel="noopener noreferrer">Open full screen &nearr;</a></div>' +
+          '<div class="bb-snapshot-frame-wrap"><iframe class="bb-snapshot-frame" src="botboard/board.html" sandbox="allow-scripts allow-same-origin" title="BotBoard Snapshot"></iframe></div>';
+      })
+      .catch(function () {});
+  }
 })();

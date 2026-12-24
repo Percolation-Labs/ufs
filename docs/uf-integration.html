@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Using UFS with UF &mdash; UFS (Recollect) Docs</title>
+  <meta name="description" content="Use Recollect seamlessly inside Universal Functions with local embedded .ufs/ mode or a remote UFS server.">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;700;750&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+  <script>
+    (function () {
+      try {
+        if (localStorage.getItem('percolation-labs-theme') === 'dark') {
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="header-left">
+        <button
+          id="mobile-menu-btn"
+          class="icon-btn mobile-menu-btn"
+          type="button"
+          aria-label="Toggle navigation menu"
+          aria-controls="sidebar-toc"
+          aria-expanded="false"
+        >
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <path d="M3 5.5h14M3 10h14M3 14.5h14" stroke-linecap="round"/>
+          </svg>
+        </button>
+
+        <a class="brand" href="index.html">
+          <span class="brand-name">
+            <span class="brand-text-full">Percolation Labs</span>
+            <span class="brand-tag">UFS</span>
+          </span>
+        </a>
+      </div>
+
+      <nav class="suite-nav" aria-label="Percolation Labs documentation suite">
+        <a class="suite-pill" href="https://percolation-labs.github.io/uf/">UF</a>
+        <a class="suite-pill is-active" href="https://percolation-labs.github.io/ufs/" aria-current="page">UFS</a>
+        <a class="suite-pill" href="https://percolation-labs.github.io/ufd/">UFD</a>
+      </nav>
+
+      <div class="header-right">
+        <a
+          class="icon-btn"
+          href="https://github.com/Percolation-Labs/ufs"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="View UFS on GitHub"
+        >
+          <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" clip-rule="evenodd" d="M10 1.8a8.2 8.2 0 0 0-2.59 15.98c.41.08.56-.18.56-.4v-1.42c-2.28.5-2.76-1.1-2.76-1.1-.37-.95-.91-1.2-.91-1.2-.75-.51.06-.5.06-.5.83.06 1.26.85 1.26.85.74 1.26 1.93.9 2.4.69.07-.53.29-.9.52-1.1-1.82-.21-3.74-.91-3.74-4.05 0-.9.32-1.63.84-2.2-.08-.21-.36-1.04.08-2.17 0 0 .69-.22 2.26.84a7.8 7.8 0 0 1 4.1 0c1.57-1.06 2.26-.84 2.26-.84.44 1.13.16 1.96.08 2.17.52.57.84 1.3.84 2.2 0 3.15-1.92 3.84-3.75 4.04.3.25.56.75.56 1.52v2.25c0 .22.15.48.57.4A8.2 8.2 0 0 0 10 1.8Z"/>
+          </svg>
+          <span class="github-label">GitHub</span>
+        </a>
+
+        <button
+          id="theme-toggle"
+          class="icon-btn theme-toggle"
+          type="button"
+          aria-label="Switch to dark theme"
+          title="Switch to dark theme"
+          aria-pressed="false"
+        >
+          <svg class="icon-moon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M16.5 12.2A6.8 6.8 0 0 1 7.8 3.5a6.8 6.8 0 1 0 8.7 8.7Z" stroke-linejoin="round"/>
+          </svg>
+          <svg class="icon-sun" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <circle cx="10" cy="10" r="3.5"/>
+            <path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="page-shell is-book">
+    <aside id="sidebar-toc" class="sidebar" aria-label="Documentation navigation">
+      <div class="nav-group">
+        <p class="nav-group-title">Getting Started</p>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="index.html"><span>Introduction</span></a></li>
+          <li><a class="nav-link" href="quickstart.html"><span>Quickstart (5 min)</span></a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group-title">Core Guides</p>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="bitemporal.html"><span>Appends, CAS &amp; Time Travel</span></a></li>
+          <li><a class="nav-link" href="graph.html"><span>Entity Graphs &amp; Drift</span></a></li>
+          <li><a class="nav-link is-active" href="uf-integration.html" aria-current="page"><span>Using UFS with UF</span></a></li>
+          <li><a class="nav-link" href="projections.html"><span>PostgreSQL &amp; KuzuDB Views</span></a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group-title">Operations &amp; Reference</p>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="cluster.html"><span>Raft Clusters, Auth &amp; Ops</span></a></li>
+          <li><a class="nav-link" href="reference.html"><span>HTTP API &amp; CLI Reference</span></a></li>
+        </ul>
+      </div>
+      <hr class="nav-divider">
+      <div class="nav-group">
+        <p class="nav-group-title">Project &amp; Admin</p>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="admin.html"><span>BotBoard &amp; Surface Schematic</span><span class="nav-badge">Admin</span></a></li>
+        </ul>
+      </div>
+      <div class="sidebar-meta">
+        <p class="sidebar-meta-title">Percolation Suite</p>
+        <ul class="sidebar-meta-links">
+          <li><a href="https://percolation-labs.github.io/uf/">UF &mdash; Universal Functions</a></li>
+          <li><a href="https://percolation-labs.github.io/ufs/">UFS &mdash; Recollect Storage</a></li>
+          <li><a href="https://percolation-labs.github.io/ufd/">UFD &mdash; Decisions &amp; Agents</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main id="main" class="main-content">
+      <header class="page-head">
+        <p class="page-breadcrumb">Core Guides</p>
+        <h1>Using UFS with UF</h1>
+        <p class="page-lead">Turn on built-in bitemporal state in any UF project with one line in <code>uf.json</code>, then scale out to a remote UFS cluster without changing handlers.</p>
+      </header>
+
+      <section id="local-mode" class="doc-section">
+        <h2>1. Embedded Local Mode (<code>"recollect": "local"</code>)</h2>
+        <p>When you use UFS from a <a href="https://percolation-labs.github.io/uf/">UF</a> project, you do not need to manage <code>recollectd</code> manually. Add one line to <code>uf.json</code>:</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>uf.json</span><span class="code-lang">json</span></span>
+          </div>
+<pre><code>{
+  <span class="tok-str">"recollect"</span>: <span class="tok-str">"local"</span>
+}</code></pre>
+        </div>
+        <p>Run <code>uf setup</code> once on your machine to install <code>recollectd</code>. From then on, every <code>uf run</code>, <code>uf serve</code>, or <code>uf exec</code> automatically starts a project-local store in <code>.ufs/</code> using:</p>
+        <ul>
+          <li><code>--port 0</code> &mdash; ephemeral loopback port (no port conflicts between projects).</li>
+          <li><code>--endpoint-file</code> &mdash; atomic discovery file for concurrent CLI calls.</li>
+          <li><code>--lifeline</code> &amp; <code>--idle-shutdown-ms</code> &mdash; Unix-socket lifeline that shuts <code>recollectd</code> down cleanly once all UF processes exit.</li>
+        </ul>
+      </section>
+
+      <section id="ocaml-api" class="doc-section">
+        <h2>2. Reading &amp; Writing from UF Handlers</h2>
+        <p>Inside your UF project's <code>functions.ml</code>, use the typed <code>Recollect.Log</code> module:</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>functions.ml</span><span class="code-lang">OCaml</span></span>
+          </div>
+<pre><code><span class="tok-kw">type</span> <span class="tok-ty">note</span> = { content : <span class="tok-ty">string</span> } <span class="tok-attr">[@@deriving</span> yojson<span class="tok-attr">]</span>
+
+<span class="tok-kw">let</span> notes =
+  Recollect.Log.define <span class="tok-flag">~name</span>:<span class="tok-str">"notes"</span> <span class="tok-flag">~version</span>:<span class="tok-num">1</span>
+    <span class="tok-flag">~encode</span>:note_to_yojson <span class="tok-flag">~decode</span>:note_of_yojson ()
+
+<span class="tok-cm">(* Append with optional optimistic concurrency check: *)</span>
+<span class="tok-kw">let*</span> res = Recollect.Log.append notes <span class="tok-flag">~key</span>:<span class="tok-str">"general"</span> <span class="tok-flag">~expected_rev</span>:<span class="tok-num">0L</span> { content = <span class="tok-str">"Hello"</span> } <span class="tok-kw">in</span>
+...</code></pre>
+        </div>
+      </section>
+
+      <section id="remote-mode" class="doc-section">
+        <h2>3. Promote to a Remote UFS Server or Cluster</h2>
+        <p>When moving to production or sharing state across multiple UF replicas, point <code>uf.json</code> at your remote UFS URL and pass credentials via <code>UF_RECOLLECT_TOKEN</code>:</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>uf.json — remote UFS</span><span class="code-lang">json</span></span>
+          </div>
+<pre><code>{
+  <span class="tok-str">"recollect"</span>: {
+    <span class="tok-str">"url"</span>: <span class="tok-str">"https://ufs.internal.example.com"</span>,
+    <span class="tok-str">"namespace"</span>: <span class="tok-str">"prod"</span>
+  }
+}</code></pre>
+        </div>
+      </section>
+
+
+      <nav class="page-pager" aria-label="Guide pagination">
+        <a class="pager-link" href="graph.html">
+          <span class="pager-dir">&larr; Previous</span>
+          <span class="pager-title">Entity Graphs &amp; Drift</span>
+        </a>
+        <a class="pager-link is-next" href="projections.html">
+          <span class="pager-dir">Next &rarr;</span>
+          <span class="pager-title">PostgreSQL &amp; KuzuDB Views</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="on-this-page" aria-label="On this page">
+      <p class="toc-heading">On This Page</p>
+      <ul class="toc-list">
+        <li><a class="toc-link" href="#local-mode">1. Embedded Local Mode</a></li>
+        <li><a class="toc-link" href="#ocaml-api">2. Recollect.Log in OCaml</a></li>
+        <li><a class="toc-link" href="#remote-mode">3. Remote UFS</a></li>
+      </ul>
+    </aside>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span>Percolation Labs &middot; Recollect (UFS)</span>
+      <div class="footer-links">
+        <a href="quickstart.html">Quickstart</a>
+        <a href="graph.html">Entity Graphs</a>
+        <a href="reference.html">API Reference</a>
+        <a href="admin.html">Admin / BotBoard</a>
+        <a href="https://github.com/Percolation-Labs/ufs" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="site.js" defer></script>
+</body>
+</html>

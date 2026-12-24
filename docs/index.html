@@ -1,888 +1,257 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Recollect (UFS) — Universal Function Storage</title>
-  <meta name="description" content="Bitemporal record storage with cryptographic provenance, Raft consensus, and native reference-drift detection." />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="site.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Introduction &mdash; UFS (Recollect) Docs</title>
+  <meta name="description" content="Recollect (UFS) is an append-only bitemporal storage engine with entity graphs, atomic CAS batches, and embedded Raft consensus.">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;700;750&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+
   <script>
     (function () {
       try {
-        var t = localStorage.getItem("percolation-labs-theme");
-        if (t === "dark" || (!t && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches)) {
-          document.documentElement.setAttribute("data-theme", "dark");
+        if (localStorage.getItem('percolation-labs-theme') === 'dark') {
+          document.documentElement.setAttribute('data-theme', 'dark');
         }
       } catch (_) {}
     })();
   </script>
+  <link rel="stylesheet" href="site.css">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
 
-  <!-- Sticky Top Header -->
   <header class="site-header">
     <div class="header-inner">
-      <div class="brand-group">
-        <button id="mobile-menu-btn" class="mobile-menu-btn" type="button" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-            <line x1="3" y1="6" x2="21" y2="6" />
-            <line x1="3" y1="12" x2="21" y2="12" />
-            <line x1="3" y1="18" x2="21" y2="18" />
+      <div class="header-left">
+        <button
+          id="mobile-menu-btn"
+          class="icon-btn mobile-menu-btn"
+          type="button"
+          aria-label="Toggle navigation menu"
+          aria-controls="sidebar-toc"
+          aria-expanded="false"
+        >
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <path d="M3 5.5h14M3 10h14M3 14.5h14" stroke-linecap="round"/>
           </svg>
         </button>
-        <a class="brand" href="#overview">
-          <span>Recollect</span>
-          <span class="brand-sub">UFS</span>
+
+        <a class="brand" href="index.html">
+          <span class="brand-name">
+            <span class="brand-text-full">Percolation Labs</span>
+            <span class="brand-tag">UFS</span>
+          </span>
         </a>
       </div>
 
-      <nav class="eco-switcher" aria-label="Percolation Labs ecosystem">
-        <a class="eco-pill" href="https://percolation-labs.github.io/uf/">UF</a>
-        <a class="eco-pill is-active" href="https://percolation-labs.github.io/ufs/" aria-current="page">UFS</a>
-        <a class="eco-pill" href="https://percolation-labs.github.io/ufd/">UFD</a>
+      <nav class="suite-nav" aria-label="Percolation Labs documentation suite">
+        <a class="suite-pill" href="https://percolation-labs.github.io/uf/">UF</a>
+        <a class="suite-pill is-active" href="https://percolation-labs.github.io/ufs/" aria-current="page">UFS</a>
+        <a class="suite-pill" href="https://percolation-labs.github.io/ufd/">UFD</a>
       </nav>
 
-      <div class="header-actions">
-        <a class="header-link" href="https://github.com/Percolation-Labs/ufs" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z" />
+      <div class="header-right">
+        <a
+          class="icon-btn"
+          href="https://github.com/Percolation-Labs/ufs"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="View UFS on GitHub"
+        >
+          <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" clip-rule="evenodd" d="M10 1.8a8.2 8.2 0 0 0-2.59 15.98c.41.08.56-.18.56-.4v-1.42c-2.28.5-2.76-1.1-2.76-1.1-.37-.95-.91-1.2-.91-1.2-.75-.51.06-.5.06-.5.83.06 1.26.85 1.26.85.74 1.26 1.93.9 2.4.69.07-.53.29-.9.52-1.1-1.82-.21-3.74-.91-3.74-4.05 0-.9.32-1.63.84-2.2-.08-.21-.36-1.04.08-2.17 0 0 .69-.22 2.26.84a7.8 7.8 0 0 1 4.1 0c1.57-1.06 2.26-.84 2.26-.84.44 1.13.16 1.96.08 2.17.52.57.84 1.3.84 2.2 0 3.15-1.92 3.84-3.75 4.04.3.25.56.75.56 1.52v2.25c0 .22.15.48.57.4A8.2 8.2 0 0 0 10 1.8Z"/>
           </svg>
-          <span class="header-link-text">GitHub</span>
+          <span class="github-label">GitHub</span>
         </a>
-        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch theme" title="Switch theme">
-          <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+
+        <button
+          id="theme-toggle"
+          class="icon-btn theme-toggle"
+          type="button"
+          aria-label="Switch to dark theme"
+          title="Switch to dark theme"
+          aria-pressed="false"
+        >
+          <svg class="icon-moon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M16.5 12.2A6.8 6.8 0 0 1 7.8 3.5a6.8 6.8 0 1 0 8.7 8.7Z" stroke-linejoin="round"/>
           </svg>
-          <svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="5" />
-            <line x1="12" y1="1" x2="12" y2="3" />
-            <line x1="12" y1="21" x2="12" y2="23" />
-            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64" />
-            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78" />
-            <line x1="1" y1="12" x2="3" y2="12" />
-            <line x1="21" y1="12" x2="23" y2="12" />
-            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36" />
-            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
+          <svg class="icon-sun" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <circle cx="10" cy="10" r="3.5"/>
+            <path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" stroke-linecap="round"/>
           </svg>
         </button>
       </div>
     </div>
   </header>
 
-  <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
-
-  <div class="page-shell">
-    <!-- Sticky Left Sidebar TOC -->
-    <aside id="sidebar" class="sidebar" aria-label="Table of contents">
-      <div class="sidebar-eco-mobile" aria-label="Percolation Labs ecosystem">
-        <a class="eco-pill" href="https://percolation-labs.github.io/uf/">UF</a>
-        <a class="eco-pill is-active" href="https://percolation-labs.github.io/ufs/" aria-current="page">UFS</a>
-        <a class="eco-pill" href="https://percolation-labs.github.io/ufd/">UFD</a>
+  <div class="page-shell is-book">
+    <aside id="sidebar-toc" class="sidebar" aria-label="Documentation navigation">
+      <div class="nav-group">
+        <p class="nav-group-title">Getting Started</p>
+        <ul class="nav-list">
+          <li><a class="nav-link is-active" href="index.html" aria-current="page"><span>Introduction</span></a></li>
+          <li><a class="nav-link" href="quickstart.html"><span>Quickstart (5 min)</span></a></li>
+        </ul>
       </div>
-
-      <p class="sidebar-label">On this page</p>
-      <ul class="toc-list">
-        <li><a class="toc-link is-active" href="#overview">Overview &amp; Quickstart</a></li>
-        <li><a class="toc-link" href="#two-clocks">The Two Clocks</a></li>
-        <li><a class="toc-link" href="#api-walkthrough">API Walkthrough</a></li>
-        <li><a class="toc-link" href="#cluster-durability">Cluster Durability &amp; Proof</a></li>
-        <li><a class="toc-link" href="#projections">Downstream Projections</a></li>
-        <li><a class="toc-link" href="#botboard">BotBoard &amp; Surface Schematic</a></li>
-        <li><a class="toc-link" href="#deep-dives">Architecture &amp; Deep-Dives</a></li>
-      </ul>
-
+      <div class="nav-group">
+        <p class="nav-group-title">Core Guides</p>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="bitemporal.html"><span>Appends, CAS &amp; Time Travel</span></a></li>
+          <li><a class="nav-link" href="graph.html"><span>Entity Graphs &amp; Drift</span></a></li>
+          <li><a class="nav-link" href="uf-integration.html"><span>Using UFS with UF</span></a></li>
+          <li><a class="nav-link" href="projections.html"><span>PostgreSQL &amp; KuzuDB Views</span></a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group-title">Operations &amp; Reference</p>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="cluster.html"><span>Raft Clusters, Auth &amp; Ops</span></a></li>
+          <li><a class="nav-link" href="reference.html"><span>HTTP API &amp; CLI Reference</span></a></li>
+        </ul>
+      </div>
+      <hr class="nav-divider">
+      <div class="nav-group">
+        <p class="nav-group-title">Project &amp; Admin</p>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="admin.html"><span>BotBoard &amp; Surface Schematic</span><span class="nav-badge">Admin</span></a></li>
+        </ul>
+      </div>
       <div class="sidebar-meta">
-        <div class="sidebar-meta-row">
-          <span>Release</span>
-          <strong>v0.3.0</strong>
-        </div>
-        <div class="sidebar-meta-row">
-          <span>Core</span>
-          <strong>OCaml 5.4 + raft-rs</strong>
-        </div>
-        <div class="sidebar-meta-row">
-          <span>Digest</span>
-          <strong>BLAKE2B-256</strong>
-        </div>
-        <div class="sidebar-meta-row">
-          <span>Default Port</span>
-          <strong>7420 / 7520</strong>
-        </div>
+        <p class="sidebar-meta-title">Percolation Suite</p>
+        <ul class="sidebar-meta-links">
+          <li><a href="https://percolation-labs.github.io/uf/">UF &mdash; Universal Functions</a></li>
+          <li><a href="https://percolation-labs.github.io/ufs/">UFS &mdash; Recollect Storage</a></li>
+          <li><a href="https://percolation-labs.github.io/ufd/">UFD &mdash; Decisions &amp; Agents</a></li>
+        </ul>
       </div>
     </aside>
 
-    <!-- Main Documentation Content -->
-    <main id="main" class="content">
-      <!-- 1. Hero -->
-      <section id="overview" class="hero">
+    <main id="main" class="main-content">
+
+      <section id="what-is-ufs" class="hero">
         <div class="hero-inner">
-          <div class="hero-eyebrow">
-            <span class="hero-dot" aria-hidden="true"></span>
-            <span>Percolation Labs &middot; Universal Function Storage</span>
-          </div>
-          <h1>Recollect (UFS)</h1>
+          <span class="hero-kicker">
+            <span class="hero-kicker-dot" aria-hidden="true"></span>
+            Recollect (UFS) &middot; Developer Guide
+          </span>
+          <h1>Bitemporal storage, entity graphs, and Raft consensus in one binary.</h1>
           <p class="hero-lead">
-            Bitemporal record storage with cryptographic provenance, Raft consensus, and native reference-drift detection.
+            <strong>Recollect (UFS)</strong> is an append-only bitemporal record engine written in OCaml with embedded <code>tikv/raft-rs</code>. Run a single <code>recollectd</code> binary standalone, embed it inside <a href="https://percolation-labs.github.io/uf/">UF</a>, or replicate it across a Raft cluster &mdash; with a built-in Live Console and optional PostgreSQL / KuzuDB views.
           </p>
 
-          <div class="quickstart-pills">
-            <a class="qs-pill qs-pill--primary" href="https://github.com/Percolation-Labs/ufs/releases/tag/v0.3.0" target="_blank" rel="noopener noreferrer">
-              <span>Prebuilt Release</span>
-              <span class="qs-pill-badge">v0.3.0</span>
-            </a>
-            <a class="qs-pill" href="#install-commands">
-              <code>brew install --HEAD ./Formula/recollectd.rb</code>
-            </a>
-            <a class="qs-pill" href="#api-walkthrough">
-              <code>uf setup</code>
-              <span style="color: var(--muted); font-size: 0.78rem;">&middot; "recollect": "local"</span>
-            </a>
+          <div class="install-pill" role="region" aria-label="Quick start command">
+            <div class="install-pill-code">
+              <span class="install-prompt" aria-hidden="true">$</span>
+              <code id="install-cmd">recollectd --dir /tmp/recollect-data --port 7420</code>
+            </div>
+            <button class="copy-btn" type="button" data-copy-target="install-cmd" aria-label="Copy command"></button>
           </div>
 
-          <div id="install-commands" class="code-block">
-            <div class="code-header">
-              <span class="code-lang">sh &mdash; 60-second standalone start (built-in Live Bitemporal Console at GET /)</span>
-              <button class="copy-btn" type="button">Copy</button>
-            </div>
-            <pre><code><span class="tok-c"># Download darwin-arm64 / linux-x86_64 archive from v0.3.0, install via Homebrew, or build from source:</span>
-brew install --HEAD ./Formula/recollectd.rb
-
-<span class="tok-c"># Start standalone recollectd and open http://127.0.0.1:7420/ for the Live Bitemporal Console</span>
-recollectd --dir /tmp/recollect-data --port 7420</code></pre>
-          </div>
-
-          <div class="hero-stats">
-            <div>
-              <span class="hero-stat-label">Storage Model</span>
-              <span class="hero-stat-val">Append-Only Bitemporal</span>
-            </div>
-            <div>
-              <span class="hero-stat-label">Consensus</span>
-              <span class="hero-stat-val">5-Node tikv/raft-rs</span>
-            </div>
-            <div>
-              <span class="hero-stat-label">Verification</span>
-              <span class="hero-stat-val">CRC Chain + BLAKE2B-256</span>
-            </div>
-            <div>
-              <span class="hero-stat-label">Dependencies</span>
-              <span class="hero-stat-val">Zero External DBs</span>
-            </div>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="quickstart.html">Start the 5-Minute Quickstart &rarr;</a>
+            <a class="btn btn-secondary" href="https://github.com/Percolation-Labs/ufs/releases" target="_blank" rel="noopener noreferrer">Download Prebuilt Release</a>
           </div>
         </div>
       </section>
 
-      <!-- 2. The Two Clocks + Inline SVG Diagram -->
-      <section id="two-clocks" class="doc-section">
-        <p class="section-kicker">01 &middot; Bitemporal Semantics</p>
-        <h2>The Two Clocks (<code>known_at</code> &times; <code>valid_at</code>)</h2>
-        <p class="section-intro">
-          Every record in Recollect is an immutable, typed assertion naming the <code>schema</code> that interprets it and the <code>author</code> that asserted it. Rather than overwriting state in place, UFS separates <em>when a fact was recorded</em> from <em>when it was asserted to hold</em>—enabling retroactive corrections and exact point-in-time audits without mutating history.
+      <section id="mental-model" class="doc-section">
+        <h2>Why Recollect?</h2>
+        <p>
+          Most databases overwrite old values when you update a row. Recollect keeps an immutable, CRC-protected log of typed assertions and answers two questions about any entity:
+        </p>
+        <ul>
+          <li><strong>System time (<code>known_at</code>):</strong> What had we recorded as of log sequence number <code>N</code>?</li>
+          <li><strong>Valid time (<code>valid_at</code>):</strong> What was asserted to be true at timestamp <code>T</code>?</li>
+        </ul>
+        <p>
+          Every write can include compare-and-swap guards (<code>expected_rev</code>), atomic multi-entity batches, and pinned references to other entities &mdash; so Recollect automatically detects when a referenced entity changes or is retracted later.
         </p>
 
-        <div class="diagram-card">
-          <div class="diagram-header">
-            <span class="diagram-title">Bitemporal Plane: Transaction Time (<code>lsn</code>) vs. Valid Time (<code>valid_from_ms</code>..<code>valid_to_ms</code>)</span>
-            <div class="diagram-legend">
-              <span class="legend-item"><span class="legend-swatch" style="background: var(--accent-ink);"></span>Live frame interval</span>
-              <span class="legend-item"><span class="legend-swatch" style="background: var(--amber);"></span>Retroactive revision</span>
-              <span class="legend-item"><span class="legend-swatch" style="background: var(--rose);"></span>Drift / Retracted</span>
-            </div>
+        <details class="concept-box">
+          <summary>
+            <span class="concept-summary-left">
+              <span class="concept-pill">Concept</span>
+              <span>Assertions vs. mutable rows — the Recollect mental model</span>
+            </span>
+            <svg class="concept-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M5.5 7.5 10 12l4.5-4.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </summary>
+          <div class="concept-body">
+            
+<p>Every event stored in UFS names four things: the <strong>entity</strong> (<code>entity_type</code> + <code>key</code>), the <strong>schema</strong> that interprets it (e.g. <code>svc@1</code>), the <strong>author</strong> that wrote it, and its <strong>payload</strong> (plus optional typed graph <code>refs</code>).</p>
+<p>Because nothing is overwritten in place, you get an audit log, point-in-time reconstruction, drift detection, and continuous replay into downstream SQL or graph projections for free.</p>
+
           </div>
-
-          <svg class="diagram-svg" viewBox="0 0 820 350" role="img" aria-label="Bitemporal coordinate plane showing transaction time (known_at / lsn) on the vertical axis and valid time (valid_at) on the horizontal axis, illustrating retroactive updates without mutating earlier log frames.">
-            <defs>
-              <marker id="arrow-axis" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted)" />
-              </marker>
-            </defs>
-
-            <!-- Subtle grid lines -->
-            <g stroke="var(--border)" stroke-width="1" stroke-dasharray="3 4">
-              <line x1="120" y1="70" x2="770" y2="70" />
-              <line x1="120" y1="145" x2="770" y2="145" />
-              <line x1="120" y1="220" x2="770" y2="220" />
-              <line x1="260" y1="40" x2="260" y2="280" />
-              <line x1="460" y1="40" x2="460" y2="280" />
-              <line x1="660" y1="40" x2="660" y2="280" />
-            </g>
-
-            <!-- Axes -->
-            <g stroke="var(--muted)" stroke-width="1.5">
-              <line x1="120" y1="280" x2="780" y2="280" marker-end="url(#arrow-axis)" />
-              <line x1="120" y1="280" x2="120" y2="30" marker-end="url(#arrow-axis)" />
-            </g>
-
-            <!-- Axis Labels -->
-            <text x="450" y="330" text-anchor="middle" fill="var(--ink)" font-family="var(--font-mono)" font-size="12" font-weight="600">
-              VALID TIME (valid_at &middot; valid_from_ms .. valid_to_ms) &rarr;
-            </text>
-            <text x="32" y="160" text-anchor="middle" fill="var(--ink)" font-family="var(--font-mono)" font-size="12" font-weight="600" transform="rotate(-90 32 160)">
-              TRANSACTION TIME (known_at / lsn) &rarr;
-            </text>
-
-            <!-- X Ticks -->
-            <g fill="var(--muted)" font-family="var(--font-mono)" font-size="11" text-anchor="middle">
-              <text x="260" y="300">T1 (Fri 1500)</text>
-              <text x="460" y="300">T2 (Mon 2500)</text>
-              <text x="660" y="300">T3 (Tue 3500)</text>
-            </g>
-
-            <!-- Y Ticks -->
-            <g fill="var(--muted)" font-family="var(--font-mono)" font-size="11" text-anchor="end">
-              <text x="110" y="224">LSN 1</text>
-              <text x="110" y="149">LSN 2</text>
-              <text x="110" y="74">LSN 3</text>
-            </g>
-
-            <!-- LSN 1 Bar: service/billing rev 1 -->
-            <rect x="260" y="206" width="490" height="28" rx="6" fill="var(--accent-soft)" stroke="var(--accent-ink)" stroke-width="1.5" />
-            <circle cx="260" cy="220" r="4.5" fill="var(--accent-ink)" />
-            <text x="274" y="224" fill="var(--ink)" font-family="var(--font-mono)" font-size="11.5" font-weight="500">
-              service/billing rev=1 {"tier": 1}  [valid_from=T1, valid_to=null]
-            </text>
-
-            <!-- LSN 2 Bar: policy/sla rev 1 pinning billing@rev 1 -->
-            <rect x="260" y="131" width="490" height="28" rx="6" fill="var(--accent-soft)" stroke="var(--accent-ink)" stroke-width="1.5" />
-            <circle cx="260" cy="145" r="4.5" fill="var(--accent-ink)" />
-            <text x="274" y="149" fill="var(--ink)" font-family="var(--font-mono)" font-size="11.5" font-weight="500">
-              policy/sla rev=1  refs: governs &rarr; billing@rev=1 (pin_latest)
-            </text>
-
-            <!-- LSN 3 Bar: Retroactive update to service/billing rev 2 -->
-            <rect x="260" y="56" width="490" height="28" rx="6" fill="var(--amber-soft)" stroke="var(--amber)" stroke-width="1.5" />
-            <circle cx="260" cy="70" r="4.5" fill="var(--amber)" />
-            <text x="274" y="74" fill="var(--ink)" font-family="var(--font-mono)" font-size="11.5" font-weight="500">
-              service/billing rev=2 {"tier": 2}  (LSN 1 &amp; 2 stay immutable!)
-            </text>
-
-            <!-- Drift connector arrow from LSN 3 to LSN 2 -->
-            <path d="M 675 84 C 695 102, 695 114, 675 131" fill="none" stroke="var(--rose)" stroke-width="1.75" stroke-dasharray="4 3" />
-            <rect x="572" y="95" width="194" height="22" rx="4" fill="var(--surface)" stroke="var(--rose)" stroke-width="1.2" />
-            <text x="669" y="110" text-anchor="middle" fill="var(--rose)" font-family="var(--font-mono)" font-size="10.5" font-weight="600">
-              obs: changed (cited=1 &rarr; 2)
-            </text>
-
-            <!-- Query Crosshair A: (known_at=2, valid_at=T1) -->
-            <circle cx="340" cy="145" r="6" fill="var(--surface)" stroke="var(--accent-ink)" stroke-width="2.5" />
-            <rect x="134" y="164" width="218" height="34" rx="5" fill="var(--surface)" stroke="var(--border)" stroke-width="1.2" />
-            <text x="144" y="179" fill="var(--accent-ink)" font-family="var(--font-mono)" font-size="10.5" font-weight="600">
-              Query A (known_at=2, valid_at=T1)
-            </text>
-            <text x="144" y="192" fill="var(--muted)" font-family="var(--font-mono)" font-size="10">
-              billing@rev 1 &middot; 0 drift &middot; hash #a41f..
-            </text>
-
-            <!-- Query Crosshair B: (known_at=3, valid_at=T1) -->
-            <circle cx="340" cy="70" r="6" fill="var(--surface)" stroke="var(--amber)" stroke-width="2.5" />
-            <rect x="134" y="14" width="246" height="34" rx="5" fill="var(--surface)" stroke="var(--border)" stroke-width="1.2" />
-            <text x="144" y="29" fill="var(--amber)" font-family="var(--font-mono)" font-size="10.5" font-weight="600">
-              Query B (known_at=3, valid_at=T1)
-            </text>
-            <text x="144" y="42" fill="var(--muted)" font-family="var(--font-mono)" font-size="10">
-              billing@rev 2 &middot; 1 changed &middot; hash #9c7e..
-            </text>
-          </svg>
-        </div>
-
-        <div class="clock-grid">
-          <div class="info-card">
-            <span class="card-tag">known_at &middot; LSN</span>
-            <h3>Transaction Time</h3>
-            <p>
-              Monotonic log sequence number assigned on durable commit. Querying at an earlier <code>known_at</code> reproduces the exact world the system had recorded at that instant—even after later corrections arrive.
-            </p>
-          </div>
-          <div class="info-card">
-            <span class="card-tag">valid_at &middot; ms</span>
-            <h3>Valid Time &amp; Retractions</h3>
-            <p>
-              Each frame carries <code>valid_from_ms</code> and optional <code>valid_to_ms</code>. Retroactive facts, <code>tombstone</code> endings, and <code>retract</code> frames append new log entries with explicit <code>policy=reappear</code> or <code>policy=suppress</code> semantics.
-            </p>
-          </div>
-          <div class="info-card">
-            <span class="card-tag">BLAKE2B-256</span>
-            <h3>Cryptographic Provenance</h3>
-            <p>
-              Every frame chains <code>header_crc</code>, <code>payload_crc</code>, <code>prev_frame_crc</code>, and <code>chain_crc</code> on disk (<code>/v1/verify</code>). Every reconstructed snapshot emits a deterministic <code>canonical_hash</code> for byte-for-byte parity checks.
-            </p>
-          </div>
-        </div>
+        </details>
       </section>
 
-      <!-- 3. Interactive API Walkthrough Tabs -->
-      <section id="api-walkthrough" class="doc-section">
-        <p class="section-kicker">02 &middot; HTTP Surface</p>
-        <h2>Interactive API Walkthrough</h2>
-        <p class="section-intro">
-          Recollect exposes a compact JSON/NDJSON HTTP API on port <code>7420</code> with retry idempotency (<code>request_id</code>), conditional writes, bidirectional graph traversal, and embedded lifecycle primitives for UF.
-        </p>
-
-        <div class="tabs-shell" data-tabs>
-          <div class="tablist" role="tablist" aria-label="Recollect API walkthrough">
-            <button class="tab-btn" role="tab" id="tab-cas" aria-selected="true" aria-controls="panel-cas" tabindex="0">
-              Atomic CAS &amp; pin_latest
-            </button>
-            <button class="tab-btn" role="tab" id="tab-graph" aria-selected="false" aria-controls="panel-graph" tabindex="-1">
-              Graph &amp; Drift Observations
-            </button>
-            <button class="tab-btn" role="tab" id="tab-reconstruct" aria-selected="false" aria-controls="panel-reconstruct" tabindex="-1">
-              Reconstruct, Replay &amp; Keys
-            </button>
-            <button class="tab-btn" role="tab" id="tab-embedded" aria-selected="false" aria-controls="panel-embedded" tabindex="-1">
-              Embedded UF Mode
-            </button>
-          </div>
-
-          <!-- Tab 1: Atomic CAS & pin_latest -->
-          <div class="tab-panel" role="tabpanel" id="panel-cas" aria-labelledby="tab-cas">
-            <div class="tab-panel-head">
-              <h3>All-or-Nothing Batches with Server-Side Reference Pinning</h3>
-              <span class="endpoint-badge">POST /v1/append-batch</span>
-            </div>
-            <p>
-              Guard writes with per-event <code>expected_rev</code> or <code>expected_lsn</code> compare-and-swap checks. With <code>"atomic": true</code>, if any precondition fails the entire batch rejects with <code>409 Conflict</code>. Setting <code>"pin_latest": true</code> on a ref resolves the target's exact revision server-side—including entities created earlier in the same batch.
-            </p>
-            <div class="code-block">
-              <div class="code-header">
-                <span class="code-lang">sh &mdash; Atomic creation + intra-batch pin_latest</span>
-                <button class="copy-btn" type="button">Copy</button>
-              </div>
-              <pre><code><span class="tok-c"># Create service/billing (CAS expected_rev=0) and policy/sla pinned to its latest rev</span>
-curl -sS -X POST http://127.0.0.1:7420/v1/append-batch \
-  -H <span class="tok-s">'Content-Type: application/json'</span> \
-  -d <span class="tok-s">'{
-    "atomic": true,
-    "events": [
-      {
-        "schema": "svc@1",
-        "author": "cli:quickstart",
-        "entity_type": "service",
-        "key": "billing",
-        "expected_rev": 0,
-        "payload": {"tier": 1}
-      },
-      {
-        "schema": "pol@1",
-        "author": "cli:quickstart",
-        "entity_type": "policy",
-        "key": "sla",
-        "payload": {"ms": 50},
-        "refs": [
-          {
-            "edge_kind": "governs",
-            "target_type": "service",
-            "target_key": "billing",
-            "pin_latest": true
-          }
-        ]
-      }
-    ]
-  }'</span>
-
-<span class="tok-c"># Later update service/billing from rev 1 -&gt; rev 2 (creating pin drift against policy/sla)</span>
-curl -sS -X POST http://127.0.0.1:7420/v1/append \
-  -H <span class="tok-s">'Content-Type: application/json'</span> \
-  -d <span class="tok-s">'{
-    "schema": "svc@1",
-    "author": "cli:quickstart",
-    "entity_type": "service",
-    "key": "billing",
-    "expected_rev": 1,
-    "payload": {"tier": 2}
-  }'</span></code></pre>
-            </div>
-            <div class="callout">
-              <strong>Retry idempotency:</strong> Supply a deterministic <code>request_id</code> on any append. Replaying the same <code>request_id</code> with the same payload returns <code>200 OK</code> with <code>"deduplicated": true</code> and the original LSN; mutating the payload returns <code>409 Conflict</code>.
-            </div>
-          </div>
-
-          <!-- Tab 2: Graph & Drift Observations -->
-          <div class="tab-panel" role="tabpanel" id="panel-graph" aria-labelledby="tab-graph" hidden>
-            <div class="tab-panel-head">
-              <h3>Bidirectional Traversal &amp; Native Reference-Drift Detection</h3>
-              <span class="endpoint-badge">GET /v1/graph</span>
-            </div>
-            <p>
-              Walk outgoing, incoming, or bidirectional neighborhoods directly on the bitemporal log (<code>direction=out|in|both</code>, <code>depth=N</code>, optional <code>edge_kind</code> filter and <code>known_at</code>/<code>valid_at</code> coordinates). Whenever a pinned citation diverges from its target, <code>ref_observations</code> surfaces the exact discrepancy.
-            </p>
-            <div class="code-block">
-              <div class="code-header">
-                <span class="code-lang">sh &mdash; Query neighborhood and drift observations</span>
-                <button class="copy-btn" type="button">Copy</button>
-              </div>
-              <pre><code>curl -sS <span class="tok-s">'http://127.0.0.1:7420/v1/graph?type=policy&amp;key=sla&amp;direction=out&amp;depth=2'</span></code></pre>
-            </div>
-            <div class="code-block">
-              <div class="code-header">
-                <span class="code-lang">json &mdash; Response excerpt showing ref_observations</span>
-                <button class="copy-btn" type="button">Copy</button>
-              </div>
-              <pre><code>{
-  <span class="tok-k">"lineage"</span>: <span class="tok-s">"uf-local-01"</span>,
-  <span class="tok-k">"known_at"</span>: <span class="tok-n">3</span>,
-  <span class="tok-k">"canonical_hash"</span>: <span class="tok-s">"7b4d...f90c"</span>,
-  <span class="tok-k">"found"</span>: <span class="tok-n">true</span>,
-  <span class="tok-k">"direction"</span>: <span class="tok-s">"out"</span>,
-  <span class="tok-k">"edges"</span>: [
-    {
-      <span class="tok-k">"src_type"</span>: <span class="tok-s">"policy"</span>, <span class="tok-k">"src_key"</span>: <span class="tok-s">"sla"</span>, <span class="tok-k">"src_rev"</span>: <span class="tok-n">1</span>,
-      <span class="tok-k">"edge_kind"</span>: <span class="tok-s">"governs"</span>,
-      <span class="tok-k">"dst_type"</span>: <span class="tok-s">"service"</span>, <span class="tok-k">"dst_key"</span>: <span class="tok-s">"billing"</span>, <span class="tok-k">"dst_rev"</span>: <span class="tok-n">1</span>
-    }
-  ],
-  <span class="tok-k">"ref_observations"</span>: [
-    {
-      <span class="tok-k">"source_type"</span>: <span class="tok-s">"policy"</span>, <span class="tok-k">"source_key"</span>: <span class="tok-s">"sla"</span>, <span class="tok-k">"source_rev"</span>: <span class="tok-n">1</span>,
-      <span class="tok-k">"edge_kind"</span>: <span class="tok-s">"governs"</span>,
-      <span class="tok-k">"target_type"</span>: <span class="tok-s">"service"</span>, <span class="tok-k">"target_key"</span>: <span class="tok-s">"billing"</span>,
-      <span class="tok-k">"status"</span>: <span class="tok-s">"changed"</span>,
-      <span class="tok-k">"cited_rev"</span>: <span class="tok-n">1</span>,
-      <span class="tok-k">"current_rev"</span>: <span class="tok-n">2</span>
-    }
-  ]
-}</code></pre>
-            </div>
-            <div class="callout">
-              <strong>Observation statuses:</strong> <code>changed</code> (target advanced past <code>cited_rev</code>), <code>retracted</code> (cited frame at <code>cited_lsn</code> was retracted), <code>unavailable</code> (target absent or tombstoned at slice), and <code>outside_coverage</code> (target outside local stream scope). UFS reports drift objectively; applications decide what action to take.
-            </div>
-          </div>
-
-          <!-- Tab 3: Bitemporal Reconstruct, Replay & Keys -->
-          <div class="tab-panel" role="tabpanel" id="panel-reconstruct" aria-labelledby="tab-reconstruct" hidden>
-            <div class="tab-panel-head">
-              <h3>Point-in-Time Snapshots, Ordered Replay &amp; Key Discovery</h3>
-              <span class="endpoint-badge">GET /v1/reconstruct &middot; /v1/replay &middot; /v1/keys</span>
-            </div>
-            <p>
-              Reconstruct the entire relational and graph view at any <code>(known_at, valid_at)</code> coordinate (accelerated by durable checkpoints and snapshot delta caching), stream committed frames in strict LSN order for downstream projectors, or enumerate keys by type and prefix.
-            </p>
-            <div class="code-block">
-              <div class="code-header">
-                <span class="code-lang">sh &mdash; Reconstruct, replay, keys, and on-disk BLAKE2B-256 verify</span>
-                <button class="copy-btn" type="button">Copy</button>
-              </div>
-              <pre><code><span class="tok-c"># 1. Reconstruct full state at (known_at=2, valid_at=1700000000000)</span>
-<span class="tok-c">#    Returns canonical_hash, rows, edges, ref_observations, cache_source, checkpoint_used</span>
-curl -sS <span class="tok-s">'http://127.0.0.1:7420/v1/reconstruct?known_at=2&amp;valid_at=1700000000000&amp;policy=reappear'</span>
-
-<span class="tok-c"># 2. Stream committed frames strictly after LSN 0 (JSON or newline-delimited NDJSON)</span>
-curl -sS <span class="tok-s">'http://127.0.0.1:7420/v1/replay?after_lsn=0&amp;limit=1000&amp;format=ndjson'</span>
-
-<span class="tok-c"># 3. List keys by entity_type and prefix (returns latest_rev and latest_lsn)</span>
-curl -sS <span class="tok-s">'http://127.0.0.1:7420/v1/keys?type=service&amp;prefix=bill&amp;limit=100'</span>
-
-<span class="tok-c"># 4. Inspect a single entity (latest or bitemporal) and verify full disk chain</span>
-curl -sS <span class="tok-s">'http://127.0.0.1:7420/v1/entity?type=service&amp;key=billing&amp;known_at=2'</span>
-curl -sS <span class="tok-s">'http://127.0.0.1:7420/v1/verify'</span></code></pre>
-            </div>
-          </div>
-
-          <!-- Tab 4: Embedded UF Mode -->
-          <div class="tab-panel" role="tabpanel" id="panel-embedded" aria-labelledby="tab-embedded" hidden>
-            <div class="tab-panel-head">
-              <h3>Zero-Config Daemon Lifecycle Managed by UF</h3>
-              <span class="endpoint-badge">--port 0 --endpoint-file --lifeline</span>
-            </div>
-            <p>
-              Add <code>"recollect": "local"</code> to your UF project's <code>uf.json</code>. UF spawns a local <code>recollectd</code> on an ephemeral port, reads the atomically published endpoint file, exports <code>UF_RECOLLECT_URL</code> to functions, and holds a Unix-socket lifeline so the daemon shuts down cleanly after <code>--idle-shutdown-ms</code> (default <code>5000</code>&nbsp;ms) once all clients disconnect.
-            </p>
-            <div class="code-block">
-              <div class="code-header">
-                <span class="code-lang">json &mdash; uf.json</span>
-                <button class="copy-btn" type="button">Copy</button>
-              </div>
-              <pre><code>{
-  <span class="tok-k">"recollect"</span>: <span class="tok-s">"local"</span>
-}</code></pre>
-            </div>
-            <div class="code-block">
-              <div class="code-header">
-                <span class="code-lang">sh &mdash; Exact embedded flags invoked by UF (and optional grants auth)</span>
-                <button class="copy-btn" type="button">Copy</button>
-              </div>
-              <pre><code><span class="tok-c"># Embedded mode with ephemeral port, atomic endpoint discovery, and Unix lifeline</span>
-recollectd \
-  --dir .uf/recollect-data \
-  --port 0 \
-  --endpoint-file .uf/recollect.endpoint.json \
-  --lifeline .uf/recollect.lifeline.sock \
-  --idle-shutdown-ms 5000
-
-<span class="tok-c"># Optional: UF-compatible HS256 grants auth with dedicated admin listener</span>
-export UF_SECRET=<span class="tok-s">'0123456789abcdef0123456789abcdef'</span>
-recollectd --dir /tmp/recollect-data --port 7420 --admin-port 7421 --auth-mode dev-hs256</code></pre>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 4. Cluster Durability & Proof -->
-      <section id="cluster-durability" class="doc-section">
-        <p class="section-kicker">03 &middot; Fault Tolerance &amp; Evidence</p>
-        <h2>Cluster Durability &amp; Proof</h2>
-        <p class="section-intro">
-          Recollect pairs a pure-OCaml storage engine with embedded <code>tikv/raft-rs</code> consensus via <code>raft-rs-ffi</code>. Every durability claim is backed by reproducible tests across deterministic simulation, real-disk crash recovery, live 5-process clusters, and 5-pod Kubernetes <code>kind</code> StatefulSets.
-        </p>
-
-        <div class="proof-grid">
-          <div class="proof-card">
-            <div class="proof-head">
-              <h3>5-Node <code>tikv/raft-rs</code> Consensus</h3>
-              <span class="proof-metric">raft-rs-ffi</span>
-            </div>
-            <p>
-              Replicates every committed frame across peers (<code>--raft-id</code>, <code>--raft-peers</code>, <code>--raft-lineage</code>) with linearizable <code>ReadIndex</code> barriers, transparent follower write forwarding, quorum-aware <code>GET /ready</code> probes, and built-in OTLP metrics &amp; traces (<code>/v1/otel/*</code>).
-            </p>
-          </div>
-
-          <div class="proof-card">
-            <div class="proof-head">
-              <h3>Auto-Checkpoint &amp; Graceful Drain</h3>
-              <span class="proof-metric">--checkpoint-every</span>
-            </div>
-            <p>
-              <code>--checkpoint-every N</code> persists durable checkpoints automatically and prunes older snapshots via <code>--keep-checkpoints K</code>. On <code>SIGINT</code>/<code>SIGTERM</code>, <code>--drain-ms</code> transfers Raft leadership cleanly before closing sockets and storage.
-            </p>
-          </div>
-
-          <div class="proof-card">
-            <div class="proof-head">
-              <h3><code>kill -9</code> Torn-Tail Recovery</h3>
-              <span class="proof-metric">CRC32C + BLAKE2B</span>
-            </div>
-            <p>
-              CRC32C Raft WAL entries, atomic <code>Disk_meta</code> v4 cursors, and chained segment CRCs truncate uncommited torn tails safely on restart while failing closed on committed-byte corruption. All 5 nodes prove byte-for-byte parity on <code>/v1/verify</code>.
-            </p>
-          </div>
-
-          <div class="proof-card">
-            <div class="proof-head">
-              <h3>Strict Codebase Discipline</h3>
-              <span class="proof-metric">185 sources &le; 300L</span>
-            </div>
-            <p>
-              <code>test_source_limits.exe</code> enforces the 300-line engineering ceiling across all 185 OCaml source files with zero orphaned library modules—keeping storage, Raft consensus, reconstruction, and HTTP surfaces small and auditable.
-            </p>
-          </div>
-
-          <div class="proof-card proof-card--wide">
-            <div class="proof-head">
-              <h3>Adversarial Partition &amp; Break-Test Suite</h3>
-              <span class="proof-metric">6 Continuous Invariants</span>
-            </div>
-            <p>
-              <code>recollect_raft --suite adversary</code> and <code>test_raft_break</code> hammer live 5-node clusters with concurrent writers while a nemesis injects asymmetric partitions, leader isolation, 20% packet loss, 15% duplication, 300&nbsp;ms node pauses, leader transfers, and forced snapshots—continuously asserting:
-            </p>
-            <ul class="invariant-list">
-              <li><strong>1. Lineage Unity</strong>Every committed receipt echoes the single cluster lineage.</li>
-              <li><strong>2. Unique LSNs</strong>Bijective mapping between committed <code>request_id</code> and LSN.</li>
-              <li><strong>3. UF Retry Contract</strong>Only <code>200 OK</code> or <code>503</code> under faults—never <code>3xx</code>/<code>4xx</code> non-leader errors.</li>
-              <li><strong>4. Cross-Node Idempotency</strong>Replay returns <code>deduplicated=true</code>; payload mutation returns <code>409</code>.</li>
-              <li><strong>5. Linearizable Reads</strong><code>ReadIndex</code> returns <code>lsn &gt;= ack_lsn</code> or <code>503</code>—never stale state.</li>
-              <li><strong>6. Full Convergence</strong>Healed nodes converge to identical <code>(records, last_lsn, blake2b_256)</code>.</li>
-            </ul>
-          </div>
-        </div>
-      </section>
-
-      <!-- 5. Optional Downstream Projections -->
-      <section id="projections" class="doc-section">
-        <p class="section-kicker">04 &middot; Droppable Views</p>
-        <h2>Optional Downstream Projections</h2>
-        <p class="section-intro">
-          Core UFS stays pure OCaml + <code>raft-rs-ffi</code> with zero external database dependencies. Because Recollect is the durable system of record, any downstream SQL or graph projection is a <strong>100% droppable view</strong> that can be rebuilt from LSN&nbsp;<code>0</code>.
-        </p>
-
-        <div class="tabs-shell" data-tabs>
-          <div class="tablist" role="tablist" aria-label="Downstream projections">
-            <button class="tab-btn" role="tab" id="tab-pg" aria-selected="true" aria-controls="panel-pg" tabindex="0">
-              PostgreSQL Continuous Feed
-            </button>
-            <button class="tab-btn" role="tab" id="tab-kuzu" aria-selected="false" aria-controls="panel-kuzu" tabindex="-1">
-              KuzuDB Temporal Graph
-            </button>
-          </div>
-
-          <!-- PostgreSQL Projection -->
-          <div class="tab-panel" role="tabpanel" id="panel-pg" aria-labelledby="tab-pg">
-            <div class="tab-panel-head">
-              <h3>Cursor-Fenced Continuous Delta Feed into <code>recollect.*</code></h3>
-              <span class="endpoint-badge">applications/postgres/</span>
-            </div>
-            <p>
-              <code>recollect_project</code> tails <code>GET /v1/replay?after_lsn=N&amp;limit=M</code> and emits one atomic <code>BEGIN; ... COMMIT;</code> SQL transaction per batch into the <code>recollect</code> schema (configurable via <code>--schema</code> / <code>PG_SCHEMA</code>), updating row projections and the feed cursor atomically.
-            </p>
-
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Schema Object</th>
-                    <th>Role in <code>recollect.*</code></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td><code>recollect.entities</code></td>
-                    <td>Unified latest-state table across all entity types with monotonic LSN fencing (<code>WHERE lsn &lt; EXCLUDED.lsn</code>).</td>
-                  </tr>
-                  <tr>
-                    <td><code>recollect.&lt;entity_type&gt;</code></td>
-                    <td>Clean per-type tables (e.g. <code>recollect.agent</code>, <code>recollect.message</code>) ready for domain SQL views on <code>payload_text::jsonb</code>.</td>
-                  </tr>
-                  <tr>
-                    <td><code>recollect.refs</code></td>
-                    <td>Relational graph-edge view projecting typed <code>refs</code> citations across entities.</td>
-                  </tr>
-                  <tr>
-                    <td><code>recollect.feed_log</code></td>
-                    <td>Immutable audit table recording applied <code>Live</code>, <code>Tombstone</code>, and <code>Retract</code> frames.</td>
-                  </tr>
-                  <tr>
-                    <td><code>recollect.feed_cursor</code></td>
-                    <td>Lineage-bound cursor updated in the exact same transaction as the row mutations.</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            <div class="code-block">
-              <div class="code-header">
-                <span class="code-lang">sh &mdash; Continuous feed with reconnect backoff &amp; full rebuild from LSN 0</span>
-                <button class="copy-btn" type="button">Copy</button>
-              </div>
-              <pre><code><span class="tok-c"># Run continuous delta feed into PostgreSQL with automatic reconnect backoff</span>
-DATABASE_URL=postgres://user:pass@localhost/app \
-  RECOLLECT_PROJECT=_build/default/applications/postgres/recollect_project.exe \
-  applications/postgres/apply_feed.sh
-
-<span class="tok-c"># Drop and rebuild the entire PostgreSQL projection deterministically from LSN 0</span>
-recollect_project \
-  --url http://127.0.0.1:7420 \
-  --rebuild --limit 256 \
-  --out /tmp/recollect_rebuild.sql \
-  --feed-cursor /tmp/recollect_feed_cursor.json</code></pre>
-            </div>
-          </div>
-
-          <!-- KuzuDB Projection -->
-          <div class="tab-panel" role="tabpanel" id="panel-kuzu" aria-labelledby="tab-kuzu" hidden>
-            <div class="tab-panel-head">
-              <h3>Typed Node/Rel Exports &amp; Multi-Hop Cypher Forensics</h3>
-              <span class="endpoint-badge">applications/kuzu/</span>
-            </div>
-            <p>
-              <code>recollect_kuzu</code> consumes any point-in-time <code>GET /v1/reconstruct?known_at=K&amp;valid_at=V</code> snapshot and emits typed CSVs plus an executable <code>load.cypher</code> script—automatically promoting scalar JSON payload fields into native <code>p_*</code> KuzuDB columns (<code>INT64</code>, <code>BOOL</code>, <code>STRING</code>).
-            </p>
-
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Exported Artifact</th>
-                    <th>Contents</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <td><code>nodes_&lt;entity_type&gt;.csv</code></td>
-                    <td>Base Recollect columns (<code>key</code>, <code>rev</code>, <code>lsn</code>, <code>valid_from_ms</code>, <code>valid_to_ms</code>) plus promoted typed <code>p_&lt;field&gt;</code> payload columns.</td>
-                  </tr>
-                  <tr>
-                    <td><code>rel_&lt;edge_kind&gt;__*.csv</code></td>
-                    <td>Multi-pair relationship tables enabling variable-length Cypher traversals like <code>-[:depends_on* SHORTEST 1..5]-&gt;</code>.</td>
-                  </tr>
-                  <tr>
-                    <td><code>observations.csv</code></td>
-                    <td>Populates <code>recollect_ref_observations</code> with all <code>changed</code>, <code>retracted</code>, <code>unavailable</code>, and <code>outside_coverage</code> drift findings.</td>
-                  </tr>
-                  <tr>
-                    <td><code>snapshot_meta.csv</code> &amp; <code>load.cypher</code></td>
-                    <td>Pins the KuzuDB instance to Recollect's <code>lineage</code>, <code>known_at</code>, <code>valid_at</code>, and <code>canonical_hash</code>.</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            <div class="code-block">
-              <div class="code-header">
-                <span class="code-lang">sh &mdash; Export a historical (known_at, valid_at) slice and run Cypher forensics</span>
-                <button class="copy-btn" type="button">Copy</button>
-              </div>
-              <pre><code><span class="tok-c"># Export a retroactive bitemporal snapshot to typed CSVs + load.cypher</span>
-dune exec applications/kuzu/recollect_kuzu.exe -- \
-  --url http://127.0.0.1:7420 --known-at <span class="tok-s">"$T2_CRISIS_LSN"</span> --valid-at 1500 \
-  --out-dir /tmp/kuzu-t2
-
-<span class="tok-c"># Load into embedded KuzuDB and execute the 6-query forensics suite</span>
-uv run --with kuzu python3 applications/kuzu/load_kuzu.py \
-  --bundle /tmp/kuzu-t2 --db /tmp/kuzu-db/forensics.kuzu --fresh --forensics</code></pre>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 6. BotBoard & Surface Schematic -->
-      <section id="botboard" class="doc-section">
-        <p class="section-kicker">05 &middot; Surface Engineering &amp; Coordination</p>
-        <h2>BotBoard &amp; Surface Schematic</h2>
-        <p class="section-intro">
-          Recollect is engineered with <strong>surface engineering</strong> and coordinated through <a href="https://github.com/Percolation-Labs/BotBoard" target="_blank" rel="noopener noreferrer">BotBoard</a>. The viewer below reads public artifacts directly from <code>docs/botboard/</code>—rendering the live module &amp; surface-crossing schematic from <code>docs/botboard/schematic.json</code> (or a dropped-in <code>schematic.svg</code>) alongside an optional static board snapshot slot.
-        </p>
-
-        <div class="tabs-shell" data-tabs>
-          <div class="tablist" role="tablist" aria-label="BotBoard artifact viewer">
-            <button class="tab-btn" role="tab" id="tab-bb-schematic" aria-selected="true" aria-controls="panel-bb-schematic" tabindex="0">
-              Surface Schematic
-            </button>
-            <button class="tab-btn" role="tab" id="tab-bb-snapshot" aria-selected="false" aria-controls="panel-bb-snapshot" tabindex="-1">
-              Board Snapshot Slot
-            </button>
-          </div>
-
-          <!-- Tab 1: Surface Schematic -->
-          <div class="tab-panel" role="tabpanel" id="panel-bb-schematic" aria-labelledby="tab-bb-schematic">
-            <div class="bb-toolbar">
-              <span id="bb-schematic-source" class="bb-status-pill">Source: docs/botboard/schematic.json &middot; 256 tracked files</span>
-              <button id="bb-reset-btn" class="bb-reset-btn" type="button" hidden>Reset selection</button>
-            </div>
-
-            <div id="bb-schematic-canvas" class="bb-canvas-wrap" aria-live="polite">
-              <p style="margin: 0; color: var(--muted); font-size: 0.88rem;">Loading surface schematic&hellip;</p>
-            </div>
-
-            <div id="bb-inspector" class="bb-inspector" aria-live="polite">
-              <div class="bb-inspector-head">
-                <h3 class="bb-inspector-title">Select any module in the schematic</h3>
-                <div class="bb-inspector-meta">
-                  <span class="endpoint-badge">Click or press Enter on a box</span>
-                </div>
-              </div>
-              <p style="margin: 0; font-size: 0.88rem; color: var(--muted);">
-                Highlight directed surface crossings, inspect each module's <code>.botboard/project.json</code> file count, boundary obligations, and published <code>.mli</code> contracts. Dropping a custom <code>docs/botboard/schematic.svg</code> into the repo automatically switches this panel to render it.
-              </p>
-            </div>
-          </div>
-
-          <!-- Tab 2: Board Snapshot Slot -->
-          <div class="tab-panel" role="tabpanel" id="panel-bb-snapshot" aria-labelledby="tab-bb-snapshot" hidden>
-            <div id="bb-snapshot-mount">
-              <div class="bb-empty-card">
-                <span class="card-tag">docs/botboard/board.html &middot; Ready-to-Drop Slot</span>
-                <h3>Publish a Static BotBoard Snapshot</h3>
-                <p>
-                  No static board export is currently committed at <code>docs/botboard/board.html</code> (private board messages stay out of public docs by default). When you want to publish a curated public board view alongside this site, export it directly into <code>docs/botboard/board.html</code> and this tab will automatically embed it in a sandboxed iframe with a full-screen link.
-                </p>
-                <div class="code-block">
-                  <div class="code-header">
-                    <span class="code-lang">sh &mdash; Inspect local BotBoard state or export a static snapshot</span>
-                    <button class="copy-btn" type="button">Copy</button>
-                  </div>
-                  <pre><code><span class="tok-c"># Inspect active cards, claims, and design agreements on the botboard branch</span>
-bb board status
-
-<span class="tok-c"># Export a static HTML snapshot into the docs/botboard/ artifact slot</span>
-bb board export docs/botboard/board.html</code></pre>
-                </div>
-                <div class="bb-empty-actions">
-                  <a class="qs-pill qs-pill--primary" href="https://github.com/Percolation-Labs/BotBoard" target="_blank" rel="noopener noreferrer">
-                    <span>Explore BotBoard on GitHub</span>
-                    <span aria-hidden="true">&nearr;</span>
-                  </a>
-                  <a class="qs-pill" href="https://github.com/Percolation-Labs/ufs/blob/main/.botboard/project.json" target="_blank" rel="noopener noreferrer">
-                    <code>.botboard/project.json</code>
-                  </a>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 7. Architecture & Deep-Dive Links -->
-      <section id="deep-dives" class="doc-section">
-        <p class="section-kicker">06 &middot; Reference &amp; Specifications</p>
-        <h2>Architecture &amp; Deep-Dive Links</h2>
-        <p class="section-intro">
-          Explore the complete architectural monograph, formal interface contracts, distributed test playbooks, cost baselines, and engineering culture documents.
-        </p>
-
-        <div class="link-grid">
-          <a class="deep-card deep-card--featured" href="recollect-architecture.html">
-            <div class="deep-card-top">
-              <span class="deep-card-path">docs/recollect-architecture.html &middot; Local</span>
-              <span class="deep-card-arrow" aria-hidden="true">&nearr;</span>
-            </div>
-            <h3>Architecture Monograph</h3>
-            <p>Interactive long-form design proposal covering scope, storage boundaries, illustrative temporal traces, and delivery gates.</p>
+      <section id="choose-path" class="doc-section">
+        <h2>Choose Where to Start</h2>
+        <div class="card-grid">
+          <a class="card card-link" href="quickstart.html">
+            <span class="card-tag">5 minutes</span>
+            <h4>Quickstart</h4>
+            <p>Download <code>recollectd</code>, open the Live Bitemporal Console, append your first records, and run a time-travel query.</p>
+            <span class="card-arrow">Start Quickstart &rarr;</span>
           </a>
-
-          <a class="deep-card" href="https://github.com/Percolation-Labs/ufs/blob/main/docs/system-elements.md" target="_blank" rel="noopener noreferrer">
-            <div class="deep-card-top">
-              <span class="deep-card-path">docs/system-elements.md</span>
-              <span class="deep-card-arrow" aria-hidden="true">&nearr;</span>
-            </div>
-            <h3>System Elements &amp; Contracts</h3>
-            <p>Responsibility boundaries across storage, versioned projectors, applications, and UF adapters, plus cursor and failure semantics.</p>
+          <a class="card card-link" href="graph.html">
+            <span class="card-tag">Pinned references</span>
+            <h4>Entity Graphs &amp; Drift</h4>
+            <p>Link records with <code>pin_latest: true</code>, traverse neighborhoods via <code>GET /v1/graph</code>, and spot upstream changes automatically.</p>
+            <span class="card-arrow">Explore Graphs &rarr;</span>
           </a>
-
-          <a class="deep-card" href="https://github.com/Percolation-Labs/ufs/blob/main/docs/testing-distributed-recollect.md" target="_blank" rel="noopener noreferrer">
-            <div class="deep-card-top">
-              <span class="deep-card-path">docs/testing-distributed-recollect.md</span>
-              <span class="deep-card-arrow" aria-hidden="true">&nearr;</span>
-            </div>
-            <h3>Testing Distributed Recollect</h3>
-            <p>4-layer test methodology, OpenTelemetry observability, soak benchmarks, and copy-paste <code>recollect_raft</code> guides for local and <code>kind</code> clusters.</p>
+          <a class="card card-link" href="uf-integration.html">
+            <span class="card-tag">Embedded mode</span>
+            <h4>Using UFS with UF</h4>
+            <p>Add <code>"recollect": "local"</code> to any UF project to get automatic local storage, or point at a remote cluster.</p>
+            <span class="card-arrow">Connect with UF &rarr;</span>
           </a>
-
-          <a class="deep-card" href="https://github.com/Percolation-Labs/ufs/blob/main/docs/cost-and-capacity-planning.md" target="_blank" rel="noopener noreferrer">
-            <div class="deep-card-top">
-              <span class="deep-card-path">docs/cost-and-capacity-planning.md</span>
-              <span class="deep-card-arrow" aria-hidden="true">&nearr;</span>
-            </div>
-            <h3>Cost &amp; Capacity Planning</h3>
-            <p>Measured <code>Vector_index</code> RAM/disk/latency baselines, embedding and token cost curves, and sidecar deployment comparisons.</p>
-          </a>
-
-          <a class="deep-card" href="https://github.com/Percolation-Labs/ufs/blob/main/docs/culture.md" target="_blank" rel="noopener noreferrer">
-            <div class="deep-card-top">
-              <span class="deep-card-path">docs/culture.md</span>
-              <span class="deep-card-arrow" aria-hidden="true">&nearr;</span>
-            </div>
-            <h3>Engineering Culture</h3>
-            <p>Small interfaces, 300-line file budgets, evidence-driven durability claims, and surface engineering practices.</p>
-          </a>
-
-          <a class="deep-card" href="https://github.com/Percolation-Labs/ufs/blob/main/applications/postgres/readme.md" target="_blank" rel="noopener noreferrer">
-            <div class="deep-card-top">
-              <span class="deep-card-path">applications/postgres/readme.md</span>
-              <span class="deep-card-arrow" aria-hidden="true">&nearr;</span>
-            </div>
-            <h3>PostgreSQL Continuous Feed Guide</h3>
-            <p>Schema control surfaces, <code>recollect.*</code> table contracts, snapshot exports, and <code>apply_feed.sh</code> operational recipes.</p>
+          <a class="card card-link" href="projections.html">
+            <span class="card-tag">SQL &amp; Cypher</span>
+            <h4>PostgreSQL &amp; KuzuDB Views</h4>
+            <p>Stream committed history into PostgreSQL (<code>recollect.*</code> schema) or export historical graph snapshots to KuzuDB.</p>
+            <span class="card-arrow">Set Up Projections &rarr;</span>
           </a>
         </div>
       </section>
 
-      <footer class="site-footer">
-        <div>
-          <strong>Percolation Labs</strong> &middot; Recollect (Universal Function Storage)
-        </div>
-        <div class="footer-links">
-          <a href="https://percolation-labs.github.io/uf/">UF</a>
-          <a href="https://percolation-labs.github.io/ufs/">UFS</a>
-          <a href="https://percolation-labs.github.io/ufd/">UFD</a>
-          <a href="https://github.com/Percolation-Labs/ufs" target="_blank" rel="noopener noreferrer">GitHub</a>
-          <a href="https://github.com/Percolation-Labs/ufs/releases/tag/v0.3.0" target="_blank" rel="noopener noreferrer">Releases</a>
-        </div>
-      </footer>
+
+      <nav class="page-pager" aria-label="Guide pagination">
+        <span class="pager-spacer"></span>
+        <a class="pager-link is-next" href="quickstart.html">
+          <span class="pager-dir">Next &rarr;</span>
+          <span class="pager-title">Quickstart (5 min)</span>
+        </a>
+      </nav>
     </main>
+
+    <aside class="on-this-page" aria-label="On this page">
+      <p class="toc-heading">On This Page</p>
+      <ul class="toc-list">
+        <li><a class="toc-link" href="#what-is-ufs">What is Recollect?</a></li>
+        <li><a class="toc-link" href="#mental-model">Why Recollect?</a></li>
+        <li><a class="toc-link" href="#choose-path">Choose Where to Start</a></li>
+      </ul>
+    </aside>
   </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span>Percolation Labs &middot; Recollect (UFS)</span>
+      <div class="footer-links">
+        <a href="quickstart.html">Quickstart</a>
+        <a href="graph.html">Entity Graphs</a>
+        <a href="reference.html">API Reference</a>
+        <a href="admin.html">Admin / BotBoard</a>
+        <a href="https://github.com/Percolation-Labs/ufs" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
 
   <script src="site.js" defer></script>
 </body>

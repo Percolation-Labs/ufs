@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BotBoard & Surface Schematic &mdash; UFS (Recollect) Docs</title>
+  <meta name="description" content="Maintainer view of UFS module boundaries, surface crossings, and BotBoard artifacts.">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;700;750&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+  <script>
+    (function () {
+      try {
+        if (localStorage.getItem('percolation-labs-theme') === 'dark') {
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="header-left">
+        <button
+          id="mobile-menu-btn"
+          class="icon-btn mobile-menu-btn"
+          type="button"
+          aria-label="Toggle navigation menu"
+          aria-controls="sidebar-toc"
+          aria-expanded="false"
+        >
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <path d="M3 5.5h14M3 10h14M3 14.5h14" stroke-linecap="round"/>
+          </svg>
+        </button>
+
+        <a class="brand" href="index.html">
+          <span class="brand-name">
+            <span class="brand-text-full">Percolation Labs</span>
+            <span class="brand-tag">UFS</span>
+          </span>
+        </a>
+      </div>
+
+      <nav class="suite-nav" aria-label="Percolation Labs documentation suite">
+        <a class="suite-pill" href="https://percolation-labs.github.io/uf/">UF</a>
+        <a class="suite-pill is-active" href="https://percolation-labs.github.io/ufs/" aria-current="page">UFS</a>
+        <a class="suite-pill" href="https://percolation-labs.github.io/ufd/">UFD</a>
+      </nav>
+
+      <div class="header-right">
+        <a
+          class="icon-btn"
+          href="https://github.com/Percolation-Labs/ufs"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="View UFS on GitHub"
+        >
+          <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" clip-rule="evenodd" d="M10 1.8a8.2 8.2 0 0 0-2.59 15.98c.41.08.56-.18.56-.4v-1.42c-2.28.5-2.76-1.1-2.76-1.1-.37-.95-.91-1.2-.91-1.2-.75-.51.06-.5.06-.5.83.06 1.26.85 1.26.85.74 1.26 1.93.9 2.4.69.07-.53.29-.9.52-1.1-1.82-.21-3.74-.91-3.74-4.05 0-.9.32-1.63.84-2.2-.08-.21-.36-1.04.08-2.17 0 0 .69-.22 2.26.84a7.8 7.8 0 0 1 4.1 0c1.57-1.06 2.26-.84 2.26-.84.44 1.13.16 1.96.08 2.17.52.57.84 1.3.84 2.2 0 3.15-1.92 3.84-3.75 4.04.3.25.56.75.56 1.52v2.25c0 .22.15.48.57.4A8.2 8.2 0 0 0 10 1.8Z"/>
+          </svg>
+          <span class="github-label">GitHub</span>
+        </a>
+
+        <button
+          id="theme-toggle"
+          class="icon-btn theme-toggle"
+          type="button"
+          aria-label="Switch to dark theme"
+          title="Switch to dark theme"
+          aria-pressed="false"
+        >
+          <svg class="icon-moon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M16.5 12.2A6.8 6.8 0 0 1 7.8 3.5a6.8 6.8 0 1 0 8.7 8.7Z" stroke-linejoin="round"/>
+          </svg>
+          <svg class="icon-sun" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <circle cx="10" cy="10" r="3.5"/>
+            <path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="page-shell is-book">
+    <aside id="sidebar-toc" class="sidebar" aria-label="Documentation navigation">
+      <div class="nav-group">
+        <p class="nav-group-title">Getting Started</p>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="index.html"><span>Introduction</span></a></li>
+          <li><a class="nav-link" href="quickstart.html"><span>Quickstart (5 min)</span></a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group-title">Core Guides</p>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="bitemporal.html"><span>Appends, CAS &amp; Time Travel</span></a></li>
+          <li><a class="nav-link" href="graph.html"><span>Entity Graphs &amp; Drift</span></a></li>
+          <li><a class="nav-link" href="uf-integration.html"><span>Using UFS with UF</span></a></li>
+          <li><a class="nav-link" href="projections.html"><span>PostgreSQL &amp; KuzuDB Views</span></a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group-title">Operations &amp; Reference</p>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="cluster.html"><span>Raft Clusters, Auth &amp; Ops</span></a></li>
+          <li><a class="nav-link" href="reference.html"><span>HTTP API &amp; CLI Reference</span></a></li>
+        </ul>
+      </div>
+      <hr class="nav-divider">
+      <div class="nav-group">
+        <p class="nav-group-title">Project &amp; Admin</p>
+        <ul class="nav-list">
+          <li><a class="nav-link is-active" href="admin.html" aria-current="page"><span>BotBoard &amp; Surface Schematic</span><span class="nav-badge">Admin</span></a></li>
+        </ul>
+      </div>
+      <div class="sidebar-meta">
+        <p class="sidebar-meta-title">Percolation Suite</p>
+        <ul class="sidebar-meta-links">
+          <li><a href="https://percolation-labs.github.io/uf/">UF &mdash; Universal Functions</a></li>
+          <li><a href="https://percolation-labs.github.io/ufs/">UFS &mdash; Recollect Storage</a></li>
+          <li><a href="https://percolation-labs.github.io/ufd/">UFD &mdash; Decisions &amp; Agents</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main id="main" class="main-content">
+      <header class="page-head">
+        <p class="page-breadcrumb">Project &amp; Admin</p>
+        <h1>BotBoard &amp; Surface Schematic</h1>
+        <p class="page-lead">Maintainer view of UFS's internal module boundaries, surface crossings, and BotBoard artifacts.</p>
+      </header>
+
+      <section id="botboard" class="doc-section">
+        <h2>BotBoard &amp; Surface Schematic</h2>
+        <p class="section-intro">
+          Maintainer and contributor view of UFS's module boundaries, surface crossings, and BotBoard artifacts under <code>docs/botboard/</code>. Private board messages are never published here.
+        </p>
+
+        <div class="tabs-card" data-tabs>
+          <div class="tablist" role="tablist" aria-label="BotBoard artifact viewer">
+            <button id="tab-bb-schematic" class="tab-btn" role="tab" aria-selected="true" aria-controls="panel-bb-schematic" tabindex="0">Surface Schematic</button>
+            <button id="tab-bb-snapshot" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-bb-snapshot" tabindex="-1">Board Snapshot Slot</button>
+          </div>
+
+          <div id="panel-bb-schematic" class="tab-panel" role="tabpanel" aria-labelledby="tab-bb-schematic">
+            <div class="bb-toolbar">
+              <div class="bb-toolbar-meta">
+                <span id="bb-schematic-source" class="bb-pill is-accent">docs/botboard/schematic.json</span>
+                <span id="bb-schematic-stats" class="bb-pill">Derived from .botboard/project.json</span>
+              </div>
+              <button id="bb-reset-selection" class="bb-reset-btn" type="button" hidden>Reset selection</button>
+            </div>
+
+            <div id="bb-schematic-canvas" class="bb-canvas" aria-live="polite">
+              <p class="tab-panel-desc" style="margin:0;">Loading surface schematic&hellip;</p>
+            </div>
+
+            <div id="bb-inspector" class="bb-inspector" aria-live="polite">
+              <div class="bb-inspector-head">
+                <h3 class="bb-inspector-title">Select a module above to inspect its surface boundary</h3>
+                <span class="bb-pill">UFS Surface Map</span>
+              </div>
+              <p class="bb-inspector-desc" style="margin-bottom:0;">
+                Click any module box to highlight its surface crossings, ownership boundary, what it must not own, and its public <code>.mli</code> interfaces.
+              </p>
+            </div>
+          </div>
+
+          <div id="panel-bb-snapshot" class="tab-panel" role="tabpanel" aria-labelledby="tab-bb-snapshot" hidden>
+            <div id="bb-snapshot-slot" aria-live="polite">
+              <div class="bb-drop-card">
+                <h4>Ready for a public BotBoard snapshot (<code>docs/botboard/board.html</code>)</h4>
+                <p>
+                  No static board export is committed yet (private <code>bb</code> messages are intentionally excluded). Export a sanitized snapshot to <code>docs/botboard/board.html</code> and this slot will render it automatically.
+                </p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Inspect or export a BotBoard snapshot</span><span class="code-lang">sh</span></span>
+          </div>
+<pre><code>git fetch origin botboard:refs/heads/botboard
+bb board status
+bb board export docs/botboard/board.html</code></pre>
+        </div>
+                <div class="bb-drop-actions">
+                  <a class="btn btn-secondary" href="https://github.com/Percolation-Labs/BotBoard" target="_blank" rel="noopener noreferrer">Learn about BotBoard &rarr;</a>
+                  <a class="btn btn-secondary" href="https://github.com/Percolation-Labs/ufs/blob/main/AGENTS.md" target="_blank" rel="noopener noreferrer">UFS AGENTS.md Workflow</a>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="source-guides" class="doc-section">
+        <h2>In-Repo Deep-Dive Architecture &amp; Benchmark Docs</h2>
+        <div class="card-grid">
+          <a class="card card-link" href="https://github.com/Percolation-Labs/ufs/blob/main/docs/system-elements.md" target="_blank" rel="noopener noreferrer">
+            <span class="card-tag">docs/system-elements.md</span>
+            <h4>System Elements &amp; Contracts</h4>
+            <p>Module boundaries, interface contracts, and failure semantics across UFS.</p>
+            <span class="card-arrow">View on GitHub &rarr;</span>
+          </a>
+          <a class="card card-link" href="https://github.com/Percolation-Labs/ufs/blob/main/docs/testing-distributed-recollect.md" target="_blank" rel="noopener noreferrer">
+            <span class="card-tag">docs/testing-distributed-recollect.md</span>
+            <h4>Distributed Testing &amp; Soak Guide</h4>
+            <p>5-node Raft cluster exercises, OTLP observability, and soak benchmarks.</p>
+            <span class="card-arrow">View on GitHub &rarr;</span>
+          </a>
+          <a class="card card-link" href="https://github.com/Percolation-Labs/ufs/blob/main/docs/cost-and-capacity-planning.md" target="_blank" rel="noopener noreferrer">
+            <span class="card-tag">docs/cost-and-capacity-planning.md</span>
+            <h4>Cost &amp; Capacity Planning</h4>
+            <p>Measured RAM, disk, and latency baselines for logs and vector indexes.</p>
+            <span class="card-arrow">View on GitHub &rarr;</span>
+          </a>
+          <a class="card card-link" href="https://github.com/Percolation-Labs/ufs/blob/main/docs/raft-security-grants-design.md" target="_blank" rel="noopener noreferrer">
+            <span class="card-tag">docs/raft-security-grants-design.md</span>
+            <h4>Grants Auth &amp; Peer Security Design</h4>
+            <p>Mapping UF grants onto Recollect HTTP endpoints and Raft peer mTLS.</p>
+            <span class="card-arrow">View on GitHub &rarr;</span>
+          </a>
+        </div>
+      </section>
+
+
+      <nav class="page-pager" aria-label="Guide pagination">
+        <a class="pager-link" href="reference.html">
+          <span class="pager-dir">&larr; Previous</span>
+          <span class="pager-title">HTTP API &amp; CLI Reference</span>
+        </a>
+        <span class="pager-spacer"></span>
+      </nav>
+    </main>
+
+    <aside class="on-this-page" aria-label="On this page">
+      <p class="toc-heading">On This Page</p>
+      <ul class="toc-list">
+        <li><a class="toc-link" href="#botboard">BotBoard & Schematic</a></li>
+        <li><a class="toc-link" href="#source-guides">In-Repo Deep Dives</a></li>
+      </ul>
+    </aside>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span>Percolation Labs &middot; Recollect (UFS)</span>
+      <div class="footer-links">
+        <a href="quickstart.html">Quickstart</a>
+        <a href="graph.html">Entity Graphs</a>
+        <a href="reference.html">API Reference</a>
+        <a href="admin.html">Admin / BotBoard</a>
+        <a href="https://github.com/Percolation-Labs/ufs" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="site.js" defer></script>
+</body>
+</html>
