@@ -47,3 +47,5 @@ val candidates : t -> valid_at:int64 -> Frame.t list
 
 val header_bytes : t -> int list -> int
 val max_segment_bytes : t -> int
+val active_fence : t -> Disk_segment_hint.fencepost array
+val close : t -> unit

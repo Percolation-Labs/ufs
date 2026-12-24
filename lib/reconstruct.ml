@@ -87,7 +87,45 @@ let dedup_sorted_frames (frames : Frame.t list) : Frame.t list =
   in
   loop [] frames
 
-(* A scalar known_at orders one stream only, so the input must be one stream. *)
+let is_strictly_sorted cmp = function
+  | [] | [ _ ] -> true
+  | x :: tl ->
+      let rec loop prev = function [] -> true | y :: rest -> cmp prev y < 0 && loop y rest in
+      loop x tl
+
+let merge_arrays cmp a b =
+  let na = Array.length a and nb = Array.length b in
+  if na = 0 then b else if nb = 0 then a
+  else
+    let out = Array.make (na + nb) (Array.unsafe_get a 0) in
+    let i = ref 0 and j = ref 0 and k = ref 0 in
+    while !i < na && !j < nb do
+      let va = Array.unsafe_get a !i and vb = Array.unsafe_get b !j in
+      if cmp va vb <= 0 then (Array.unsafe_set out !k va; incr i) else (Array.unsafe_set out !k vb; incr j);
+      incr k
+    done;
+    while !i < na do Array.unsafe_set out !k (Array.unsafe_get a !i); incr i; incr k done;
+    while !j < nb do Array.unsafe_set out !k (Array.unsafe_get b !j); incr j; incr k done;
+    out
+
+let par_sort_array cmp arr =
+  let n = Array.length arr in
+  if n < 16_384 then (Array.sort cmp arr; arr)
+  else
+    let n_dom = min 8 (Domain.recommended_domain_count ()) in
+    let step = (n + n_dom - 1) / n_dom in
+    let chunks =
+      List.init n_dom (fun d -> let lo = min n (d * step) in (lo, min n (lo + step)))
+      |> List.filter_map (fun (lo, hi) -> if lo < hi then Some (Array.sub arr lo (hi - lo)) else None)
+    in
+    let sorted = match chunks with [] -> [] | c0 :: rest ->
+      let hs = List.map (fun c -> Domain.spawn (fun () -> Array.sort cmp c; c)) rest in
+      Array.sort cmp c0; c0 :: List.map Domain.join hs
+    in
+    let rec pair acc = function [] -> List.rev acc | [ a ] -> List.rev (a :: acc) | a :: b :: tl -> pair (merge_arrays cmp a b :: acc) tl in
+    let rec reduce = function [] -> [||] | [ a ] -> a | xs -> reduce (pair [] xs) in
+    reduce sorted
+
 let single_stream (frames : Frame.t list) : string * string =
   match frames with
   | [] -> ("", "")
@@ -106,66 +144,33 @@ let compare_row (a : rel_row) (b : rel_row) =
   match String.compare a.stream b.stream with 0 -> (match String.compare a.entity_type b.entity_type with 0 -> String.compare a.key b.key | c -> c) | c -> c
 
 let compare_edge (a : graph_edge) (b : graph_edge) : int =
-  match String.compare a.src_stream b.src_stream with
-  | 0 -> (
-      match String.compare a.src_type b.src_type with
-      | 0 -> (
-          match String.compare a.src_key b.src_key with
-          | 0 -> (
-              match String.compare a.edge_kind b.edge_kind with
-              | 0 -> (
-                  match String.compare a.dst_stream b.dst_stream with
-                  | 0 -> (
-                      match String.compare a.dst_type b.dst_type with
-                      | 0 -> (
-                          match String.compare a.dst_key b.dst_key with
-                          | 0 -> compare_opt_int64 a.dst_rev b.dst_rev
-                          | c -> c)
-                      | c -> c)
-                  | c -> c)
-              | c -> c)
-          | c -> c)
-      | c -> c)
-  | c -> c
+  let c = String.compare a.src_stream b.src_stream in if c <> 0 then c else
+  let c = String.compare a.src_type b.src_type in if c <> 0 then c else
+  let c = String.compare a.src_key b.src_key in if c <> 0 then c else
+  let c = String.compare a.edge_kind b.edge_kind in if c <> 0 then c else
+  let c = String.compare a.dst_stream b.dst_stream in if c <> 0 then c else
+  let c = String.compare a.dst_type b.dst_type in if c <> 0 then c else
+  let c = String.compare a.dst_key b.dst_key in if c <> 0 then c else
+  compare_opt_int64 a.dst_rev b.dst_rev
 
 let compare_status (a : ref_status) (b : ref_status) : int =
   match (a, b) with
-  | Changed x, Changed y -> (
-      match Int64.compare x.cited_rev y.cited_rev with
-      | 0 -> Int64.compare x.current_rev y.current_rev
-      | c -> c)
-  | Changed _, _ -> -1
-  | _, Changed _ -> 1
+  | Changed x, Changed y -> let c = Int64.compare x.cited_rev y.cited_rev in if c <> 0 then c else Int64.compare x.current_rev y.current_rev
+  | Changed _, _ -> -1 | _, Changed _ -> 1
   | Retracted x, Retracted y -> Int64.compare x.cited_lsn y.cited_lsn
-  | Retracted _, _ -> -1
-  | _, Retracted _ -> 1
-  | Unavailable, Unavailable -> 0
-  | Unavailable, _ -> -1
-  | _, Unavailable -> 1
+  | Retracted _, _ -> -1 | _, Retracted _ -> 1
+  | Unavailable, Unavailable -> 0 | Unavailable, _ -> -1 | _, Unavailable -> 1
   | Outside_coverage, Outside_coverage -> 0
 
 let compare_observation (a : ref_observation) (b : ref_observation) : int =
-  match String.compare a.source_stream b.source_stream with
-  | 0 -> (
-      match String.compare a.source_type b.source_type with
-      | 0 -> (
-          match String.compare a.source_key b.source_key with
-          | 0 -> (
-              match String.compare a.edge_kind b.edge_kind with
-              | 0 -> (
-                  match String.compare a.target_stream b.target_stream with
-                  | 0 -> (
-                      match String.compare a.target_type b.target_type with
-                      | 0 -> (
-                          match String.compare a.target_key b.target_key with
-                          | 0 -> compare_status a.status b.status
-                          | c -> c)
-                      | c -> c)
-                  | c -> c)
-              | c -> c)
-          | c -> c)
-      | c -> c)
-  | c -> c
+  let c = String.compare a.source_stream b.source_stream in if c <> 0 then c else
+  let c = String.compare a.source_type b.source_type in if c <> 0 then c else
+  let c = String.compare a.source_key b.source_key in if c <> 0 then c else
+  let c = String.compare a.edge_kind b.edge_kind in if c <> 0 then c else
+  let c = String.compare a.target_stream b.target_stream in if c <> 0 then c else
+  let c = String.compare a.target_type b.target_type in if c <> 0 then c else
+  let c = String.compare a.target_key b.target_key in if c <> 0 then c else
+  compare_status a.status b.status
 
 let kind_to_string = function
   | Frame.Live -> "LIVE"
@@ -254,6 +259,33 @@ let compute_canonical_hash ?(projector_version = projector_version) ~lineage ~st
   in
   Crc.blake2b_256_hex (header :: (row_parts @ obs_parts))
 
+let compare_ref_edge (a : Frame.ref_edge) (b : Frame.ref_edge) : int =
+  match String.compare a.edge_kind b.edge_kind with
+  | 0 -> (match String.compare a.target_stream b.target_stream with
+      | 0 -> (match String.compare a.target_type b.target_type with
+          | 0 -> (match String.compare a.target_key b.target_key with
+              | 0 -> compare_opt_int64 a.target_rev b.target_rev | c -> c)
+          | c -> c)
+      | c -> c)
+  | c -> c
+
+let edges_of_sorted_rows (rows : rel_row list) : graph_edge list =
+  let acc = ref [] in
+  List.iter (fun (r : rel_row) ->
+      match r.refs with
+      | [] -> ()
+      | [ e ] ->
+          acc := { src_stream = r.stream; src_type = r.entity_type; src_key = r.key; src_rev = r.rev;
+                   edge_kind = e.edge_kind; dst_stream = e.target_stream; dst_type = e.target_type;
+                   dst_key = e.target_key; dst_rev = e.target_rev } :: !acc
+      | rs ->
+          List.iter (fun (e : Frame.ref_edge) ->
+              acc := { src_stream = r.stream; src_type = r.entity_type; src_key = r.key; src_rev = r.rev;
+                       edge_kind = e.edge_kind; dst_stream = e.target_stream; dst_type = e.target_type;
+                       dst_key = e.target_key; dst_rev = e.target_rev } :: !acc)
+            (List.sort compare_ref_edge rs)) rows;
+  List.rev !acc
+
 let edges_of_rows (rows : rel_row list) : graph_edge list =
   rows
   |> List.concat_map (fun (r : rel_row) ->
@@ -263,9 +295,8 @@ let edges_of_rows (rows : rel_row list) : graph_edge list =
                dst_key = e.target_key; dst_rev = e.target_rev }) r.refs)
   |> List.sort compare_edge
 
-let assemble_with_edges ~lineage ~stream ~retraction_policy ~known_at ~valid_at ~segments_scanned
-    ~segments_pruned ~edges rows observations : snapshot =
-  let rows = List.sort compare_row rows in
+let assemble_sorted ~lineage ~stream ~retraction_policy ~known_at ~valid_at ~segments_scanned
+    ~segments_pruned ~rows ~edges observations : snapshot =
   let ref_observations = List.sort compare_observation observations in
   let canonical_hash =
     compute_canonical_hash ~lineage ~stream ~retraction_policy ~known_at ~valid_at ~rows
@@ -276,14 +307,18 @@ let assemble_with_edges ~lineage ~stream ~retraction_policy ~known_at ~valid_at 
 
 let assemble ~lineage ~stream ~retraction_policy ~known_at ~valid_at ~segments_scanned
     ~segments_pruned rows observations : snapshot =
-  assemble_with_edges ~lineage ~stream ~retraction_policy ~known_at ~valid_at ~segments_scanned
-    ~segments_pruned ~edges:(edges_of_rows rows) rows observations
+  let rows = List.sort compare_row rows in
+  assemble_sorted ~lineage ~stream ~retraction_policy ~known_at ~valid_at ~segments_scanned
+    ~segments_pruned ~rows ~edges:(edges_of_rows rows) observations
 
 let reconstruct_core ?scope ?(retraction_policy = Reappear_earlier) ~known_at ~valid_at
     ~segments_scanned ~segments_pruned (frames : Frame.t list) : snapshot =
-  (* Always sort deterministically by (stream, epoch, lsn) so output is
-     independent of segment enumeration or input list order. *)
-  let sorted_all = frames |> List.sort compare_frame_order |> dedup_sorted_frames in
+  let sorted_all =
+    if is_strictly_sorted compare_frame_order frames then frames
+    else
+      let arr = par_sort_array compare_frame_order (Array.of_list frames) in
+      dedup_sorted_frames (Array.to_list arr)
+  in
   let lineage, stream =
     match (scope, sorted_all) with
     | Some id, [] -> id
@@ -291,130 +326,98 @@ let reconstruct_core ?scope ?(retraction_policy = Reappear_earlier) ~known_at ~v
         invalid_arg "Reconstruct: frames do not belong to the requested stream"
     | _ -> single_stream sorted_all
   in
-  let known_frames =
-    List.filter (fun (f : Frame.t) -> f.lsn <= known_at) sorted_all
-  in
-  (* Pass 1: Collect active retractions at (known_at, valid_at).
-     Scanning in reverse order naturally supports retraction of a retraction. *)
-  let retracted : (string * int64, unit) Hashtbl.t = Hashtbl.create 32 in
-  List.iter
-    (fun (f : Frame.t) ->
-      match f.kind with
-      | Frame.Retract target_lsn ->
-          if
-            Frame.is_valid_at ~valid_at f
-            && not (Hashtbl.mem retracted (f.stream, f.lsn))
-          then Hashtbl.replace retracted (f.stream, target_lsn) ()
-      | Frame.Live | Frame.Tombstone | Frame.Omitted _ -> ())
-    (List.rev known_frames);
-
+  let all_known = List.for_all (fun (f : Frame.t) -> f.lsn <= known_at) sorted_all in
+  let known_frames = if all_known then sorted_all else List.filter (fun (f : Frame.t) -> f.lsn <= known_at) sorted_all in
+  (* Pass 1: Collect active retractions at (known_at, valid_at). *)
+  let any_retract_frame = List.exists (fun (f : Frame.t) -> match f.kind with Frame.Retract _ -> true | _ -> false) known_frames in
+  let retracted : (string * int64, unit) Hashtbl.t = Hashtbl.create (if any_retract_frame then 32 else 1) in
+  if any_retract_frame then
+    List.iter (fun (f : Frame.t) ->
+        match f.kind with
+        | Frame.Retract target_lsn ->
+            if Frame.is_valid_at ~valid_at f && not (Hashtbl.mem retracted (f.stream, f.lsn)) then
+              Hashtbl.replace retracted (f.stream, target_lsn) ()
+        | Frame.Live | Frame.Tombstone | Frame.Omitted _ -> ()) (List.rev known_frames);
   let has_retracts = Hashtbl.length retracted > 0 in
   let n_known = List.length known_frames in
   let rev_to_lsn : (string * string * string * int64, int64) Hashtbl.t =
     Hashtbl.create (if has_retracts then max 64 n_known else 1)
   in
   if has_retracts then
-    List.iter
-      (fun (f : Frame.t) ->
+    List.iter (fun (f : Frame.t) ->
         match f.kind with
-        | Frame.Live | Frame.Omitted _ ->
-            Hashtbl.replace rev_to_lsn (f.stream, f.entity_type, f.key, f.rev) f.lsn
-        | Frame.Tombstone | Frame.Retract _ -> ())
-      known_frames;
-
-  (* Pass 2: Deterministic fold over frames valid at valid_at. *)
-  let row_tbl : (string, rel_row) Hashtbl.t = Hashtbl.create (max 64 (n_known * 2)) in
-  let retracted_key_lsn : (string, int64) Hashtbl.t = Hashtbl.create (if has_retracts then 32 else 1) in
-  List.iter
-    (fun (f : Frame.t) ->
+        | Frame.Live | Frame.Omitted _ -> Hashtbl.replace rev_to_lsn (f.stream, f.entity_type, f.key, f.rev) f.lsn
+        | Frame.Tombstone | Frame.Retract _ -> ()) known_frames;
+  (* Pass 2: Deterministic fold over frames valid at valid_at using 2-level type->key tables (zero composite_key allocs). *)
+  let by_type : (string, (string, rel_row) Hashtbl.t) Hashtbl.t = Hashtbl.create 16 in
+  let get_type_tbl et =
+    match Hashtbl.find_opt by_type et with
+    | Some t -> t
+    | None -> let t = Hashtbl.create (max 64 (min n_known 65_536)) in Hashtbl.replace by_type et t; t
+  in
+  let find_row_tbl et k = match Hashtbl.find_opt by_type et with None -> None | Some t -> Hashtbl.find_opt t k in
+  let retracted_key_lsn : (string * string, int64) Hashtbl.t = Hashtbl.create (if has_retracts then 32 else 1) in
+  List.iter (fun (f : Frame.t) ->
       if Frame.is_valid_at ~valid_at f then
-        let ck =
-          Frame.composite_key ~stream:f.stream ~entity_type:f.entity_type
-            ~key:f.key
-        in
-        let is_retracted = Hashtbl.mem retracted (f.stream, f.lsn) in
+        let is_retracted = has_retracts && Hashtbl.mem retracted (f.stream, f.lsn) in
         match f.kind with
         | Frame.Retract _ -> ()
         | Frame.Tombstone -> (
             match retraction_policy with
             | Reappear_earlier when is_retracted -> ()
             | Reappear_earlier | Suppress ->
-                Hashtbl.remove row_tbl ck;
-                Hashtbl.remove retracted_key_lsn ck)
+                (match Hashtbl.find_opt by_type f.entity_type with Some t -> Hashtbl.remove t f.key | None -> ());
+                if has_retracts then Hashtbl.remove retracted_key_lsn (f.entity_type, f.key))
         | Frame.Live | Frame.Omitted _ -> (
+            let tbl = get_type_tbl f.entity_type in
             match retraction_policy with
             | Reappear_earlier ->
-                if is_retracted then
-                  Hashtbl.replace retracted_key_lsn ck f.lsn
-                else (
-                  Hashtbl.replace row_tbl ck (row_of_frame f);
-                  Hashtbl.remove retracted_key_lsn ck)
+                if is_retracted then Hashtbl.replace retracted_key_lsn (f.entity_type, f.key) f.lsn
+                else (Hashtbl.replace tbl f.key (row_of_frame f); if has_retracts then Hashtbl.remove retracted_key_lsn (f.entity_type, f.key))
             | Suppress ->
-                if is_retracted then (
-                  Hashtbl.remove row_tbl ck;
-                  Hashtbl.replace retracted_key_lsn ck f.lsn)
-                else (
-                  Hashtbl.replace row_tbl ck (row_of_frame f);
-                  Hashtbl.remove retracted_key_lsn ck)))
+                if is_retracted then (Hashtbl.remove tbl f.key; Hashtbl.replace retracted_key_lsn (f.entity_type, f.key) f.lsn)
+                else (Hashtbl.replace tbl f.key (row_of_frame f); if has_retracts then Hashtbl.remove retracted_key_lsn (f.entity_type, f.key))))
     known_frames;
-
-  let rows = Hashtbl.fold (fun _ r acc -> r :: acc) row_tbl [] in
-  let edges = edges_of_rows rows in
-
+  let total_rows = Hashtbl.fold (fun _ t acc -> acc + Hashtbl.length t) by_type 0 in
+  let rows =
+    if total_rows = 0 then []
+    else
+      let dummy = ref None in
+      Hashtbl.iter (fun _ t -> if !dummy = None then Hashtbl.iter (fun _ r -> if !dummy = None then dummy := Some r) t) by_type;
+      let arr = Array.make total_rows (Option.get !dummy) and pos = ref 0 in
+      Hashtbl.iter (fun _ t -> Hashtbl.iter (fun _ r -> Array.unsafe_set arr !pos r; incr pos) t) by_type;
+      Array.to_list (par_sort_array compare_row arr)
+  in
+  let edges = edges_of_sorted_rows rows in
   (* Pass 3: Neutral reference observations; judging them is the application's. *)
   let observe_edge (e : graph_edge) : ref_observation option =
-    let target_ck =
-      Frame.composite_key ~stream:e.dst_stream ~entity_type:e.dst_type
-        ~key:e.dst_key
-    in
     let mk status =
-      Some
-        {
-          source_stream = e.src_stream;
-          source_type = e.src_type;
-          source_key = e.src_key;
-          source_rev = e.src_rev;
-          edge_kind = e.edge_kind;
-          target_stream = e.dst_stream;
-          target_type = e.dst_type;
-          target_key = e.dst_key;
-          status;
-        }
+      Some { source_stream = e.src_stream; source_type = e.src_type; source_key = e.src_key;
+             source_rev = e.src_rev; edge_kind = e.edge_kind; target_stream = e.dst_stream;
+             target_type = e.dst_type; target_key = e.dst_key; status }
     in
     if e.dst_stream <> e.src_stream then mk Outside_coverage
     else
     match e.dst_rev with
     | Some cited_rev -> (
-        (* Check first whether the specifically cited revision was retracted. *)
-        match
-          Hashtbl.find_opt rev_to_lsn
-            (e.dst_stream, e.dst_type, e.dst_key, cited_rev)
-        with
-        | Some cited_lsn when Hashtbl.mem retracted (e.dst_stream, cited_lsn) ->
-            mk (Retracted { cited_lsn })
+        match (if has_retracts then Hashtbl.find_opt rev_to_lsn (e.dst_stream, e.dst_type, e.dst_key, cited_rev) else None) with
+        | Some cited_lsn when Hashtbl.mem retracted (e.dst_stream, cited_lsn) -> mk (Retracted { cited_lsn })
         | _ -> (
-            match Hashtbl.find_opt row_tbl target_ck with
+            match find_row_tbl e.dst_type e.dst_key with
             | None -> mk Unavailable
-            | Some target_row -> (
-                if target_row.rev <> cited_rev then
-                  mk (Changed { cited_rev; current_rev = target_row.rev })
-                else
-                  match target_row.kind with
-                  | Frame.Omitted _ -> mk Unavailable
-                  | Frame.Live | Frame.Tombstone | Frame.Retract _ -> None)))
+            | Some target_row ->
+                if target_row.rev <> cited_rev then mk (Changed { cited_rev; current_rev = target_row.rev })
+                else (match target_row.kind with Frame.Omitted _ -> mk Unavailable | Frame.Live | Frame.Tombstone | Frame.Retract _ -> None)))
     | None -> (
-        match Hashtbl.find_opt row_tbl target_ck with
-        | Some target_row -> (
-            match target_row.kind with
-            | Frame.Omitted _ -> mk Unavailable
-            | Frame.Live | Frame.Tombstone | Frame.Retract _ -> None)
+        match find_row_tbl e.dst_type e.dst_key with
+        | Some target_row -> (match target_row.kind with Frame.Omitted _ -> mk Unavailable | Frame.Live | Frame.Tombstone | Frame.Retract _ -> None)
         | None -> (
-            match Hashtbl.find_opt retracted_key_lsn target_ck with
+            match (if has_retracts then Hashtbl.find_opt retracted_key_lsn (e.dst_type, e.dst_key) else None) with
             | Some cited_lsn -> mk (Retracted { cited_lsn })
             | None -> mk Unavailable))
   in
-  assemble_with_edges ~lineage ~stream ~retraction_policy ~known_at ~valid_at ~segments_scanned
-    ~segments_pruned ~edges rows (List.filter_map observe_edge edges)
+  assemble_sorted ~lineage ~stream ~retraction_policy ~known_at ~valid_at ~segments_scanned
+    ~segments_pruned ~rows ~edges (List.filter_map observe_edge edges)
 
 let reconstruct_at_time ?scope ?(retraction_policy = Reappear_earlier) ~known_at ~valid_at
     (frames : Frame.t list) : snapshot =

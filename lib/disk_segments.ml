@@ -1,25 +1,15 @@
 open Disk_io
 
 type open_summary = {
-  recovered_records : int;
-  end_offset : int;
-  last_lsn : int64;
-  last_crc : int32;
-  truncated_bytes : int;
+  recovered_records : int; end_offset : int; last_lsn : int64; last_crc : int32; truncated_bytes : int;
 }
 
 type t = {
-  dir : string;
-  limit : int;
-  max_hot : int option;
-  mutable meta : Disk_meta.t;
-  mutable groups : Frame.t Dynarray.t option array;
-  mutable seg_tails : (int64 * int32) array;
-  mutable hints : Disk_segment_hint.fence_only option array;
-  mutable seg_offsets : (int * int) Dynarray.t option array;
-  mutable indexes : Disk_segment_index.t list;
-  mutable total_records : int;
-  mutable dependencies : bool;
+  dir : string; limit : int; max_hot : int option; ro_pool : Disk_io.Fd_pool.t;
+  mutable meta : Disk_meta.t; mutable extents_arr : int array;
+  mutable groups : Frame.t Dynarray.t option array; mutable seg_tails : (int64 * int32) array;
+  mutable hints : Disk_segment_hint.fence_only option array; mutable seg_offsets : (int * int) Dynarray.t option array;
+  mutable indexes : Disk_segment_index.t list; mutable total_records : int; mutable dependencies : bool;
 }
 
 let depends (f : Frame.t) = f.refs <> [] || match f.kind with Frame.Retract _ -> true | _ -> false
@@ -57,7 +47,8 @@ let open_files ~dir ~max_segment_bytes ?max_hot_segments ?max_retry_entries
   let n_segs = Array.length o.groups in
   let seg_offsets = Array.make n_segs None in
   let t =
-    { dir; limit = max_segment_bytes; max_hot = max_hot_segments; meta; groups = o.groups;
+    { dir; limit = max_segment_bytes; max_hot = max_hot_segments; ro_pool = Disk_io.Fd_pool.create ~max_open:8;
+      meta; extents_arr = Array.of_list o.extents; groups = o.groups;
       seg_tails = o.seg_tails; hints = o.hints; seg_offsets; indexes = o.indexes;
       total_records = o.total_records; dependencies = o.dependencies }
   in
@@ -172,7 +163,7 @@ let append ?raft_cursor t buffer frames =
   let meta = { t.meta with segments = ext_list; committed_bytes = Some (List.fold_left ( + ) 0 ext_list);
                committed_lsn = last.Frame.lsn; applied_raft_index; applied_raft_term } in
   publish t meta;
-  t.meta <- meta; t.groups <- groups; t.seg_tails <- seg_tails; t.hints <- hints;
+  t.meta <- meta; t.extents_arr <- extents; t.groups <- groups; t.seg_tails <- seg_tails; t.hints <- hints;
   t.seg_offsets <- seg_offsets; t.indexes <- new_indexes;
   t.total_records <- t.total_records + List.length frames;
   t.dependencies <- t.dependencies || List.exists depends frames
@@ -215,16 +206,10 @@ let bsearch_da (da : Frame.t Dynarray.t) target =
   loop 0 (Dynarray.length da)
 
 let stream_disk_segment ?start_offset t i ~on_frame =
-  let extent = List.nth (sizes t.meta) i in
-  descriptor (path t (i + 1)) [ Unix.O_RDONLY ] (fun fd ->
-      match start_offset with
-      | Some off -> Disk_recovery.scan_from_offset ~fd ~offset:off ~boundary:extent ~on_frame
-      | None ->
-          let start_lsn, start_crc = if i = 0 then (0L, 0l) else t.seg_tails.(i - 1) in
-          try
-            ignore (checked (Disk_recovery.scan_stream ~fd ~start_lsn ~start_crc ~on_frame
-                               { t.meta with committed_bytes = Some extent }))
-          with Exit -> ())
+  let extent = t.extents_arr.(i) and id = i + 1 in
+  let off = Option.value ~default:8 start_offset in
+  Disk_io.Fd_pool.with_fd t.ro_pool ~id ~path:(path t id) (fun fd ->
+      Disk_recovery.scan_from_offset ~fd ~offset:off ~boundary:extent ~on_frame)
 
 let find_lsn t target =
   let n = Array.length t.groups in
@@ -290,3 +275,16 @@ let header_bytes t lengths =
   !overhead
 
 let max_segment_bytes t = t.limit
+
+let active_fence t =
+  let i = Array.length t.groups - 1 in
+  if i < 0 then [||]
+  else match (t.groups.(i), t.seg_offsets.(i)) with
+  | Some da, Some oa when Dynarray.length da = Dynarray.length oa && Dynarray.length da > 0 ->
+      let n = Dynarray.length da and stride = Disk_segment_hint.stride in
+      Array.init ((n + stride - 1) / stride) (fun k ->
+          let idx = k * stride in
+          { Disk_segment_hint.lsn = (Dynarray.get da idx).Frame.lsn; offset = fst (Dynarray.get oa idx) })
+  | _ -> (match t.hints.(i) with Some h -> h.f_fenceposts | None -> [||])
+
+let close t = Disk_io.Fd_pool.close t.ro_pool

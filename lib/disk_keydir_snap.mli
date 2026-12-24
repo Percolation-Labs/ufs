@@ -25,6 +25,7 @@ type t = {
   has_dependencies : bool;
   extents : int list;
   seg_tails : (int64 * int32) array;
+  active_fenceposts : Disk_segment_hint.fencepost array;
   key_frames : Frame.t array;
   retract_frames : Frame.t array;
   retry_entries : retry_entry array;
@@ -46,6 +47,7 @@ val write_from_tables :
   has_dependencies:bool ->
   extents:int list ->
   seg_tails:(int64 * int32) array ->
+  active_fenceposts:Disk_segment_hint.fencepost array ->
   keydir:(string, Frame.t) Hashtbl.t ->
   retracts_by_target:(int64, Frame.t list) Hashtbl.t ->
   retry_order:string Queue.t ->

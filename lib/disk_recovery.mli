@@ -46,6 +46,7 @@ val scan_stream :
 
 val scan_stream_offsets :
   ?allow_any_start:bool ->
+  ?compute_digest:bool ->
   ?on_digest:(string -> unit) ->
   fd:Unix.file_descr ->
   start_lsn:int64 ->
@@ -68,3 +69,17 @@ val scan_from_offset :
 val scan_files : string -> Disk_meta.t -> recovered list
 (** Validate all listed extents without mutation; failure raises Failure or
     Unix_error. *)
+
+type verify_segment_result = {
+  v_count : int;
+  v_first_lsn : int64;
+  v_first_prev_crc : int32;
+  v_last_lsn : int64;
+  v_last_crc : int32;
+  v_digests_buf : Buffer.t;
+}
+
+val verify_segment_fast :
+  fd:Unix.file_descr -> Disk_meta.t -> (verify_segment_result, string) result
+(** Zero-allocation segment verifier using {!Frame.verify_raw} and direct
+    subbytes BLAKE2B-256 into a flat hex buffer (zero per-frame GC objects). *)

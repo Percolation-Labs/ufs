@@ -73,15 +73,17 @@ let read_frame ?(any_prev = false) r remaining previous prev_epoch (m : Disk_met
   if Crc.crc32c_sub (Bytes.unsafe_to_string r.scratch) 0 (4 + n) <> crc then
     failwith "committed entry checksum mismatch";
   let payload_s = Bytes.sub_string r.scratch 4 n in
-  let f = match Frame.decode_record payload_s with Ok f -> f | Error e -> failwith e in
+  let f =
+    match Frame.decode_and_verify ~any_prev ~expected_prev_crc:previous payload_s with
+    | Ok f -> f
+    | Error e -> failwith e
+  in
   let epoch_ok =
     if m.applied_raft_term > 0L then f.epoch >= max 1L prev_epoch && f.epoch <= m.applied_raft_term
     else f.epoch = m.epoch
   in
-  let exp_prev = if any_prev then f.prev_frame_crc else previous in
-  if (not (Frame.verify ~expected_prev_crc:exp_prev f))
-     || f.lineage <> m.lineage || f.stream <> m.stream || not epoch_ok
-  then failwith "committed frame identity mismatch";
+  if f.lineage <> m.lineage || f.stream <> m.stream || not epoch_ok then
+    failwith "committed frame identity mismatch";
   (f, payload_s, total)
 
 let recovery_error (m : Disk_meta.t) e =
@@ -89,7 +91,7 @@ let recovery_error (m : Disk_meta.t) e =
     ("Recovery refused; original committed bytes preserved: " ^ e
     ^ if m.committed_bytes = None then "; legacy log needs explicit recovery from a preserved copy" else "")
 
-let scan_stream_offsets ?(allow_any_start = false) ?on_digest ~fd ~start_lsn ~start_crc ~on_frame (m : Disk_meta.t) =
+let scan_stream_offsets ?(allow_any_start = false) ?(compute_digest = true) ?on_digest ~fd ~start_lsn ~start_crc ~on_frame (m : Disk_meta.t) =
   try
     let size = (Unix.fstat fd).Unix.st_size in
     let boundary = Option.value ~default:size m.committed_bytes in
@@ -117,8 +119,9 @@ let scan_stream_offsets ?(allow_any_start = false) ?on_digest ~fd ~start_lsn ~st
         | Some (Some a), Some b -> Some (Some (max a b)));
       (match f.kind with Frame.Retract _ -> has_ret := true; has_dep := true | _ -> ());
       if f.refs <> [] then has_dep := true;
-      let dm = Digest.BLAKE256.to_hex (Digest.BLAKE256.string payload_s) in
-      (match on_digest with Some g -> g dm | None -> mat_rev := dm :: !mat_rev);
+      (match on_digest with
+       | Some g -> g (Digest.BLAKE256.to_hex (Digest.BLAKE256.string payload_s))
+       | None -> if compute_digest then mat_rev := Digest.BLAKE256.to_hex (Digest.BLAKE256.string payload_s) :: !mat_rev);
       on_frame ~offset:entry_off ~len:n f
     done;
     let max_valid = match !max_v with Some (Some v) -> Some v | _ -> None in
@@ -128,7 +131,7 @@ let scan_stream_offsets ?(allow_any_start = false) ?on_digest ~fd ~start_lsn ~st
       end_offset = boundary; truncated_bytes = size - boundary;
       min_valid = !min_v; max_valid; has_retractions = !has_ret; has_dependencies = !has_dep;
       has_bounded_validity = !has_bv;
-      digest = (match on_digest with Some _ -> "" | None -> Crc.blake2b_256_hex (List.rev !mat_rev));
+      digest = (match on_digest with Some _ -> "" | None -> if compute_digest then Crc.blake2b_256_hex (List.rev !mat_rev) else "");
     }
   with
   | Failure e -> recovery_error m e
@@ -162,7 +165,7 @@ let scan_from_offset ~fd ~offset ~boundary ~on_frame =
 
 let scan ~fd ~start_lsn ~start_crc (m : Disk_meta.t) =
   let frames_rev = ref [] in
-  match scan_stream ~fd ~start_lsn ~start_crc ~on_frame:(fun f -> frames_rev := f :: !frames_rev) m with
+  match scan_stream_offsets ~compute_digest:false ~fd ~start_lsn ~start_crc ~on_frame:(fun ~offset:_ ~len:_ f -> frames_rev := f :: !frames_rev) m with
   | Error _ as e -> e
   | Ok s ->
       Ok { frames = List.rev !frames_rev; end_offset = s.end_offset; last_lsn = s.last_lsn;
@@ -192,3 +195,71 @@ let scan_files dir (m : Disk_meta.t) =
   if (m.committed_bytes <> None && !last <> m.committed_lsn) || !last < m.committed_lsn then
     failwith "committed frontier mismatch";
   results
+
+type verify_segment_result = {
+  v_count : int;
+  v_first_lsn : int64;
+  v_first_prev_crc : int32;
+  v_last_lsn : int64;
+  v_last_crc : int32;
+  v_digests_buf : Buffer.t;
+}
+
+let hex_digits = "0123456789abcdef"
+
+let append_digest_hex (buf : Buffer.t) (hex64 : bytes) (raw : Digest.BLAKE256.t) =
+  for i = 0 to 31 do
+    let v = Char.code (String.unsafe_get raw i) in
+    Bytes.unsafe_set hex64 (i * 2) (String.unsafe_get hex_digits (v lsr 4));
+    Bytes.unsafe_set hex64 ((i * 2) + 1) (String.unsafe_get hex_digits (v land 0x0f))
+  done;
+  Buffer.add_bytes buf hex64
+
+let verify_segment_fast ~fd (m : Disk_meta.t) =
+  try
+    let size = (Unix.fstat fd).Unix.st_size in
+    let boundary = Option.value ~default:size m.committed_bytes in
+    if boundary < 8 || size < boundary then failwith "missing committed bytes";
+    ignore (Unix.lseek fd 0 Unix.SEEK_SET);
+    let r = make_reader fd in
+    if Bytes.unsafe_to_string (read_bytes r 8) <> magic then failwith "invalid segment header";
+    let offset = ref 8 and last = ref 0L and crc = ref 0l and prev_epoch = ref 0L in
+    let count = ref 0 and first_lsn = ref 0L and first_prev_crc = ref 0l in
+    let digests_buf = Buffer.create (max 64 ((boundary / 200) * 65)) and hex64 = Bytes.create 64 in
+    while !offset < boundary do
+      let rem = boundary - !offset in
+      if rem < 8 then failwith "incomplete committed entry";
+      read_exact_buf r r.scratch 0 4;
+      let n = Int32.to_int (Bytes.get_int32_be r.scratch 0) in
+      if n <= 0 || n > 16 * 1024 * 1024 || n + 8 > rem then failwith "invalid committed entry length";
+      let total = n + 8 in
+      if total > Bytes.length r.scratch then (
+        let next = Bytes.create (max total (Bytes.length r.scratch * 2)) in
+        Bytes.blit r.scratch 0 next 0 4; r.scratch <- next);
+      read_exact_buf r r.scratch 4 (n + 4);
+      let ecrc = Bytes.get_int32_be r.scratch (4 + n) in
+      if Crc.crc32c_sub (Bytes.unsafe_to_string r.scratch) 0 (4 + n) <> ecrc then
+        failwith "committed entry checksum mismatch";
+      let any_prev = !count = 0 in
+      let epoch, lsn, prev_fcrc, chain_crc =
+        match Frame.verify_raw ~any_prev ~expected_prev_crc:!crc
+                ~expected_lineage:m.lineage ~expected_stream:m.stream
+                (Bytes.unsafe_to_string r.scratch) ~off:4 ~len:n with
+        | Ok tup -> tup | Error e -> failwith e
+      in
+      let epoch_ok =
+        if m.applied_raft_term > 0L then epoch >= max 1L !prev_epoch && epoch <= m.applied_raft_term
+        else epoch = m.epoch
+      in
+      if not epoch_ok then failwith "committed frame identity mismatch";
+      if not any_prev && lsn <> Int64.succ !last then failwith "non-contiguous committed LSN";
+      if !count = 0 then (first_lsn := lsn; first_prev_crc := prev_fcrc)
+      else Buffer.add_char digests_buf '\x1f';
+      incr count; last := lsn; crc := chain_crc; prev_epoch := epoch; offset := !offset + total;
+      append_digest_hex digests_buf hex64 (Digest.BLAKE256.subbytes r.scratch 4 n)
+    done;
+    Ok { v_count = !count; v_first_lsn = !first_lsn; v_first_prev_crc = !first_prev_crc;
+         v_last_lsn = !last; v_last_crc = !crc; v_digests_buf = digests_buf }
+  with
+  | Failure e -> recovery_error m e
+  | Unix.Unix_error (e, fn, _) -> Error (fn ^ ": " ^ Unix.error_message e)

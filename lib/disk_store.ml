@@ -318,9 +318,11 @@ let append_batch_internal ?(atomic = false) ?raft_cursor (t : t) (inputs : appen
           | Some reason -> Fixed_reject reason
           | None ->
           let pdigest =
-            Frame.payload_digest ~valid_from_ms:inp.valid_from_ms ~valid_to_ms:inp.valid_to_ms
-              ~entity_type:inp.entity_type ~key:inp.key ~kind:inp.kind ~schema:inp.schema
-              ~author:inp.author ~basis:inp.basis ~refs:inp.refs ~payload:inp.payload
+            if inp.request_id = "" then ""
+            else
+              Frame.payload_digest ~valid_from_ms:inp.valid_from_ms ~valid_to_ms:inp.valid_to_ms
+                ~entity_type:inp.entity_type ~key:inp.key ~kind:inp.kind ~schema:inp.schema
+                ~author:inp.author ~basis:inp.basis ~refs:inp.refs ~payload:inp.payload
           in
           let check_existing = if inp.request_id = "" then None else Hashtbl.find_opt t.retry_table inp.request_id in
           match check_existing with
@@ -361,14 +363,13 @@ let append_batch_internal ?(atomic = false) ?raft_cursor (t : t) (inputs : appen
                     | Some pf -> (Some pf.Frame.lsn, Int64.succ pf.Frame.rev)
                   in
                   let next_lsn = Int64.succ !stage_lsn in
-                  let frame =
-                    Frame.make ~lineage:t.lineage ~stream:t.stream ~epoch:entry_epoch ~lsn:next_lsn
+                  let frame, rec_bytes =
+                    Frame.make_and_encode ~lineage:t.lineage ~stream:t.stream ~epoch:entry_epoch ~lsn:next_lsn
                       ~request_id:inp.request_id ~prev_key_lsn ~rev ~commit_ts_ms:inp.commit_ts_ms
                       ~valid_from_ms:inp.valid_from_ms ?valid_to_ms:inp.valid_to_ms
                       ~entity_type:inp.entity_type ~key:inp.key ~kind:inp.kind ~schema:inp.schema
                       ~author:inp.author ~basis:inp.basis ~refs:inp.refs ~prev_frame_crc:!stage_crc inp.payload
                   in
-                  let rec_bytes = Frame.encode_record frame in
                   let rec_len = String.length rec_bytes in
                   if rec_len = 0 || rec_len > max_record_bytes || rec_len + 16 > Disk_segments.max_segment_bytes t.segments
                   then Fixed_reject "record_too_large"
@@ -415,7 +416,7 @@ let append_batch_internal ?(atomic = false) ?raft_cursor (t : t) (inputs : appen
                   let start = !pos in
                   Bytes.set_int32_be buf start (Int32.of_int rec_len);
                   Bytes.blit_string entry.rec_bytes 0 buf (start + 4) rec_len;
-                  Bytes.set_int32_be buf (start + 4 + rec_len) (Crc.crc32c (Bytes.sub_string buf start (4 + rec_len)));
+                  Bytes.set_int32_be buf (start + 4 + rec_len) (Crc.crc32c_sub (Bytes.unsafe_to_string buf) start (4 + rec_len));
                   pos := start + 8 + rec_len)
                 staged;
               let io_res =
@@ -630,6 +631,7 @@ let save_keydir_snap (t : t) =
         ~snap_lsn:t.committed_lsn ~snap_crc:t.last_chain_crc ~total_records:(Disk_segments.total_records t.segments)
         ~has_bounded_validity:!(t.has_bounded_validity) ~has_dependencies:(Disk_segments.has_dependencies t.segments)
         ~extents:(Disk_segments.extents t.segments) ~seg_tails:(Disk_segments.seg_tails t.segments)
+        ~active_fenceposts:(Disk_segments.active_fence t.segments)
         ~keydir:t.keydir ~retracts_by_target:t.retracts_by_target ~retry_order:t.retry_order
         ~retry_lookup:(fun id -> Option.map (fun (pd, (r : receipt)) -> (pd, r.epoch, r.lsn, r.rev, r.commit_ts_ms)) (Hashtbl.find_opt t.retry_table id))
     with _ -> ()
@@ -637,5 +639,6 @@ let save_keydir_snap (t : t) =
 let close (t : t) =
   if not t.closed then (
     save_keydir_snap t;
+    Disk_segments.close t.segments;
     t.closed <- true;
     Store_lock.release t.lock)

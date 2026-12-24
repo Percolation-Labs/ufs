@@ -101,9 +101,8 @@ let decode raw =
   let n = String.length raw in
   if n < 56 || String.sub raw 0 4 <> magic then Error "invalid hint header"
   else
-    let body = String.sub raw 0 (n - 4) in
     let expected_crc = String.get_int32_be raw (n - 4) in
-    if Crc.crc32c body <> expected_crc then Error "hint crc mismatch"
+    if Crc.crc32c_sub raw 0 (n - 4) <> expected_crc then Error "hint crc mismatch"
     else
       let pos = ref 4 in
       let need k = if !pos + k > n - 4 then failwith "truncated hint" in
@@ -119,7 +118,7 @@ let decode raw =
         if n_fp < 0 then failwith "bad fp count";
         let fenceposts = Array.init n_fp (fun _ -> let lsn = rd_i64 () and offset = rd_i32 () in { lsn; offset }) in
         let p_crc = rd_i32_raw () in
-        if Crc.crc32c (String.sub raw 0 (!pos - 4)) <> p_crc then failwith "hint prefix crc mismatch";
+        if Crc.crc32c_sub raw 0 (!pos - 4) <> p_crc then failwith "hint prefix crc mismatch";
         let n_win = rd_i32 () in
         if n_win < 0 then failwith "bad win count";
         let winners = Array.init n_win (fun _ ->
@@ -180,7 +179,7 @@ let read_prefix ~dir ~id =
               if not (read_exact_fd fd full 56 tail_len) then Error "short hint prefix"
               else
                 let crc = Bytes.get_int32_be full (56 + n_fp * 12) in
-                if Crc.crc32c (Bytes.sub_string full 0 (56 + n_fp * 12)) <> crc then Error "hint prefix crc mismatch"
+                if Crc.crc32c_sub (Bytes.unsafe_to_string full) 0 (56 + n_fp * 12) <> crc then Error "hint prefix crc mismatch"
                 else
                   let fenceposts = Array.init n_fp (fun k ->
                       let o = 56 + k * 12 in { lsn = Bytes.get_int64_be full o; offset = Int32.to_int (Bytes.get_int32_be full (o + 8)) }) in
@@ -217,8 +216,7 @@ let pread_frame_at ~fd ~offset ~len =
         let rec_len = Int32.to_int (Bytes.get_int32_be buf 0) in
         if rec_len <= 0 || rec_len + 8 <> len then Error "frame len mismatch"
         else
-          let body = Bytes.sub_string buf 0 (4 + rec_len) in
           let crc = Bytes.get_int32_be buf (4 + rec_len) in
-          if Crc.crc32c body <> crc then Error "frame crc mismatch"
+          if Crc.crc32c_sub (Bytes.unsafe_to_string buf) 0 (4 + rec_len) <> crc then Error "frame crc mismatch"
           else Frame.decode_record (Bytes.sub_string buf 4 rec_len)
     with Unix.Unix_error (e, fn, _) -> Error (fn ^ ": " ^ Unix.error_message e)

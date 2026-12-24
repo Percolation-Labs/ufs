@@ -104,9 +104,50 @@ val make :
     adapters that accept appends, not here, so that model and re-framing code
     can construct frames directly. *)
 
+val make_and_encode :
+  ?lineage:string ->
+  ?stream:string ->
+  epoch:int64 ->
+  lsn:int64 ->
+  ?request_id:string ->
+  prev_key_lsn:int64 option ->
+  rev:int64 ->
+  commit_ts_ms:int64 ->
+  valid_from_ms:int64 ->
+  ?valid_to_ms:int64 ->
+  entity_type:string ->
+  key:string ->
+  ?kind:kind ->
+  ?schema:string ->
+  ?author:string ->
+  ?basis:cursor list ->
+  ?refs:ref_edge list ->
+  prev_frame_crc:int32 ->
+  string ->
+  t * string
+(** Like {!make}, returning both the frame and its canonical wire encoding in a
+    single serialization pass (no duplicate header encoding). *)
+
 val verify : expected_prev_crc:int32 -> t -> bool
 val is_valid_at : valid_at:int64 -> t -> bool
 val digest_material : t -> string
 val encode_record : t -> string
 val decode_record : string -> (t, string) result
 (** Decodes both [Legacy_v1] and [Current] frames. *)
+
+val decode_and_verify :
+  ?any_prev:bool -> expected_prev_crc:int32 -> string -> (t, string) result
+(** Decodes a canonical record and verifies its header, payload, and chain CRCs
+    directly against the input wire bytes without re-encoding the header. *)
+
+val verify_raw :
+  ?any_prev:bool ->
+  expected_prev_crc:int32 ->
+  expected_lineage:string ->
+  expected_stream:string ->
+  string ->
+  off:int ->
+  len:int ->
+  (int64 * int64 * int32 * int32, string) result
+(** Zero-allocation canonical framing and CRC verifier directly on slice
+    [[off, off + len)]. Returns [(epoch, lsn, prev_frame_crc, chain_crc)]. *)

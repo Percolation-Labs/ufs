@@ -22,12 +22,13 @@ type t = {
   has_dependencies : bool;
   extents : int list;
   seg_tails : (int64 * int32) array;
+  active_fenceposts : Disk_segment_hint.fencepost array;
   key_frames : Frame.t array;
   retract_frames : Frame.t array;
   retry_entries : retry_entry array;
 }
 
-let magic = "KD1\000"
+let magic = "KD2\000"
 let path ~dir = Filename.concat dir "keydir.snap"
 
 let add_i32 buf v = let b = Bytes.create 4 in Bytes.set_int32_be b 0 (Int32.of_int v); Buffer.add_bytes buf b
@@ -64,6 +65,8 @@ let encode (s : t) =
   List.iter (add_i32 buf) s.extents;
   add_i32 buf (Array.length s.seg_tails);
   Array.iter (fun (lsn, crc) -> add_i64 buf lsn; add_i32r buf crc) s.seg_tails;
+  add_i32 buf (Array.length s.active_fenceposts);
+  Array.iter (fun (fp : Disk_segment_hint.fencepost) -> add_i64 buf fp.lsn; add_i32 buf fp.offset) s.active_fenceposts;
   add_i32 buf (Array.length s.key_frames);
   Array.iter (Buffer.add_string buf) enc_chunks;
   add_i32 buf (Array.length s.retract_frames);
@@ -97,6 +100,9 @@ let decode raw =
         let extents = List.init n_ext (fun _ -> rd_i32 ()) in
         let n_tails = rd_i32 () in
         let seg_tails = Array.init n_tails (fun _ -> let l = rd_i64 () and c = rd_i32r () in (l, c)) in
+        let n_afp = rd_i32 () in
+        let active_fenceposts = Array.init n_afp (fun _ ->
+            let lsn = rd_i64 () and offset = rd_i32 () in ({ Disk_segment_hint.lsn; offset })) in
         let n_keys = rd_i32 () in
         (* Scan frame slice offsets first, then decode all Frame.t in parallel across 8 domains! *)
         let key_slices = Array.init n_keys (fun _ ->
@@ -119,7 +125,7 @@ let decode raw =
           let key_frames = Array.concat (Array.to_list decoded_chunks) in
           Ok { lineage; stream; snap_lsn; snap_crc; total_records;
                has_bounded_validity = (flags land 1 <> 0); has_dependencies = (flags land 2 <> 0);
-               extents; seg_tails; key_frames; retract_frames; retry_entries }
+               extents; seg_tails; active_fenceposts; key_frames; retract_frames; retry_entries }
       with Failure e -> Error e
 
 let write ~dir s =
@@ -150,7 +156,7 @@ let remove ~dir =
   if Sys.file_exists p then try Unix.unlink p with _ -> ()
 
 let write_from_tables ~dir ~lineage ~stream ~snap_lsn ~snap_crc ~total_records
-    ~has_bounded_validity ~has_dependencies ~extents ~seg_tails
+    ~has_bounded_validity ~has_dependencies ~extents ~seg_tails ~active_fenceposts
     ~keydir ~retracts_by_target ~retry_order ~retry_lookup =
   let key_frames = Array.of_list (Hashtbl.fold (fun _ f acc -> f :: acc) keydir []) in
   let retract_frames = Array.of_list (Hashtbl.fold (fun _ fs acc -> List.rev_append fs acc) retracts_by_target []) in
@@ -161,7 +167,7 @@ let write_from_tables ~dir ~lineage ~stream ~snap_lsn ~snap_crc ~total_records
       | Some (pdigest, epoch, lsn, rev, commit_ts_ms) ->
           retry_rev := { req_id; pdigest; epoch; lsn; rev; commit_ts_ms } :: !retry_rev) retry_order;
   write ~dir { lineage; stream; snap_lsn; snap_crc; total_records; has_bounded_validity; has_dependencies;
-               extents; seg_tails; key_frames; retract_frames; retry_entries = Array.of_list (List.rev !retry_rev) }
+               extents; seg_tails; active_fenceposts; key_frames; retract_frames; retry_entries = Array.of_list (List.rev !retry_rev) }
 
 let apply_to_tables ~stream ~keydir ~retracts_by_target ~retry_order ~on_retry snap =
   Array.iter (fun (f : Frame.t) ->

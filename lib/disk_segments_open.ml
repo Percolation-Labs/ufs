@@ -52,7 +52,7 @@ let try_hint_open ~dir ~max_hot ~retry_cap ~on_frame ~on_bounded_validity (m : D
         let da = Dynarray.create () and off_rev = ref [] and seg_p = Filename.concat dir (seg_name (i + 1)) in
         let seg_start_lsn = !last_lsn and seg_start_crc = !last_crc in
         let s = descriptor seg_p [ Unix.O_RDONLY ] (fun fd ->
-            checked (Disk_recovery.scan_stream_offsets ~fd ~start_lsn:seg_start_lsn ~start_crc:seg_start_crc
+            checked (Disk_recovery.scan_stream_offsets ~compute_digest:(i < n_segs - 1) ~fd ~start_lsn:seg_start_lsn ~start_crc:seg_start_crc
                        ~on_frame:(fun ~offset ~len f ->
                          Dynarray.add_last da f; Hashtbl.replace hot_keys (f.entity_type, f.key) ();
                          if i < n_segs - 1 then off_rev := (offset, len, f) :: !off_rev)
@@ -113,7 +113,7 @@ let parallel_full_open ~dir ?max_hot_segments ~on_frame ~on_bounded_validity (m 
     let seg_p = Filename.concat dir (seg_name (i + 1)) in
     let s =
       descriptor seg_p [ Unix.O_RDONLY ] (fun fd ->
-          checked (Disk_recovery.scan_stream_offsets ~allow_any_start:use_par ~fd ~start_lsn:0L ~start_crc:0l
+          checked (Disk_recovery.scan_stream_offsets ~allow_any_start:use_par ~compute_digest:is_sealed ~fd ~start_lsn:0L ~start_crc:0l
                      ~on_frame:(fun ~offset ~len f ->
                        if keep_hot || use_par then Dynarray.add_last da f;
                        if is_sealed then off_rev := (offset, len, f) :: !off_rev;
@@ -169,7 +169,7 @@ let parallel_full_open ~dir ?max_hot_segments ~on_frame ~on_bounded_validity (m 
       let s_lsn = !st_lsn and s_crc = !st_crc in
       let s =
         descriptor seg_p [ Unix.O_RDONLY ] (fun fd ->
-            checked (Disk_recovery.scan_stream_offsets ~fd ~start_lsn:s_lsn ~start_crc:s_crc
+            checked (Disk_recovery.scan_stream_offsets ~compute_digest:is_sealed ~fd ~start_lsn:s_lsn ~start_crc:s_crc
                        ~on_frame:(fun ~offset ~len f ->
                          (match da with Some d -> Dynarray.add_last d f | None -> ());
                          if is_sealed then off_rev := (offset, len, f) :: !off_rev;
@@ -218,28 +218,26 @@ let try_keydir_snap_open ~dir ~on_frame ~on_bounded_validity ~on_keydir_snap (m 
               map_parallel (Array.sub ext_arr 0 n_sealed) (fun i ext_opt ->
                   let id = i + 1 and ext = Option.get ext_opt in
                   match (Disk_segment_hint.read_prefix ~dir ~id, Disk_segment_index.read ~dir ~id) with
-                  | Ok pfx, Ok idx when pfx.p_id = id && pfx.p_bytes = ext && idx.id = id && idx.bytes = ext && idx.last_lsn = pfx.p_last_lsn ->
-                      Some (pfx, idx)
+                  | Ok pfx, Ok idx when pfx.p_id = id && pfx.p_bytes = ext && idx.id = id && idx.bytes = ext && idx.last_lsn = pfx.p_last_lsn -> Some (pfx, idx)
                   | _ -> None)
             in
-            let prev_lsn = ref 0L and prev_crc = ref 0l in
-            let hints = Array.make n_segs None and idxs_rev = ref [] in
-            let seg_tails = Array.make n_segs (0L, 0l) in
-            let total_recs = ref 0 and deps = ref snap.has_dependencies and any_bv = ref snap.has_bounded_validity in
+            let prev_lsn = ref 0L and prev_crc = ref 0l and hints = Array.make n_segs None and idxs_rev = ref [] in
+            let seg_tails = Array.make n_segs (0L, 0l) and total_recs = ref 0 in
+            let deps = ref snap.has_dependencies and any_bv = ref snap.has_bounded_validity in
             for i = 0 to n_sealed - 1 do
               match sealed_meta.(i) with
               | None -> raise Exit
               | Some (pfx, idx) ->
                   if pfx.p_start_lsn <> !prev_lsn || pfx.p_start_crc <> !prev_crc then raise Exit;
-                  prev_lsn := pfx.p_last_lsn; prev_crc := pfx.p_last_crc;
-                  seg_tails.(i) <- (pfx.p_last_lsn, pfx.p_last_crc);
+                  prev_lsn := pfx.p_last_lsn; prev_crc := pfx.p_last_crc; seg_tails.(i) <- (pfx.p_last_lsn, pfx.p_last_crc);
                   total_recs := !total_recs + pfx.p_record_count;
-                  if pfx.p_has_dependencies then deps := true;
-                  if pfx.p_has_bounded_validity then any_bv := true;
+                  if pfx.p_has_dependencies then deps := true; if pfx.p_has_bounded_validity then any_bv := true;
                   hints.(i) <- Some pfx.p_fence; idxs_rev := idx :: !idxs_rev
             done;
             if snap.snap_lsn = m.committed_lsn && snap.extents = ext_list && Array.length snap.seg_tails = n_segs then (
               seg_tails.(n_segs - 1) <- snap.seg_tails.(n_segs - 1);
+              if Array.length snap.active_fenceposts > 0 then
+                hints.(n_segs - 1) <- Some { Disk_segment_hint.f_id = n_segs; f_bytes = Option.get ext_arr.(n_segs - 1); f_fenceposts = snap.active_fenceposts };
               if !any_bv then on_bounded_validity (); on_keydir_snap snap;
               Some { groups = Array.make n_segs None; seg_tails; hints; indexes = List.rev !idxs_rev; extents = ext_list;
                      total_records = snap.total_records; total_bytes = List.fold_left ( + ) 0 ext_list;
@@ -256,7 +254,7 @@ let try_keydir_snap_open ~dir ~on_frame ~on_bounded_validity ~on_keydir_snap (m 
               done;
               let act_idx = n_segs - 1 and da = Dynarray.create () and act_p = Filename.concat dir (seg_name n_segs) in
               let s = descriptor act_p [ Unix.O_RDONLY ] (fun fd ->
-                  checked (Disk_recovery.scan_stream_offsets ~fd ~start_lsn:!prev_lsn ~start_crc:!prev_crc
+                  checked (Disk_recovery.scan_stream_offsets ~compute_digest:false ~fd ~start_lsn:!prev_lsn ~start_crc:!prev_crc
                              ~on_frame:(fun ~offset:_ ~len:_ f -> Dynarray.add_last da f; if Int64.compare f.lsn snap.snap_lsn > 0 then tail_frames := f :: !tail_frames)
                              { m with committed_bytes = ext_arr.(act_idx) })) in
               if s.truncated_bytes > 0 then descriptor act_p [ Unix.O_RDWR ] (fun fd -> ftruncate_fd fd s.end_offset; fsync_fd fd);
@@ -282,17 +280,20 @@ let open_segments ~dir ?max_hot_segments ?max_retry_entries ~on_frame ~on_bounde
 let verify_parallel ~dir (m : Disk_meta.t) extents =
   try
     let results = map_parallel (Array.of_list extents) (fun i extent ->
-        let mats = ref [] in
-        let s = descriptor (Filename.concat dir (seg_name (i + 1))) [ Unix.O_RDONLY ] (fun fd ->
-            checked (Disk_recovery.scan_stream_offsets ~allow_any_start:true
-                       ~on_digest:(fun dm -> mats := dm :: !mats) ~fd ~start_lsn:0L ~start_crc:0l
-                       ~on_frame:(fun ~offset:_ ~len:_ _ -> ())
-                       { m with committed_bytes = Some extent })) in
-        (s, List.rev !mats)) in
-    let last = ref 0L and crc = ref 0l and count = ref 0 and all_mats = ref [] in
-    Array.iter (fun ((s : Disk_recovery.stream_summary), mats) ->
-        if s.record_count > 0 then (
-          if s.first_lsn <> Int64.succ !last || s.first_prev_crc <> !crc then failwith "cross-segment chain mismatch";
-          last := s.last_lsn; crc := s.last_crc; count := !count + s.record_count; all_mats := mats :: !all_mats)) results;
-    Ok (!count, !last, Crc.blake2b_256_hex (List.concat (List.rev !all_mats)))
+        descriptor (Filename.concat dir (seg_name (i + 1))) [ Unix.O_RDONLY ] (fun fd ->
+            checked (Disk_recovery.verify_segment_fast ~fd { m with committed_bytes = Some extent }))) in
+    let last = ref 0L and crc = ref 0l and count = ref 0 and non_empty = ref [] and total_len = ref 0 in
+    Array.iter (fun (v : Disk_recovery.verify_segment_result) ->
+        if v.v_count > 0 then (
+          if v.v_first_lsn <> Int64.succ !last || v.v_first_prev_crc <> !crc then failwith "cross-segment chain mismatch";
+          last := v.v_last_lsn; crc := v.v_last_crc; count := !count + v.v_count;
+          if !non_empty <> [] then incr total_len;
+          total_len := !total_len + Buffer.length v.v_digests_buf;
+          non_empty := v.v_digests_buf :: !non_empty)) results;
+    let combined = Bytes.create !total_len and pos = ref 0 in
+    List.iteri (fun idx b ->
+        if idx > 0 then (Bytes.unsafe_set combined !pos '\x1f'; incr pos);
+        let n = Buffer.length b in
+        Buffer.blit b 0 combined !pos n; pos := !pos + n) (List.rev !non_empty);
+    Ok (!count, !last, Digest.BLAKE256.to_hex (Digest.BLAKE256.bytes combined))
   with Failure e -> Error e | Unix.Unix_error (e, fn, _) -> Error (fn ^ ": " ^ Unix.error_message e)

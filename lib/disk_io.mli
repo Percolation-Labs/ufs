@@ -7,3 +7,10 @@ val fsync_dir : string -> unit
 val mkdir_p : string -> (unit, string) result
 (** I/O failures propagate as Unix errors; sync failures are never ignored.
     Directory creation syncs its parent before reporting success. *)
+
+module Fd_pool : sig
+  type t
+  val create : max_open:int -> t
+  val with_fd : t -> id:int -> path:string -> (Unix.file_descr -> 'a) -> 'a
+  val close : t -> unit
+end
