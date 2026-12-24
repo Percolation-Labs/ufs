@@ -1,26 +1,51 @@
-(* Castagnoli CRC32C and cryptographic BLAKE2B-256 digests using OCaml 5 stdlib. *)
+(* Castagnoli CRC32C (unboxed 63-bit slicing-by-4) and cryptographic
+   BLAKE2B-256 digests using pure OCaml 5 stdlib. *)
 
-let poly = 0x82F63B78l
+let poly = 0x82F63B78
 
-let table =
+let t0 =
   Array.init 256 (fun i ->
-      let c = ref (Int32.of_int i) in
+      let c = ref i in
       for _ = 0 to 7 do
-        if Int32.logand !c 1l <> 0l then
-          c := Int32.logxor (Int32.shift_right_logical !c 1) poly
-        else
-          c := Int32.shift_right_logical !c 1
+        if !c land 1 <> 0 then c := (!c lsr 1) lxor poly else c := !c lsr 1
       done;
-      !c)
+      !c land 0xFFFFFFFF)
 
-let crc32c (s : string) : int32 =
-  let c = ref 0xFFFFFFFFl in
-  for i = 0 to String.length s - 1 do
-    let byte = Char.code s.[i] in
-    let idx = Int32.to_int (Int32.logand (Int32.logxor !c (Int32.of_int byte)) 0xFFl) in
-    c := Int32.logxor (Int32.shift_right_logical !c 8) table.(idx)
+let make_next prev =
+  Array.init 256 (fun i ->
+      let v = Array.unsafe_get prev i in
+      ((v lsr 8) lxor Array.unsafe_get t0 (v land 0xFF)) land 0xFFFFFFFF)
+
+let t1 = make_next t0
+let t2 = make_next t1
+let t3 = make_next t2
+
+let crc32c_sub (s : string) (off : int) (len : int) : int32 =
+  let c = ref 0xFFFFFFFF in
+  let i = ref off and stop4 = off + len - 4 in
+  while !i <= stop4 do
+    let v = !c in
+    let b0 = Char.code (String.unsafe_get s !i) in
+    let b1 = Char.code (String.unsafe_get s (!i + 1)) in
+    let b2 = Char.code (String.unsafe_get s (!i + 2)) in
+    let b3 = Char.code (String.unsafe_get s (!i + 3)) in
+    c :=
+      Array.unsafe_get t3 ((v lxor b0) land 0xFF)
+      lxor Array.unsafe_get t2 (((v lsr 8) lxor b1) land 0xFF)
+      lxor Array.unsafe_get t1 (((v lsr 16) lxor b2) land 0xFF)
+      lxor Array.unsafe_get t0 (((v lsr 24) lxor b3) land 0xFF);
+    i := !i + 4
   done;
-  Int32.logxor !c 0xFFFFFFFFl
+  let stop = off + len in
+  while !i < stop do
+    let v = !c in
+    let byte = Char.code (String.unsafe_get s !i) in
+    c := (v lsr 8) lxor Array.unsafe_get t0 ((v lxor byte) land 0xFF);
+    incr i
+  done;
+  Int32.of_int (!c lxor 0xFFFFFFFF)
+
+let crc32c (s : string) : int32 = crc32c_sub s 0 (String.length s)
 
 let chain ~prev_crc ~header_crc ~payload_crc : int32 =
   crc32c (Printf.sprintf "%08lx:%08lx:%08lx" prev_crc header_crc payload_crc)

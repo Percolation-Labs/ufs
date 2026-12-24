@@ -141,3 +141,26 @@ let contains_sub hay needle =
   else let n0 = String.unsafe_get needle 0 and last = hl - nl in
        let rec m i j = j = nl || (String.unsafe_get hay (i + j) = String.unsafe_get needle j && m i (j + 1)) in
        let rec loop i = i <= last && ((String.unsafe_get hay i = n0 && m i 1) || loop (i + 1)) in loop 0
+
+let contains_ci ~hay ~needle =
+  let hlen = String.length hay and nlen = String.length needle in
+  if nlen = 0 then true else if nlen > hlen then false
+  else let n0 = String.unsafe_get needle 0 and last = hlen - nlen in
+       let rec m i j = j = nlen || (ascii_lower (String.unsafe_get hay (i + j)) = String.unsafe_get needle j && m i (j + 1)) in
+       let rec loop i = i <= last && ((ascii_lower (String.unsafe_get hay i) = n0 && m i 1) || loop (i + 1)) in loop 0
+
+let query_tokens q =
+  String.lowercase_ascii q |> String.split_on_char ' ' |> List.filter_map (fun s -> let tr = String.trim s in if tr = "" then None else Some tr)
+
+let row_matches_field ~field ~value (r : Reconstruct.rel_row) =
+  match field with
+  | "entity_type" -> r.entity_type = value | "key" -> r.key = value | "author" -> r.author = value | "schema" -> r.schema = value
+  | "kind" -> (match r.kind with Frame.Live -> value = "live" | Frame.Tombstone -> value = "tombstone" | Frame.Retract _ -> value = "retract" | Frame.Omitted _ -> value = "omitted")
+  | _ ->
+      let flc = String.lowercase_ascii field and vlc = String.lowercase_ascii value in
+      contains_ci ~hay:r.payload ~needle:flc && contains_ci ~hay:r.payload ~needle:vlc
+      && List.exists (fun (k, v) -> k = field && v = value) (Secondary_index.extract_payload_fields r.payload)
+
+let row_matches_tokens tokens (r : Reconstruct.rel_row) =
+  match tokens with [] -> true
+  | _ -> List.for_all (fun needle -> contains_ci ~hay:r.payload ~needle || contains_ci ~hay:r.key ~needle || contains_ci ~hay:r.entity_type ~needle || contains_ci ~hay:r.author ~needle || contains_ci ~hay:r.schema ~needle) tokens

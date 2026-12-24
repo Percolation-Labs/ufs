@@ -19,16 +19,7 @@ let index_of_summary ~id (s : Disk_recovery.stream_summary) : Disk_segment_index
   { id; bytes = s.end_offset; first_lsn = s.first_lsn; last_lsn = s.last_lsn;
     min_valid = s.min_valid; max_valid = s.max_valid; has_retractions = s.has_retractions; digest = s.digest }
 
-let map_parallel ?(max_domains = 8) (arr : 'a array) (f : int -> 'a -> 'b) : 'b array =
-  let n = Array.length arr in
-  let n_dom = if n < 2 then 1 else max 1 (min max_domains (min n (Domain.recommended_domain_count ()))) in
-  if n_dom = 1 then Array.mapi f arr
-  else
-    let step = (n + n_dom - 1) / n_dom in
-    let ranges = List.init n_dom (fun d -> let lo = min n (d * step) in (lo, min n (lo + step))) |> List.filter (fun (l, h) -> l < h) in
-    let run_range (lo, hi) = Array.init (hi - lo) (fun k -> f (lo + k) arr.(lo + k)) in
-    match ranges with [] -> [||]
-    | r0 :: rest -> let hs = List.map (fun r -> Domain.spawn (fun () -> run_range r)) rest in Array.concat (run_range r0 :: List.map Domain.join hs)
+let map_parallel = Disk_keydir_snap.map_parallel
 
 let try_hint_open ~dir ~max_hot ~retry_cap ~on_frame ~on_bounded_validity (m : Disk_meta.t) ext_arr =
   let n_segs = Array.length ext_arr in
@@ -36,65 +27,44 @@ let try_hint_open ~dir ~max_hot ~retry_cap ~on_frame ~on_bounded_validity (m : D
   if hot_from <= 0 || m.committed_bytes = None then None
   else
     try
-      (* Step 1: Read cold .hint + .idx in parallel across up to 8 domains *)
-      let cold_meta =
-        map_parallel (Array.sub ext_arr 0 hot_from) (fun i ext_opt ->
-            let id = i + 1 and ext = Option.get ext_opt in
-            let p = Filename.concat dir (seg_name id) in
-            if not (Sys.file_exists p) || (Unix.stat p).Unix.st_size < ext then None
-            else
-              match (Disk_segment_hint.read ~dir ~id, Disk_segment_index.read ~dir ~id) with
-              | Ok h, Ok idx when h.id = id && h.bytes = ext && idx.id = id && idx.bytes = ext && idx.last_lsn = h.last_lsn ->
-                  Some (h, idx)
-              | _ -> None)
-      in
+      let cold_meta = map_parallel (Array.sub ext_arr 0 hot_from) (fun i ext_opt ->
+          let id = i + 1 and ext = Option.get ext_opt in
+          let p = Filename.concat dir (seg_name id) in
+          if not (Sys.file_exists p) || (Unix.stat p).Unix.st_size < ext then None
+          else match (Disk_segment_hint.read ~dir ~id, Disk_segment_index.read ~dir ~id) with
+          | Ok h, Ok idx when h.id = id && h.bytes = ext && idx.id = id && idx.bytes = ext && idx.last_lsn = h.last_lsn -> Some (h, idx) | _ -> None) in
       let prev_lsn = ref 0L and prev_crc = ref 0l and cold_recs = ref 0 and deps = ref false and any_bv = ref false in
       let hints_arr = Array.make n_segs None and seg_tails = Array.make n_segs (0L, 0l) in
       let idxs_rev = ref [] and cold_hs = Array.make hot_from None in
       for i = 0 to hot_from - 1 do
-        match cold_meta.(i) with
-        | None -> raise Exit
+        match cold_meta.(i) with None -> raise Exit
         | Some (h, idx) ->
             if h.start_lsn <> !prev_lsn || h.start_crc <> !prev_crc then raise Exit;
-            prev_lsn := h.last_lsn; prev_crc := h.last_crc;
-            cold_recs := !cold_recs + h.record_count;
-            if h.has_dependencies then deps := true;
-            if h.has_bounded_validity then any_bv := true;
-            seg_tails.(i) <- (h.last_lsn, h.last_crc);
-            hints_arr.(i) <- Some (Disk_segment_hint.strip_for_ram h);
-            idxs_rev := idx :: !idxs_rev;
-            cold_hs.(i) <- Some h
+            prev_lsn := h.last_lsn; prev_crc := h.last_crc; cold_recs := !cold_recs + h.record_count;
+            if h.has_dependencies then deps := true; if h.has_bounded_validity then any_bv := true;
+            seg_tails.(i) <- (h.last_lsn, h.last_crc); hints_arr.(i) <- Some (Disk_segment_hint.strip_for_ram h);
+            idxs_rev := idx :: !idxs_rev; cold_hs.(i) <- Some h
       done;
-      (* Step 2: Scan the hot tail segments (typically 1-2 segments) *)
       let groups = Array.make n_segs None and extents = Array.init n_segs (fun i -> Option.get ext_arr.(i)) in
       let hot_recs = ref 0 and trunc = ref 0 and hot_keys = Hashtbl.create 1024 in
       let last_lsn = ref !prev_lsn and last_crc = ref !prev_crc in
       for i = hot_from to n_segs - 1 do
-        let da = Dynarray.create () and off_rev = ref [] in
-        let seg_p = Filename.concat dir (seg_name (i + 1)) in
+        let da = Dynarray.create () and off_rev = ref [] and seg_p = Filename.concat dir (seg_name (i + 1)) in
         let seg_start_lsn = !last_lsn and seg_start_crc = !last_crc in
-        let s =
-          descriptor seg_p [ Unix.O_RDONLY ] (fun fd ->
-              checked (Disk_recovery.scan_stream_offsets ~fd ~start_lsn:seg_start_lsn ~start_crc:seg_start_crc
-                         ~on_frame:(fun ~offset ~len f ->
-                           Dynarray.add_last da f;
-                           Hashtbl.replace hot_keys (f.entity_type, f.key) ();
-                           if i < n_segs - 1 then off_rev := (offset, len, f) :: !off_rev)
-                         { m with committed_bytes = ext_arr.(i) }))
-        in
-        if s.truncated_bytes > 0 then
-          descriptor seg_p [ Unix.O_RDWR ] (fun fd -> ftruncate_fd fd s.end_offset; fsync_fd fd);
+        let s = descriptor seg_p [ Unix.O_RDONLY ] (fun fd ->
+            checked (Disk_recovery.scan_stream_offsets ~fd ~start_lsn:seg_start_lsn ~start_crc:seg_start_crc
+                       ~on_frame:(fun ~offset ~len f ->
+                         Dynarray.add_last da f; Hashtbl.replace hot_keys (f.entity_type, f.key) ();
+                         if i < n_segs - 1 then off_rev := (offset, len, f) :: !off_rev)
+                       { m with committed_bytes = ext_arr.(i) })) in
+        if s.truncated_bytes > 0 then descriptor seg_p [ Unix.O_RDWR ] (fun fd -> ftruncate_fd fd s.end_offset; fsync_fd fd);
         extents.(i) <- s.end_offset; groups.(i) <- Some da; seg_tails.(i) <- (s.last_lsn, s.last_crc);
-        last_lsn := s.last_lsn; last_crc := s.last_crc;
-        hot_recs := !hot_recs + s.record_count; trunc := !trunc + s.truncated_bytes;
-        if s.has_dependencies then deps := true;
-        if s.has_bounded_validity then any_bv := true;
+        last_lsn := s.last_lsn; last_crc := s.last_crc; hot_recs := !hot_recs + s.record_count; trunc := !trunc + s.truncated_bytes;
+        if s.has_dependencies then deps := true; if s.has_bounded_validity then any_bv := true;
         if i < n_segs - 1 then (
           idxs_rev := ensure_index dir (index_of_summary ~id:(i + 1) s) :: !idxs_rev;
-          let h = Disk_segment_hint.build_from_offsets ~id:(i + 1) ~bytes:s.end_offset
-              ~start_lsn:seg_start_lsn ~start_crc:seg_start_crc (List.rev !off_rev) in
-          Disk_segment_hint.write ~dir h;
-          hints_arr.(i) <- Some (Disk_segment_hint.strip_for_ram h))
+          let h = Disk_segment_hint.build_from_offsets ~id:(i + 1) ~bytes:s.end_offset ~start_lsn:seg_start_lsn ~start_crc:seg_start_crc (List.rev !off_rev) in
+          Disk_segment_hint.write ~dir h; hints_arr.(i) <- Some (Disk_segment_hint.strip_for_ram h))
       done;
       if !hot_recs < retry_cap || !last_lsn <> m.committed_lsn then raise Exit;
       (* Step 3: Merge cold winning keys not shadowed by hot tail, and pread them in parallel *)
@@ -227,7 +197,7 @@ let parallel_full_open ~dir ?max_hot_segments ~on_frame ~on_bounded_validity (m 
     total_records = !total_rec; total_bytes = List.fold_left ( + ) 0 ext_list;
     last_lsn = !last_lsn; last_crc = !last_crc; truncated_bytes = !trunc; dependencies = !deps }
 
-let try_keydir_snap_open ~dir ~on_bounded_validity ~on_keydir_snap (m : Disk_meta.t) ext_arr =
+let try_keydir_snap_open ~dir ~on_frame ~on_bounded_validity ~on_keydir_snap (m : Disk_meta.t) ext_arr =
   if m.committed_bytes = None then None
   else
     let ext_list = Array.to_list (Array.map Option.get ext_arr) and n_segs = Array.length ext_arr in
@@ -235,12 +205,10 @@ let try_keydir_snap_open ~dir ~on_bounded_validity ~on_keydir_snap (m : Disk_met
     | Error _ -> None
     | Ok snap ->
         if snap.lineage <> m.lineage || snap.stream <> m.stream
-           || snap.snap_lsn <> m.committed_lsn || snap.extents <> ext_list
-           || Array.length snap.seg_tails <> n_segs
+           || snap.snap_lsn > m.committed_lsn || List.length snap.extents > n_segs
         then None
         else
           try
-            (* Verify all segment files exist with committed extent, and read sealed .hint prefixes + .idx in parallel *)
             for i = 0 to n_segs - 1 do
               let p = Filename.concat dir (seg_name (i + 1)) in
               if not (Sys.file_exists p) || (Unix.stat p).Unix.st_size < Option.get ext_arr.(i) then raise Exit
@@ -256,27 +224,56 @@ let try_keydir_snap_open ~dir ~on_bounded_validity ~on_keydir_snap (m : Disk_met
             in
             let prev_lsn = ref 0L and prev_crc = ref 0l in
             let hints = Array.make n_segs None and idxs_rev = ref [] in
+            let seg_tails = Array.make n_segs (0L, 0l) in
+            let total_recs = ref 0 and deps = ref snap.has_dependencies and any_bv = ref snap.has_bounded_validity in
             for i = 0 to n_sealed - 1 do
               match sealed_meta.(i) with
               | None -> raise Exit
               | Some (pfx, idx) ->
                   if pfx.p_start_lsn <> !prev_lsn || pfx.p_start_crc <> !prev_crc then raise Exit;
-                  if fst snap.seg_tails.(i) <> pfx.p_last_lsn || snd snap.seg_tails.(i) <> pfx.p_last_crc then raise Exit;
                   prev_lsn := pfx.p_last_lsn; prev_crc := pfx.p_last_crc;
+                  seg_tails.(i) <- (pfx.p_last_lsn, pfx.p_last_crc);
+                  total_recs := !total_recs + pfx.p_record_count;
+                  if pfx.p_has_dependencies then deps := true;
+                  if pfx.p_has_bounded_validity then any_bv := true;
                   hints.(i) <- Some pfx.p_fence; idxs_rev := idx :: !idxs_rev
             done;
-            if snap.has_bounded_validity then on_bounded_validity ();
-            on_keydir_snap snap;
-            Some { groups = Array.make n_segs None; seg_tails = snap.seg_tails; hints;
-                   indexes = List.rev !idxs_rev; extents = ext_list;
-                   total_records = snap.total_records; total_bytes = List.fold_left ( + ) 0 ext_list;
-                   last_lsn = snap.snap_lsn; last_crc = snap.snap_crc; truncated_bytes = 0;
-                   dependencies = snap.has_dependencies }
+            if snap.snap_lsn = m.committed_lsn && snap.extents = ext_list && Array.length snap.seg_tails = n_segs then (
+              seg_tails.(n_segs - 1) <- snap.seg_tails.(n_segs - 1);
+              if !any_bv then on_bounded_validity (); on_keydir_snap snap;
+              Some { groups = Array.make n_segs None; seg_tails; hints; indexes = List.rev !idxs_rev; extents = ext_list;
+                     total_records = snap.total_records; total_bytes = List.fold_left ( + ) 0 ext_list;
+                     last_lsn = snap.snap_lsn; last_crc = snap.snap_crc; truncated_bytes = 0; dependencies = !deps })
+            else if Int64.sub m.committed_lsn snap.snap_lsn > 500_000L then None
+            else (
+              let groups = Array.make n_segs None and tail_frames = ref [] in
+              for i = 0 to n_sealed - 1 do
+                if Int64.compare (fst seg_tails.(i)) snap.snap_lsn > 0 then
+                  let off = Disk_segment_hint.fencepost_offset (Option.get hints.(i)) ~target_lsn:(Int64.succ snap.snap_lsn) in
+                  descriptor (Filename.concat dir (seg_name (i + 1))) [ Unix.O_RDONLY ] (fun fd ->
+                      Disk_recovery.scan_from_offset ~fd ~offset:off ~boundary:(Option.get ext_arr.(i))
+                        ~on_frame:(fun f -> if Int64.compare f.lsn snap.snap_lsn > 0 then tail_frames := f :: !tail_frames))
+              done;
+              let act_idx = n_segs - 1 and da = Dynarray.create () and act_p = Filename.concat dir (seg_name n_segs) in
+              let s = descriptor act_p [ Unix.O_RDONLY ] (fun fd ->
+                  checked (Disk_recovery.scan_stream_offsets ~fd ~start_lsn:!prev_lsn ~start_crc:!prev_crc
+                             ~on_frame:(fun ~offset:_ ~len:_ f -> Dynarray.add_last da f; if Int64.compare f.lsn snap.snap_lsn > 0 then tail_frames := f :: !tail_frames)
+                             { m with committed_bytes = ext_arr.(act_idx) })) in
+              if s.truncated_bytes > 0 then descriptor act_p [ Unix.O_RDWR ] (fun fd -> ftruncate_fd fd s.end_offset; fsync_fd fd);
+              if s.last_lsn <> m.committed_lsn then raise Exit;
+              groups.(act_idx) <- Some da; seg_tails.(act_idx) <- (s.last_lsn, s.last_crc);
+              total_recs := !total_recs + s.record_count;
+              if s.has_dependencies then deps := true; if s.has_bounded_validity then any_bv := true;
+              if !any_bv then on_bounded_validity (); on_keydir_snap snap;
+              List.iter on_frame (List.rev !tail_frames);
+              Some { groups; seg_tails; hints; indexes = List.rev !idxs_rev; extents = ext_list;
+                     total_records = !total_recs; total_bytes = List.fold_left ( + ) 0 ext_list;
+                     last_lsn = s.last_lsn; last_crc = s.last_crc; truncated_bytes = s.truncated_bytes; dependencies = !deps })
           with _ -> None
 
 let open_segments ~dir ?max_hot_segments ?max_retry_entries ~on_frame ~on_bounded_validity ?on_keydir_snap (m : Disk_meta.t) =
   let ext_arr = Array.of_list (match m.Disk_meta.segments with [] -> [ m.committed_bytes ] | xs -> List.map Option.some xs) in
-  match (match (max_hot_segments, on_keydir_snap) with Some _, Some cb -> try_keydir_snap_open ~dir ~on_bounded_validity ~on_keydir_snap:cb m ext_arr | _ -> None) with
+  match (match (max_hot_segments, on_keydir_snap) with Some _, Some cb -> try_keydir_snap_open ~dir ~on_frame ~on_bounded_validity ~on_keydir_snap:cb m ext_arr | _ -> None) with
   | Some res -> res
   | None -> (match (max_hot_segments, max_retry_entries) with
       | Some k, Some retry_cap -> (match try_hint_open ~dir ~max_hot:k ~retry_cap ~on_frame ~on_bounded_validity m ext_arr with Some res -> res | None -> parallel_full_open ~dir ?max_hot_segments ~on_frame ~on_bounded_validity m ext_arr)

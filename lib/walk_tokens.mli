@@ -16,3 +16,6 @@ val extract_field_index : Reconstruct.rel_row array -> field:string -> (string, 
 val row_sem_tokens : Reconstruct.rel_row -> string list
 val bsearch_mem : int array -> int -> bool
 val contains_sub : string -> string -> bool
+val query_tokens : string -> string list
+val row_matches_field : field:string -> value:string -> Reconstruct.rel_row -> bool
+val row_matches_tokens : string list -> Reconstruct.rel_row -> bool

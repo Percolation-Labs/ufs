@@ -101,6 +101,7 @@ let save ~dir ?valid_at ?(retraction_policy = Reconstruct.Reappear_earlier) (sto
     }
   in
   let* () = atomic_write_file ~path:(checkpoint_path ~dir ~lsn:ckpt.cursor_lsn) (Checkpoint_codec.encode ckpt) in
+  Disk_store.save_keydir_snap store;
   Ok ckpt
 
 let load_file (path : string) : (checkpoint, string) result =

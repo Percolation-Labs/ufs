@@ -1,11 +1,18 @@
 (* Precomputed immutable walk index over one Reconstruct.snapshot with optional
    copy-on-write delta overlays (Walk_delta + Walk_text_index.with_overlay). *)
 
+module Str_tbl = Hashtbl.Make (struct
+  type t = string
+  let equal = String.equal
+  let hash = Hashtbl.hash
+end)
+
 type node_id = string * string * string
 
 type t = {
   mutable snap : Reconstruct.snapshot; mutable snap_lazy : (unit -> Reconstruct.snapshot) option;
-  rows_arr : Reconstruct.rel_row array; row_idx_tbl : (node_id, int) Hashtbl.t;
+  rows_arr : Reconstruct.rel_row array;
+  type_idx : (string, int Str_tbl.t) Hashtbl.t;
   rows_by_type : (string, Reconstruct.rel_row list) Hashtbl.t;
   out_adj_arr : Reconstruct.graph_edge list array; in_adj_arr : Reconstruct.graph_edge list array;
   out_deg_arr : int array; in_deg_arr : int array;
@@ -27,39 +34,49 @@ let build_obs_table (snap : Reconstruct.snapshot) =
       push_list obs_by_node s (idx, o); if d <> s then push_list obs_by_node d (idx, o)) snap.ref_observations;
   obs_by_node
 
+let find_rid_raw stream type_idx st et key =
+  if not (String.equal st stream) then None
+  else match Hashtbl.find_opt type_idx et with None -> None | Some kt -> Str_tbl.find_opt kt key
+
+let find_rid t (st, et, key) = find_rid_raw t.snap.stream t.type_idx st et key
+
 let create (snap : Reconstruct.snapshot) : t =
   let rows_arr = Array.of_list snap.rows in
-  let n = Array.length rows_arr in
-  let row_idx_tbl = Hashtbl.create (max 16 n) and rows_by_type = Hashtbl.create 16 in
+  let n = Array.length rows_arr and stream = snap.stream in
+  let type_idx = Hashtbl.create 16 and rows_by_type = Hashtbl.create 16 in
+  let type_tbl et =
+    match Hashtbl.find_opt type_idx et with
+    | Some kt -> kt
+    | None -> let kt = Str_tbl.create (max 64 (n / 4)) in Hashtbl.replace type_idx et kt; kt
+  in
   for i = 0 to n - 1 do
     let r = Array.unsafe_get rows_arr i in
-    Hashtbl.replace row_idx_tbl (r.stream, r.entity_type, r.key) i; push_list rows_by_type r.entity_type r
+    Str_tbl.replace (type_tbl r.entity_type) r.key i; push_list rows_by_type r.entity_type r
   done;
   Hashtbl.filter_map_inplace (fun _ rs -> Some (List.rev rs)) rows_by_type;
   let out_adj_arr = Array.make n [] and in_adj_arr = Array.make n [] in
   let out_deg_arr = Array.make n 0 and in_deg_arr = Array.make n 0 and in_adj_ext = Hashtbl.create 16 in
   List.iter (fun (e : Reconstruct.graph_edge) ->
-      (match Hashtbl.find_opt row_idx_tbl (e.src_stream, e.src_type, e.src_key) with
+      (match find_rid_raw stream type_idx e.src_stream e.src_type e.src_key with
       | Some sid -> Array.unsafe_set out_adj_arr sid (e :: Array.unsafe_get out_adj_arr sid); Array.unsafe_set out_deg_arr sid (Array.unsafe_get out_deg_arr sid + 1)
       | None -> ());
-      let d = (e.dst_stream, e.dst_type, e.dst_key) in
-      match Hashtbl.find_opt row_idx_tbl d with
+      match find_rid_raw stream type_idx e.dst_stream e.dst_type e.dst_key with
       | Some did -> Array.unsafe_set in_adj_arr did (e :: Array.unsafe_get in_adj_arr did); Array.unsafe_set in_deg_arr did (Array.unsafe_get in_deg_arr did + 1)
-      | None -> push_list in_adj_ext d e) snap.edges;
+      | None -> push_list in_adj_ext (e.dst_stream, e.dst_type, e.dst_key) e) snap.edges;
   for i = 0 to n - 1 do
     if Array.unsafe_get out_deg_arr i > 1 then Array.unsafe_set out_adj_arr i (List.rev (Array.unsafe_get out_adj_arr i));
     if Array.unsafe_get in_deg_arr i > 1 then Array.unsafe_set in_adj_arr i (List.rev (Array.unsafe_get in_adj_arr i))
   done;
   Hashtbl.filter_map_inplace (fun _ es -> Some (List.rev es)) in_adj_ext;
-  { snap; snap_lazy = None; rows_arr; row_idx_tbl; rows_by_type; out_adj_arr; in_adj_arr; out_deg_arr; in_deg_arr;
+  { snap; snap_lazy = None; rows_arr; type_idx; rows_by_type; out_adj_arr; in_adj_arr; out_deg_arr; in_deg_arr;
     in_adj_ext; obs_by_node = build_obs_table snap; delta = None; catalog_cache = None; text_index_cache = None;
     field_cache = Hashtbl.create 8; mu = Mutex.create () }
 
-let base_find_row t id = match Hashtbl.find_opt t.row_idx_tbl id with Some i -> Some (Array.unsafe_get t.rows_arr i) | None -> None
-let base_out t id = match Hashtbl.find_opt t.row_idx_tbl id with Some i -> Array.unsafe_get t.out_adj_arr i | None -> []
-let base_in t id = match Hashtbl.find_opt t.row_idx_tbl id with Some i -> Array.unsafe_get t.in_adj_arr i | None -> Option.value (Hashtbl.find_opt t.in_adj_ext id) ~default:[]
-let base_out_deg t id = match Hashtbl.find_opt t.row_idx_tbl id with Some i -> Array.unsafe_get t.out_deg_arr i | None -> 0
-let base_in_deg t id = match Hashtbl.find_opt t.row_idx_tbl id with Some i -> Array.unsafe_get t.in_deg_arr i | None -> List.length (Option.value (Hashtbl.find_opt t.in_adj_ext id) ~default:[])
+let base_find_row t id = match find_rid t id with Some i -> Some (Array.unsafe_get t.rows_arr i) | None -> None
+let base_out t id = match find_rid t id with Some i -> Array.unsafe_get t.out_adj_arr i | None -> []
+let base_in t id = match find_rid t id with Some i -> Array.unsafe_get t.in_adj_arr i | None -> Option.value (Hashtbl.find_opt t.in_adj_ext id) ~default:[]
+let base_out_deg t id = match find_rid t id with Some i -> Array.unsafe_get t.out_deg_arr i | None -> 0
+let base_in_deg t id = match find_rid t id with Some i -> Array.unsafe_get t.in_deg_arr i | None -> List.length (Option.value (Hashtbl.find_opt t.in_adj_ext id) ~default:[])
 
 let lookup_row t id = match t.delta with Some d -> (match Hashtbl.find_opt d.row_ov id with Some opt -> opt | None -> base_find_row t id) | None -> base_find_row t id
 let lookup_out t id = match t.delta with Some d -> (match Hashtbl.find_opt d.out_adj_ov id with Some es -> es | None -> base_out t id) | None -> base_out t id
@@ -67,10 +84,10 @@ let lookup_in t id = match t.delta with Some d -> (match Hashtbl.find_opt d.in_a
 let lookup_out_deg t id = match t.delta with Some d -> (match Hashtbl.find_opt d.out_deg_ov id with Some n -> n | None -> base_out_deg t id) | None -> base_out_deg t id
 let lookup_in_deg t id = match t.delta with Some d -> (match Hashtbl.find_opt d.in_deg_ov id with Some n -> n | None -> base_in_deg t id) | None -> base_in_deg t id
 
-let overlay_parts row_idx_tbl (d : Walk_delta.t) =
+let overlay_parts t (d : Walk_delta.t) =
   let sup = ref [] and live = ref [] in
   Hashtbl.iter (fun id opt ->
-      (match Hashtbl.find_opt row_idx_tbl id with Some rid -> sup := rid :: !sup | None -> ());
+      (match find_rid t id with Some rid -> sup := rid :: !sup | None -> ());
       match opt with Some r -> live := r :: !live | None -> ()) d.row_ov;
   let extra = Array.of_list !live in
   Array.sort (fun (a : Reconstruct.rel_row) b ->
@@ -95,7 +112,7 @@ let advance_delta base ~known_at ~materialize_snap ~delta_frames =
           match base.text_index_cache with
           | None -> None
           | Some base_ti ->
-              let superseded, extra_rows = overlay_parts base.row_idx_tbl delta in
+              let superseded, extra_rows = overlay_parts base delta in
               Some (Walk_text_index.with_overlay base_ti ~superseded ~extra_rows)
         in
         let shallow_snap = { base.snap with known_at } in
@@ -112,7 +129,7 @@ let snapshot t =
           | None -> t.snap
           | Some fn -> let s = fn () in t.snap <- s; t.snap_lazy <- None; s)
 let find_row t ~entity_type ~key = lookup_row t (t.snap.stream, entity_type, key)
-let row_index_of t ~entity_type ~key = Hashtbl.find_opt t.row_idx_tbl (t.snap.stream, entity_type, key)
+let row_index_of t ~entity_type ~key = find_rid_raw t.snap.stream t.type_idx t.snap.stream entity_type key
 
 let rows_of_type t et =
   match t.delta with
@@ -137,7 +154,7 @@ let text_index t =
                 match t.delta with
                 | None -> base_ti
                 | Some d ->
-                    let superseded, extra_rows = overlay_parts t.row_idx_tbl d in
+                    let superseded, extra_rows = overlay_parts t d in
                     Walk_text_index.with_overlay base_ti ~superseded ~extra_rows
               in
               t.text_index_cache <- Some ti; ti)
@@ -159,31 +176,9 @@ let summarize_row t ~include_payload (r : Reconstruct.rel_row) : Graph_walk.node
     payload_preview = make_preview r.payload; payload = if include_payload then Some r.payload else None }
 
 let summarize_rows ?(include_payload = false) t rows = List.map (summarize_row t ~include_payload) rows
-
-let ascii_lower c = if c >= 'A' && c <= 'Z' then Char.unsafe_chr (Char.code c + 32) else c
-
-let contains_ci ~hay ~needle =
-  let hlen = String.length hay and nlen = String.length needle in
-  if nlen = 0 then true else if nlen > hlen then false
-  else let n0 = String.unsafe_get needle 0 and last = hlen - nlen in
-       let rec m i j = j = nlen || (ascii_lower (String.unsafe_get hay (i + j)) = String.unsafe_get needle j && m i (j + 1)) in
-       let rec loop i = i <= last && ((ascii_lower (String.unsafe_get hay i) = n0 && m i 1) || loop (i + 1)) in loop 0
-
-let query_tokens q =
-  String.lowercase_ascii q |> String.split_on_char ' ' |> List.filter_map (fun s -> let tr = String.trim s in if tr = "" then None else Some tr)
-
-let row_matches_field ~field ~value (r : Reconstruct.rel_row) =
-  match field with
-  | "entity_type" -> r.entity_type = value | "key" -> r.key = value | "author" -> r.author = value | "schema" -> r.schema = value
-  | "kind" -> (match r.kind with Frame.Live -> value = "live" | Frame.Tombstone -> value = "tombstone" | Frame.Retract _ -> value = "retract" | Frame.Omitted _ -> value = "omitted")
-  | _ ->
-      let flc = String.lowercase_ascii field and vlc = String.lowercase_ascii value in
-      contains_ci ~hay:r.payload ~needle:flc && contains_ci ~hay:r.payload ~needle:vlc
-      && List.exists (fun (k, v) -> k = field && v = value) (Secondary_index.extract_payload_fields r.payload)
-
-let row_matches_tokens tokens (r : Reconstruct.rel_row) =
-  match tokens with [] -> true
-  | _ -> List.for_all (fun needle -> contains_ci ~hay:r.payload ~needle || contains_ci ~hay:r.key ~needle || contains_ci ~hay:r.entity_type ~needle || contains_ci ~hay:r.author ~needle || contains_ci ~hay:r.schema ~needle) tokens
+let query_tokens = Walk_tokens.query_tokens
+let row_matches_field = Walk_tokens.row_matches_field
+let row_matches_tokens = Walk_tokens.row_matches_tokens
 
 let field_index t field =
   Mutex.lock t.mu;
@@ -215,7 +210,7 @@ let search ?entity_type ?field ?value ?query ?(limit = 50) ?(include_payload = f
   let delta_extra =
     match t.delta with
     | None -> [||]
-    | Some d -> snd (overlay_parts t.row_idx_tbl d)
+    | Some d -> snd (overlay_parts t d)
   in
   let is_superseded (r : Reconstruct.rel_row) =
     match t.delta with None -> false | Some d -> Hashtbl.mem d.row_ov (r.stream, r.entity_type, r.key)

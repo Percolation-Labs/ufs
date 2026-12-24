@@ -27,37 +27,55 @@ type t = {
 
 let extract_field_index = Walk_tokens.extract_field_index
 
+module Str_tbl = Hashtbl.Make (struct
+  type t = string
+  let equal = String.equal
+  let hash = Hashtbl.hash
+end)
+
+let push_rev_str tbl k rid =
+  match Str_tbl.find_opt tbl k with
+  | Some (prev :: _) when prev = rid -> false
+  | Some xs -> Str_tbl.replace tbl k (rid :: xs); true
+  | None -> Str_tbl.replace tbl k [ rid ]; true
+
+let freeze_postings_str tbl =
+  let out = Hashtbl.create (Str_tbl.length tbl) in
+  Str_tbl.iter (fun k rev_ids ->
+      let len = List.length rev_ids in let arr = Array.make len 0 in
+      let rec fill i = function [] -> () | x :: tl -> Array.unsafe_set arr i x; fill (i - 1) tl in
+      fill (len - 1) rev_ids; Hashtbl.replace out k arr) tbl;
+  out
+
 (* Index disjoint slice [lo, hi) with zero shared state — safe for OCaml 5 Domains. *)
 let build_slice (rows : Reconstruct.rel_row array) lo hi =
   let sem_counts = Array.make (hi - lo) 0 in
-  let sem_type_acc : (string, (string, int list) Hashtbl.t) Hashtbl.t = Hashtbl.create 16 in
-  let kw_acc : (string, int list) Hashtbl.t = Hashtbl.create 512 in
-  let ka_acc : (string, int list) Hashtbl.t = Hashtbl.create 128 in
+  let sem_type_acc : (string, int list Str_tbl.t) Hashtbl.t = Hashtbl.create 16 in
+  let kw_acc : int list Str_tbl.t = Str_tbl.create 1024 in
+  let ka_acc : int list Str_tbl.t = Str_tbl.create 128 in
   let type_tbl et =
     match Hashtbl.find_opt sem_type_acc et with
     | Some tbl -> tbl
-    | None -> let tbl = Hashtbl.create 64 in Hashtbl.replace sem_type_acc et tbl; tbl
+    | None -> let tbl = Str_tbl.create 256 in Hashtbl.replace sem_type_acc et tbl; tbl
   in
-  let seen_sem = Hashtbl.create 32 and seen_kw = Hashtbl.create 32 and buf = Buffer.create 64 in
+  let buf = Buffer.create 0 in
   for rid = lo to hi - 1 do
     let r = Array.unsafe_get rows rid in
-    let t_acc = type_tbl r.entity_type in
-    Hashtbl.clear seen_sem; Hashtbl.clear seen_kw;
-    let cnt = ref 0 in
-    let emit_sem tok = if not (Hashtbl.mem seen_sem tok) then (Hashtbl.replace seen_sem tok (); incr cnt; push_rev t_acc tok rid) in
-    let emit_kw tok = if not (Hashtbl.mem seen_kw tok) then (Hashtbl.replace seen_kw tok (); push_rev kw_acc tok rid) in
+    let t_acc = type_tbl r.entity_type and cnt = ref 0 in
+    let emit_sem tok = if push_rev_str t_acc tok rid then incr cnt in
+    let emit_kw tok = ignore (push_rev_str kw_acc tok rid) in
     emit_alnum ~buf ~emit:emit_sem r.key 0 (String.length r.key);
     emit_json_value_tokens ~buf ~emit:emit_sem r.payload;
-    sem_counts.(rid - lo) <- !cnt;
-    emit_alpha ~buf ~emit:(fun tok -> push_rev ka_acc tok rid) r.key 0 (String.length r.key);
+    Array.unsafe_set sem_counts (rid - lo) !cnt;
+    emit_alpha ~buf ~emit:(fun tok -> ignore (push_rev_str ka_acc tok rid)) r.key 0 (String.length r.key);
     emit_kw_toks ~buf ~emit:emit_kw r.entity_type 0 (String.length r.entity_type);
     emit_kw_toks ~buf ~emit:emit_kw r.author 0 (String.length r.author);
     emit_kw_toks ~buf ~emit:emit_kw r.schema 0 (String.length r.schema);
     emit_kw_toks ~buf ~emit:emit_kw r.payload 0 (String.length r.payload)
   done;
   let sem_by_type = Hashtbl.create (Hashtbl.length sem_type_acc) in
-  Hashtbl.iter (fun et acc -> Hashtbl.replace sem_by_type et (freeze_postings acc)) sem_type_acc;
-  (lo, sem_counts, sem_by_type, freeze_postings kw_acc, freeze_postings ka_acc)
+  Hashtbl.iter (fun et acc -> Hashtbl.replace sem_by_type et (freeze_postings_str acc)) sem_type_acc;
+  (lo, sem_counts, sem_by_type, freeze_postings_str kw_acc, freeze_postings_str ka_acc)
 
 let merge_posting_tables (tbls : (string, int array) Hashtbl.t list) =
   match tbls with

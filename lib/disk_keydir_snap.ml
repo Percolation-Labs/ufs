@@ -82,7 +82,7 @@ let decode raw =
   if n < 32 || String.sub raw 0 4 <> magic then Error "invalid keydir.snap header"
   else
     let expected_crc = String.get_int32_be raw (n - 4) in
-    if Crc.crc32c (String.sub raw 0 (n - 4)) <> expected_crc then Error "keydir.snap crc mismatch"
+    if Crc.crc32c_sub raw 0 (n - 4) <> expected_crc then Error "keydir.snap crc mismatch"
     else
       let pos = ref 4 and limit = n - 4 in
       let need k = if !pos + k > limit then failwith "truncated keydir.snap" in
@@ -173,3 +173,14 @@ let apply_to_tables ~stream ~keydir ~retracts_by_target ~retry_order ~on_retry s
           Hashtbl.replace retracts_by_target target_lsn (f :: xs)
       | _ -> ()) snap.retract_frames;
   Array.iter (fun r -> Queue.push r.req_id retry_order; on_retry r) snap.retry_entries
+
+let map_parallel ?(max_domains = 8) (arr : 'a array) (f : int -> 'a -> 'b) : 'b array =
+  let n = Array.length arr in
+  let n_dom = if n < 2 then 1 else max 1 (min max_domains (min n (Domain.recommended_domain_count ()))) in
+  if n_dom = 1 then Array.mapi f arr
+  else
+    let step = (n + n_dom - 1) / n_dom in
+    let ranges = List.init n_dom (fun d -> let lo = min n (d * step) in (lo, min n (lo + step))) |> List.filter (fun (l, h) -> l < h) in
+    let run_range (lo, hi) = Array.init (hi - lo) (fun k -> f (lo + k) arr.(lo + k)) in
+    match ranges with [] -> [||]
+    | r0 :: rest -> let hs = List.map (fun r -> Domain.spawn (fun () -> run_range r)) rest in Array.concat (run_range r0 :: List.map Domain.join hs)

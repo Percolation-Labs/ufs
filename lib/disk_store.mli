@@ -184,3 +184,7 @@ val head_frames_if_fast : t -> Frame.t list option
 (** When the store has no retractions and no bounded [valid_to_ms] intervals,
     returns the in-memory latest frame per key ([keydir]) which is exact for
     [(known_at = committed_lsn, valid_at = Int64.max_int)] reconstruction. *)
+
+val save_keydir_snap : t -> unit
+(** Persist a clean derived [keydir.snap] sidecar for tiered stores so even
+    subsequent [SIGKILL] crashes recover in sub-second delta-tail time. *)

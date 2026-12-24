@@ -60,3 +60,5 @@ val apply_to_tables :
   on_retry:(retry_entry -> unit) ->
   t ->
   unit
+
+val map_parallel : ?max_domains:int -> 'a array -> (int -> 'a -> 'b) -> 'b array

@@ -219,7 +219,7 @@ let recovered_handle lock segments ~tiered ~has_bounded_validity ~max_retry_entr
 let initialize dir ?max_bytes ?stream ?lineage ~max_segment_bytes ~max_retry_entries ~max_hot_segments lock =
   let m, existing = metadata_for_open dir ?max_bytes ?stream ?lineage () in
   let tiered = Option.is_some max_hot_segments and has_bounded_validity = ref false in
-  let frames = Dynarray.create () and keydir = Hashtbl.create 256 in
+  let frames = Dynarray.create () and keydir = Hashtbl.create (if tiered then 65_536 else 256) in
   let retry_table = Hashtbl.create 256 and retry_order = Queue.create () in
   let retracts_by_target = Hashtbl.create 256 in
   let on_frame f =
@@ -623,16 +623,19 @@ let stats (t : t) : stats =
     segment_path = Disk_segments.active_path t.segments;
   }
 
+let save_keydir_snap (t : t) =
+  if t.tiered && not t.fenced && not t.closed then
+    try
+      Disk_keydir_snap.write_from_tables ~dir:(Disk_segments.dir t.segments) ~lineage:t.lineage ~stream:t.stream
+        ~snap_lsn:t.committed_lsn ~snap_crc:t.last_chain_crc ~total_records:(Disk_segments.total_records t.segments)
+        ~has_bounded_validity:!(t.has_bounded_validity) ~has_dependencies:(Disk_segments.has_dependencies t.segments)
+        ~extents:(Disk_segments.extents t.segments) ~seg_tails:(Disk_segments.seg_tails t.segments)
+        ~keydir:t.keydir ~retracts_by_target:t.retracts_by_target ~retry_order:t.retry_order
+        ~retry_lookup:(fun id -> Option.map (fun (pd, (r : receipt)) -> (pd, r.epoch, r.lsn, r.rev, r.commit_ts_ms)) (Hashtbl.find_opt t.retry_table id))
+    with _ -> ()
+
 let close (t : t) =
   if not t.closed then (
-    if t.tiered && not t.fenced then
-      (try
-         Disk_keydir_snap.write_from_tables ~dir:(Disk_segments.dir t.segments) ~lineage:t.lineage ~stream:t.stream
-           ~snap_lsn:t.committed_lsn ~snap_crc:t.last_chain_crc ~total_records:(Disk_segments.total_records t.segments)
-           ~has_bounded_validity:!(t.has_bounded_validity) ~has_dependencies:(Disk_segments.has_dependencies t.segments)
-           ~extents:(Disk_segments.extents t.segments) ~seg_tails:(Disk_segments.seg_tails t.segments)
-           ~keydir:t.keydir ~retracts_by_target:t.retracts_by_target ~retry_order:t.retry_order
-           ~retry_lookup:(fun id -> Option.map (fun (pd, (r : receipt)) -> (pd, r.epoch, r.lsn, r.rev, r.commit_ts_ms)) (Hashtbl.find_opt t.retry_table id))
-       with _ -> ());
+    save_keydir_snap t;
     t.closed <- true;
     Store_lock.release t.lock)
