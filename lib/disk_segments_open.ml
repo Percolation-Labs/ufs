@@ -284,8 +284,9 @@ let verify_parallel ~dir (m : Disk_meta.t) extents =
     let results = map_parallel (Array.of_list extents) (fun i extent ->
         let mats = ref [] in
         let s = descriptor (Filename.concat dir (seg_name (i + 1))) [ Unix.O_RDONLY ] (fun fd ->
-            checked (Disk_recovery.scan_stream_offsets ~allow_any_start:true ~fd ~start_lsn:0L ~start_crc:0l
-                       ~on_frame:(fun ~offset:_ ~len:_ f -> mats := Frame.digest_material f :: !mats)
+            checked (Disk_recovery.scan_stream_offsets ~allow_any_start:true
+                       ~on_digest:(fun dm -> mats := dm :: !mats) ~fd ~start_lsn:0L ~start_crc:0l
+                       ~on_frame:(fun ~offset:_ ~len:_ _ -> ())
                        { m with committed_bytes = Some extent })) in
         (s, List.rev !mats)) in
     let last = ref 0L and crc = ref 0l and count = ref 0 and all_mats = ref [] in

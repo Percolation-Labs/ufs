@@ -89,48 +89,21 @@ let dedup_sorted_frames (frames : Frame.t list) : Frame.t list =
 
 (* A scalar known_at orders one stream only, so the input must be one stream. *)
 let single_stream (frames : Frame.t list) : string * string =
-  let ids =
-    frames
-    |> List.map (fun (f : Frame.t) -> (f.lineage, f.stream))
-    |> List.sort_uniq compare
-  in
-  match ids with
+  match frames with
   | [] -> ("", "")
-  | [ id ] -> id
-  | _ -> invalid_arg "Reconstruct: frames span more than one lineage/stream"
+  | (f0 : Frame.t) :: rest ->
+      let lin = f0.lineage and st = f0.stream in
+      if List.for_all (fun (f : Frame.t) -> String.equal f.lineage lin && String.equal f.stream st) rest then (lin, st)
+      else invalid_arg "Reconstruct: frames span more than one lineage/stream"
 
 let row_of_frame (f : Frame.t) : rel_row =
-  {
-    stream = f.stream;
-    entity_type = f.entity_type;
-    key = f.key;
-    epoch = f.epoch;
-    rev = f.rev;
-    lsn = f.lsn;
-    valid_from_ms = f.valid_from_ms;
-    valid_to_ms = f.valid_to_ms;
-    kind = f.kind;
-    schema = f.schema;
-    author = f.author;
-    basis = f.basis;
-    payload = f.payload;
-    refs = f.refs;
-  }
+  { stream = f.stream; entity_type = f.entity_type; key = f.key; epoch = f.epoch; rev = f.rev; lsn = f.lsn;
+    valid_from_ms = f.valid_from_ms; valid_to_ms = f.valid_to_ms; kind = f.kind; schema = f.schema;
+    author = f.author; basis = f.basis; payload = f.payload; refs = f.refs }
 
-let compare_opt_int64 (a : int64 option) (b : int64 option) : int =
-  match (a, b) with
-  | None, None -> 0
-  | None, Some _ -> -1
-  | Some _, None -> 1
-  | Some x, Some y -> Int64.compare x y
-
-let compare_row (a : rel_row) (b : rel_row) : int =
-  match String.compare a.stream b.stream with
-  | 0 -> (
-      match String.compare a.entity_type b.entity_type with
-      | 0 -> String.compare a.key b.key
-      | c -> c)
-  | c -> c
+let compare_opt_int64 a b = match (a, b) with None, None -> 0 | None, Some _ -> -1 | Some _, None -> 1 | Some x, Some y -> Int64.compare x y
+let compare_row (a : rel_row) (b : rel_row) =
+  match String.compare a.stream b.stream with 0 -> (match String.compare a.entity_type b.entity_type with 0 -> String.compare a.key b.key | c -> c) | c -> c
 
 let compare_edge (a : graph_edge) (b : graph_edge) : int =
   match String.compare a.src_stream b.src_stream with
@@ -220,6 +193,28 @@ let cursor_to_string (c : Frame.cursor) =
   Printf.sprintf "%d:%s/%d:%s@%Ld.%Ld" (String.length c.lineage) c.lineage
     (String.length c.stream) c.stream c.epoch c.lsn
 
+let format_row_part buf (r : rel_row) =
+  Buffer.clear buf;
+  Buffer.add_string buf "row|"; Buffer.add_string buf r.stream; Buffer.add_char buf '/';
+  Buffer.add_string buf r.entity_type; Buffer.add_char buf ':'; Buffer.add_string buf r.key;
+  Buffer.add_string buf "|e="; Buffer.add_string buf (Int64.to_string r.epoch);
+  Buffer.add_string buf "|r="; Buffer.add_string buf (Int64.to_string r.rev);
+  Buffer.add_string buf "|lsn="; Buffer.add_string buf (Int64.to_string r.lsn);
+  Buffer.add_string buf "|["; Buffer.add_string buf (Int64.to_string r.valid_from_ms);
+  Buffer.add_char buf ','; Buffer.add_string buf (opt_int64_to_string r.valid_to_ms);
+  Buffer.add_string buf ")|"; Buffer.add_string buf (kind_to_string r.kind);
+  Buffer.add_string buf "|\""; Buffer.add_string buf (String.escaped r.schema);
+  Buffer.add_string buf "\"|\""; Buffer.add_string buf (String.escaped r.author);
+  Buffer.add_string buf "\"|";
+  List.iteri (fun i c -> if i > 0 then Buffer.add_char buf ';'; Buffer.add_string buf (cursor_to_string c)) r.basis;
+  Buffer.add_char buf '|'; Buffer.add_string buf r.payload; Buffer.add_char buf '|';
+  List.iteri (fun i (e : Frame.ref_edge) ->
+      if i > 0 then Buffer.add_char buf ';';
+      Buffer.add_string buf e.edge_kind; Buffer.add_string buf "->"; Buffer.add_string buf e.target_stream;
+      Buffer.add_char buf '/'; Buffer.add_string buf e.target_type; Buffer.add_char buf ':';
+      Buffer.add_string buf e.target_key; Buffer.add_char buf '@'; Buffer.add_string buf (opt_int64_to_string e.target_rev)) r.refs;
+  Buffer.contents buf
+
 let compute_canonical_hash ?(projector_version = projector_version) ~lineage ~stream
     ~retraction_policy ~known_at ~valid_at ~(rows : rel_row list)
     ~(observations : ref_observation list) () : string =
@@ -227,22 +222,27 @@ let compute_canonical_hash ?(projector_version = projector_version) ~lineage ~st
     Printf.sprintf "snap|lin=%s|stream=%s|proj=%s|pol=%s|k=%Ld|v=%Ld" lineage stream
       projector_version (policy_to_string retraction_policy) known_at valid_at
   in
+  let row_arr = Array.of_list rows in
+  let n = Array.length row_arr in
   let row_parts =
-    List.map
-      (fun (r : rel_row) ->
-        let refs_s =
-          r.refs
-          |> List.map (fun (e : Frame.ref_edge) ->
-                 Printf.sprintf "%s->%s/%s:%s@%s" e.edge_kind e.target_stream
-                   e.target_type e.target_key (opt_int64_to_string e.target_rev))
-          |> String.concat ";"
-        in
-        let basis_s = String.concat ";" (List.map cursor_to_string r.basis) in
-        Printf.sprintf "row|%s/%s:%s|e=%Ld|r=%Ld|lsn=%Ld|[%Ld,%s)|%s|%S|%S|%s|%s|%s"
-          r.stream r.entity_type r.key r.epoch r.rev r.lsn r.valid_from_ms
-          (opt_int64_to_string r.valid_to_ms)
-          (kind_to_string r.kind) r.schema r.author basis_s r.payload refs_s)
-      rows
+    if n < 16_384 then (
+      let buf = Buffer.create 256 in
+      List.init n (fun i -> format_row_part buf (Array.unsafe_get row_arr i)))
+    else
+      let n_dom = min 8 (Domain.recommended_domain_count ()) in
+      let step = (n + n_dom - 1) / n_dom in
+      let ranges = List.init n_dom (fun d -> let lo = min n (d * step) in (lo, min n (lo + step)))
+                   |> List.filter (fun (l, h) -> l < h) in
+      let run (lo, hi) =
+        let buf = Buffer.create 256 in
+        List.init (hi - lo) (fun k -> format_row_part buf (Array.unsafe_get row_arr (lo + k)))
+      in
+      match ranges with
+      | [] -> []
+      | r0 :: rest ->
+          let hs = List.map (fun r -> Domain.spawn (fun () -> run r)) rest in
+          let p0 = run r0 in
+          List.concat (p0 :: List.map Domain.join hs)
   in
   let obs_parts =
     List.map
@@ -257,43 +257,27 @@ let compute_canonical_hash ?(projector_version = projector_version) ~lineage ~st
 let edges_of_rows (rows : rel_row list) : graph_edge list =
   rows
   |> List.concat_map (fun (r : rel_row) ->
-         List.map
-           (fun (e : Frame.ref_edge) ->
-             {
-               src_stream = r.stream;
-               src_type = r.entity_type;
-               src_key = r.key;
-               src_rev = r.rev;
-               edge_kind = e.edge_kind;
-               dst_stream = e.target_stream;
-               dst_type = e.target_type;
-               dst_key = e.target_key;
-               dst_rev = e.target_rev;
-             })
-           r.refs)
+         List.map (fun (e : Frame.ref_edge) ->
+             { src_stream = r.stream; src_type = r.entity_type; src_key = r.key; src_rev = r.rev;
+               edge_kind = e.edge_kind; dst_stream = e.target_stream; dst_type = e.target_type;
+               dst_key = e.target_key; dst_rev = e.target_rev }) r.refs)
   |> List.sort compare_edge
 
-let assemble ~lineage ~stream ~retraction_policy ~known_at ~valid_at ~segments_scanned
-    ~segments_pruned rows observations : snapshot =
+let assemble_with_edges ~lineage ~stream ~retraction_policy ~known_at ~valid_at ~segments_scanned
+    ~segments_pruned ~edges rows observations : snapshot =
   let rows = List.sort compare_row rows in
   let ref_observations = List.sort compare_observation observations in
   let canonical_hash =
     compute_canonical_hash ~lineage ~stream ~retraction_policy ~known_at ~valid_at ~rows
       ~observations:ref_observations ()
   in
-  {
-    lineage;
-    stream;
-    projector_version;
-    known_at;
-    valid_at;
-    segments_scanned;
-    segments_pruned;
-    rows;
-    edges = edges_of_rows rows;
-    ref_observations;
-    canonical_hash;
-  }
+  { lineage; stream; projector_version; known_at; valid_at; segments_scanned; segments_pruned;
+    rows; edges; ref_observations; canonical_hash }
+
+let assemble ~lineage ~stream ~retraction_policy ~known_at ~valid_at ~segments_scanned
+    ~segments_pruned rows observations : snapshot =
+  assemble_with_edges ~lineage ~stream ~retraction_policy ~known_at ~valid_at ~segments_scanned
+    ~segments_pruned ~edges:(edges_of_rows rows) rows observations
 
 let reconstruct_core ?scope ?(retraction_policy = Reappear_earlier) ~known_at ~valid_at
     ~segments_scanned ~segments_pruned (frames : Frame.t list) : snapshot =
@@ -324,23 +308,23 @@ let reconstruct_core ?scope ?(retraction_policy = Reappear_earlier) ~known_at ~v
       | Frame.Live | Frame.Tombstone | Frame.Omitted _ -> ())
     (List.rev known_frames);
 
-  (* Index committed assertions by (stream, entity_type, key, rev) -> lsn so
-     evidence observations can distinguish Retracted vs Unavailable even when
-     a cited revision is no longer present in row_tbl. *)
+  let has_retracts = Hashtbl.length retracted > 0 in
+  let n_known = List.length known_frames in
   let rev_to_lsn : (string * string * string * int64, int64) Hashtbl.t =
-    Hashtbl.create 64
+    Hashtbl.create (if has_retracts then max 64 n_known else 1)
   in
-  List.iter
-    (fun (f : Frame.t) ->
-      match f.kind with
-      | Frame.Live | Frame.Omitted _ ->
-          Hashtbl.replace rev_to_lsn (f.stream, f.entity_type, f.key, f.rev) f.lsn
-      | Frame.Tombstone | Frame.Retract _ -> ())
-    known_frames;
+  if has_retracts then
+    List.iter
+      (fun (f : Frame.t) ->
+        match f.kind with
+        | Frame.Live | Frame.Omitted _ ->
+            Hashtbl.replace rev_to_lsn (f.stream, f.entity_type, f.key, f.rev) f.lsn
+        | Frame.Tombstone | Frame.Retract _ -> ())
+      known_frames;
 
   (* Pass 2: Deterministic fold over frames valid at valid_at. *)
-  let row_tbl : (string, rel_row) Hashtbl.t = Hashtbl.create 64 in
-  let retracted_key_lsn : (string, int64) Hashtbl.t = Hashtbl.create 32 in
+  let row_tbl : (string, rel_row) Hashtbl.t = Hashtbl.create (max 64 (n_known * 2)) in
+  let retracted_key_lsn : (string, int64) Hashtbl.t = Hashtbl.create (if has_retracts then 32 else 1) in
   List.iter
     (fun (f : Frame.t) ->
       if Frame.is_valid_at ~valid_at f then
@@ -429,8 +413,8 @@ let reconstruct_core ?scope ?(retraction_policy = Reappear_earlier) ~known_at ~v
             | Some cited_lsn -> mk (Retracted { cited_lsn })
             | None -> mk Unavailable))
   in
-  assemble ~lineage ~stream ~retraction_policy ~known_at ~valid_at ~segments_scanned
-    ~segments_pruned rows (List.filter_map observe_edge edges)
+  assemble_with_edges ~lineage ~stream ~retraction_policy ~known_at ~valid_at ~segments_scanned
+    ~segments_pruned ~edges rows (List.filter_map observe_edge edges)
 
 let reconstruct_at_time ?scope ?(retraction_policy = Reappear_earlier) ~known_at ~valid_at
     (frames : Frame.t list) : snapshot =

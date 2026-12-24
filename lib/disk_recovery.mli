@@ -46,6 +46,7 @@ val scan_stream :
 
 val scan_stream_offsets :
   ?allow_any_start:bool ->
+  ?on_digest:(string -> unit) ->
   fd:Unix.file_descr ->
   start_lsn:int64 ->
   start_crc:int32 ->

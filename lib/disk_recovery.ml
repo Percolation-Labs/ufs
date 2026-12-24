@@ -26,10 +26,11 @@ type stream_summary = {
 
 let magic = "RCL1\000\001\000\000"
 
-(* 64 KiB buffered sequential reader: cuts syscalls 750x on 1M-5M frame scans. *)
-type reader = { fd : Unix.file_descr; buf : bytes; mutable pos : int; mutable len : int }
+(* 64 KiB buffered sequential reader + reusable scratch buffer: zero per-frame temp buffers. *)
+type reader = { fd : Unix.file_descr; buf : bytes; mutable pos : int; mutable len : int; mutable scratch : bytes }
 
-let make_reader fd = { fd; buf = Bytes.create 65536; pos = 0; len = 0 }
+let make_reader ?(buf_size = 65536) fd =
+  { fd; buf = Bytes.create buf_size; pos = 0; len = 0; scratch = Bytes.create 4096 }
 
 let rec read_exact_buf r dst off n =
   if n = 0 then ()
@@ -59,18 +60,19 @@ let read_bytes r n =
 
 let read_frame ?(any_prev = false) r remaining previous prev_epoch (m : Disk_meta.t) =
   if remaining < 8 then failwith "incomplete committed entry";
-  let prefix = read_bytes r 4 in
-  let n = Int32.to_int (Bytes.get_int32_be prefix 0) in
+  read_exact_buf r r.scratch 0 4;
+  let n = Int32.to_int (Bytes.get_int32_be r.scratch 0) in
   if n <= 0 || n > 16 * 1024 * 1024 || n + 8 > remaining then
     failwith "invalid committed entry length";
-  let full = Bytes.create (4 + n) in
-  Bytes.blit prefix 0 full 0 4;
-  read_exact_buf r full 4 n;
-  let crc_b = read_bytes r 4 in
-  let crc = Bytes.get_int32_be crc_b 0 in
-  if Crc.crc32c (Bytes.unsafe_to_string full) <> crc then
+  let total = n + 8 in
+  if total > Bytes.length r.scratch then (
+    let next = Bytes.create (max total (Bytes.length r.scratch * 2)) in
+    Bytes.blit r.scratch 0 next 0 4; r.scratch <- next);
+  read_exact_buf r r.scratch 4 (n + 4);
+  let crc = Bytes.get_int32_be r.scratch (4 + n) in
+  if Crc.crc32c_sub (Bytes.unsafe_to_string r.scratch) 0 (4 + n) <> crc then
     failwith "committed entry checksum mismatch";
-  let payload_s = Bytes.sub_string full 4 n in
+  let payload_s = Bytes.sub_string r.scratch 4 n in
   let f = match Frame.decode_record payload_s with Ok f -> f | Error e -> failwith e in
   let epoch_ok =
     if m.applied_raft_term > 0L then f.epoch >= max 1L prev_epoch && f.epoch <= m.applied_raft_term
@@ -80,14 +82,14 @@ let read_frame ?(any_prev = false) r remaining previous prev_epoch (m : Disk_met
   if (not (Frame.verify ~expected_prev_crc:exp_prev f))
      || f.lineage <> m.lineage || f.stream <> m.stream || not epoch_ok
   then failwith "committed frame identity mismatch";
-  (f, n + 8)
+  (f, payload_s, total)
 
 let recovery_error (m : Disk_meta.t) e =
   Error
     ("Recovery refused; original committed bytes preserved: " ^ e
     ^ if m.committed_bytes = None then "; legacy log needs explicit recovery from a preserved copy" else "")
 
-let scan_stream_offsets ?(allow_any_start = false) ~fd ~start_lsn ~start_crc ~on_frame (m : Disk_meta.t) =
+let scan_stream_offsets ?(allow_any_start = false) ?on_digest ~fd ~start_lsn ~start_crc ~on_frame (m : Disk_meta.t) =
   try
     let size = (Unix.fstat fd).Unix.st_size in
     let boundary = Option.value ~default:size m.committed_bytes in
@@ -102,7 +104,7 @@ let scan_stream_offsets ?(allow_any_start = false) ~fd ~start_lsn ~start_crc ~on
     while !offset < boundary do
       let entry_off = !offset in
       let any_prev = allow_any_start && !count = 0 in
-      let f, n = read_frame ~any_prev r (boundary - entry_off) !crc !prev_epoch m in
+      let f, payload_s, n = read_frame ~any_prev r (boundary - entry_off) !crc !prev_epoch m in
       if not any_prev && f.lsn <> Int64.succ !last then failwith "non-contiguous committed LSN";
       if !count = 0 then (first_lsn := f.lsn; first_prev_crc := f.prev_frame_crc);
       incr count;
@@ -115,7 +117,8 @@ let scan_stream_offsets ?(allow_any_start = false) ~fd ~start_lsn ~start_crc ~on
         | Some (Some a), Some b -> Some (Some (max a b)));
       (match f.kind with Frame.Retract _ -> has_ret := true; has_dep := true | _ -> ());
       if f.refs <> [] then has_dep := true;
-      mat_rev := Frame.digest_material f :: !mat_rev;
+      let dm = Digest.BLAKE256.to_hex (Digest.BLAKE256.string payload_s) in
+      (match on_digest with Some g -> g dm | None -> mat_rev := dm :: !mat_rev);
       on_frame ~offset:entry_off ~len:n f
     done;
     let max_valid = match !max_v with Some (Some v) -> Some v | _ -> None in
@@ -125,7 +128,7 @@ let scan_stream_offsets ?(allow_any_start = false) ~fd ~start_lsn ~start_crc ~on
       end_offset = boundary; truncated_bytes = size - boundary;
       min_valid = !min_v; max_valid; has_retractions = !has_ret; has_dependencies = !has_dep;
       has_bounded_validity = !has_bv;
-      digest = Crc.blake2b_256_hex (List.rev !mat_rev);
+      digest = (match on_digest with Some _ -> "" | None -> Crc.blake2b_256_hex (List.rev !mat_rev));
     }
   with
   | Failure e -> recovery_error m e
@@ -136,21 +139,23 @@ let scan_stream ~fd ~start_lsn ~start_crc ~on_frame (m : Disk_meta.t) =
 
 let scan_from_offset ~fd ~offset ~boundary ~on_frame =
   ignore (Unix.lseek fd offset Unix.SEEK_SET);
-  let r = make_reader fd and pos = ref offset in
+  let r = make_reader ~buf_size:8192 fd and pos = ref offset in
   try
     while !pos < boundary do
       let rem = boundary - !pos in
       if rem < 8 then failwith "incomplete committed entry";
-      let prefix = read_bytes r 4 in
-      let n = Int32.to_int (Bytes.get_int32_be prefix 0) in
+      read_exact_buf r r.scratch 0 4;
+      let n = Int32.to_int (Bytes.get_int32_be r.scratch 0) in
       if n <= 0 || n > 16 * 1024 * 1024 || n + 8 > rem then failwith "invalid committed entry length";
-      let full = Bytes.create (4 + n) in
-      Bytes.blit prefix 0 full 0 4;
-      read_exact_buf r full 4 n;
-      let crc = Bytes.get_int32_be (read_bytes r 4) 0 in
-      if Crc.crc32c (Bytes.unsafe_to_string full) <> crc then failwith "committed entry checksum mismatch";
-      let f = match Frame.decode_record (Bytes.sub_string full 4 n) with Ok f -> f | Error e -> failwith e in
-      pos := !pos + n + 8;
+      let total = n + 8 in
+      if total > Bytes.length r.scratch then (
+        let next = Bytes.create (max total (Bytes.length r.scratch * 2)) in
+        Bytes.blit r.scratch 0 next 0 4; r.scratch <- next);
+      read_exact_buf r r.scratch 4 (n + 4);
+      let crc = Bytes.get_int32_be r.scratch (4 + n) in
+      if Crc.crc32c_sub (Bytes.unsafe_to_string r.scratch) 0 (4 + n) <> crc then failwith "committed entry checksum mismatch";
+      let f = match Frame.decode_record (Bytes.sub_string r.scratch 4 n) with Ok f -> f | Error e -> failwith e in
+      pos := !pos + total;
       on_frame f
     done
   with Exit -> ()

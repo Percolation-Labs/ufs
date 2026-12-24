@@ -47,8 +47,27 @@ let crc32c_sub (s : string) (off : int) (len : int) : int32 =
 
 let crc32c (s : string) : int32 = crc32c_sub s 0 (String.length s)
 
+let hex_digits = "0123456789abcdef"
+
+let put_hex8 (b : bytes) off (v : int32) =
+  let x = Int32.to_int v in
+  Bytes.unsafe_set b off (String.unsafe_get hex_digits ((x lsr 28) land 0xF));
+  Bytes.unsafe_set b (off + 1) (String.unsafe_get hex_digits ((x lsr 24) land 0xF));
+  Bytes.unsafe_set b (off + 2) (String.unsafe_get hex_digits ((x lsr 20) land 0xF));
+  Bytes.unsafe_set b (off + 3) (String.unsafe_get hex_digits ((x lsr 16) land 0xF));
+  Bytes.unsafe_set b (off + 4) (String.unsafe_get hex_digits ((x lsr 12) land 0xF));
+  Bytes.unsafe_set b (off + 5) (String.unsafe_get hex_digits ((x lsr 8) land 0xF));
+  Bytes.unsafe_set b (off + 6) (String.unsafe_get hex_digits ((x lsr 4) land 0xF));
+  Bytes.unsafe_set b (off + 7) (String.unsafe_get hex_digits (x land 0xF))
+
 let chain ~prev_crc ~header_crc ~payload_crc : int32 =
-  crc32c (Printf.sprintf "%08lx:%08lx:%08lx" prev_crc header_crc payload_crc)
+  let b = Bytes.create 26 in
+  put_hex8 b 0 prev_crc;
+  Bytes.unsafe_set b 8 ':';
+  put_hex8 b 9 header_crc;
+  Bytes.unsafe_set b 17 ':';
+  put_hex8 b 18 payload_crc;
+  crc32c_sub (Bytes.unsafe_to_string b) 0 26
 
 let blake2b_256_hex (parts : string list) : string =
   let combined = String.concat "\x1f" parts in

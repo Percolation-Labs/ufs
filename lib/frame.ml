@@ -265,10 +265,10 @@ let read_kind (r : reader) : (kind, string) result =
 (* Public operations *)
 
 let composite_key ~stream ~entity_type ~key : string =
-  Printf.sprintf "%d:%s/%d:%s/%d:%s"
-    (String.length stream) stream
-    (String.length entity_type) entity_type
-    (String.length key) key
+  let sl = Int.to_string (String.length stream) in
+  let el = Int.to_string (String.length entity_type) in
+  let kl = Int.to_string (String.length key) in
+  sl ^ ":" ^ stream ^ "/" ^ el ^ ":" ^ entity_type ^ "/" ^ kl ^ ":" ^ key
 
 let payload_digest ~valid_from_ms ~valid_to_ms ~entity_type ~key ~kind ~schema ~author ~basis
     ~refs ~payload : string =
