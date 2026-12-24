@@ -1,6 +1,12 @@
 # Production OIDC/JWKS Auth, Live Revocation, and Raft Peer mTLS
 
-**Status:** exploratory (defers Phases 2–3 of [docs/raft-security-grants-design.md](../docs/raft-security-grants-design.md); Phase 1 dev-HS256 and `--admin-port` are shipped, and `author`-to-`sub` provenance binding is split into its own low-hanging card `auth-author-sub-binding`).
+**Status:** shipped in pure OCaml 5 stdlib (zero new opam/Cargo deps):
+- **Shared RSA/DER/PEM primitive:** `lib/crypto_rsa.{mli,ml}` (Montgomery modular exponentiation, RFC 8017 RSASSA-PKCS1-v1_5 SHA-256, strict ASN.1 DER & PEM).
+- **OIDC/JWKS (`RS256`), live revocation & `author`-to-`sub` binding:** `lib/grant_jwks.{mli,ml}`, `lib/grant_revocation.{mli,ml}`, wired into `Grant_auth.oidc_jwks_config`, `Http_write`, and `recollectd` (`--auth-mode oidc-jwks`, `--auth-jwks-url`, `--auth-revocation-url`, `--auth-bind-author`).
+- **In-binary Raft peer mutual X.509 mTLS + SPIFFE SAN validation + forward-secret encrypted framing:** `lib/raft_x509.{mli,ml}`, `lib/raft_peer_sec.{mli,ml}`, wired into `Raft_transport`, `Raft_node`, and `recollectd` (`--raft-tls-ca`, `--raft-tls-cert`, `--raft-tls-key`).
+- **Verified by:** `test/test_oidc_revocation.ml`, `test/test_raft_peer_sec.ml`, and `test/test_prod_hardening_e2e.ml` (live 3-node mTLS Raft cluster + OpenSSL 2048-bit RSA/X.509 interop).
+
+*(Client HTTP TLS termination on `:7420` continues to sit cleanly at Ingress/Envoy in Kubernetes.)*
 
 ## Problem and benefit
 

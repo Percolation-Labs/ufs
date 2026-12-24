@@ -35,7 +35,9 @@ val start :
   host:string ->
   port:int ->
   peers:peer list ->
+  ?peer_sec:Raft_peer_sec.config ->
   handlers:handlers ->
+  unit ->
   (t, string) result
 
 val bound_port : t -> int

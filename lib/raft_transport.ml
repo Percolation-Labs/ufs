@@ -3,17 +3,8 @@
 open Raft_transport_wire
 
 type peer = { id : Raft_core.node_id; host : string; port : int }
-
-type fault_config = {
-  blocked_peers : Raft_core.node_id list;
-  drop_pct : int;
-  dup_pct : int;
-  delay_ms : int;
-  paused : bool;
-}
-
-let default_faults =
-  { blocked_peers = []; drop_pct = 0; dup_pct = 0; delay_ms = 0; paused = false }
+type fault_config = { blocked_peers : Raft_core.node_id list; drop_pct : int; dup_pct : int; delay_ms : int; paused : bool }
+let default_faults = { blocked_peers = []; drop_pct = 0; dup_pct = 0; delay_ms = 0; paused = false }
 
 type handlers = {
   on_message : Raft_core.message -> unit;
@@ -23,26 +14,16 @@ type handlers = {
 }
 
 type peer_sender = {
-  mutable peer : peer;
-  mu : Mutex.t;
-  cond : Condition.t;
-  queue : string Queue.t;
-  mutable fd : Unix.file_descr option;
-  mutable connected_ip : Unix.inet_addr option;
-  mutable reset_conn : bool;
-  mutable removed : bool;
+  mutable peer : peer; mu : Mutex.t; cond : Condition.t; queue : string Queue.t;
+  mutable ch : Raft_peer_sec.channel option; mutable connected_ip : Unix.inet_addr option;
+  mutable reset_conn : bool; mutable removed : bool;
 }
 
 type t = {
-  self_id : Raft_core.node_id;
-  listen_fd : Unix.file_descr;
-  bound_port : int;
-  mu : Mutex.t;
-  peers : (Raft_core.node_id, peer) Hashtbl.t;
-  senders : (Raft_core.node_id, peer_sender) Hashtbl.t;
-  mutable faults : fault_config;
-  rng : Random.State.t;
-  stop_flag : bool ref;
+  self_id : Raft_core.node_id; listen_fd : Unix.file_descr; bound_port : int;
+  peer_sec : Raft_peer_sec.config option; mu : Mutex.t;
+  peers : (Raft_core.node_id, peer) Hashtbl.t; senders : (Raft_core.node_id, peer_sender) Hashtbl.t;
+  mutable faults : fault_config; rng : Random.State.t; stop_flag : bool ref;
 }
 
 let close_quiet fd = try Unix.close fd with Unix.Unix_error _ -> ()
@@ -65,34 +46,45 @@ let connect_peer ~timeout_s (p : peer) =
       with exn -> close_quiet fd; Error (Printexc.to_string exn)
 
 let drop_sender_fd s =
-  match s.fd with
+  match s.ch with
   | None -> ()
-  | Some fd -> close_quiet fd; s.fd <- None; s.connected_ip <- None
+  | Some ch -> close_quiet (Raft_peer_sec.fd ch); s.ch <- None; s.connected_ip <- None
 
 let fd_is_closed fd =
   match Unix.select [ fd ] [] [] 0.0 with _ :: _, _, _ -> true | _ -> false | exception _ -> true
 
-let send_raw_to_peer (s : peer_sender) payload =
+let connect_channel ~peer_sec ~timeout_s (p : peer) =
+  match connect_peer ~timeout_s p with
+  | Error e -> Error e
+  | Ok (fd, ip) -> (
+      match peer_sec with
+      | None -> Ok (Raft_peer_sec.wrap_plain fd, ip)
+      | Some cfg -> (
+          match Raft_peer_sec.handshake_client cfg ~expected_peer_id:p.id fd with
+          | Ok ch -> Ok (ch, ip)
+          | Error e -> close_quiet fd; Error e))
+
+let send_raw_to_peer ~peer_sec (s : peer_sender) payload =
   Mutex.lock s.mu;
   let need_reset = s.reset_conn in
   if need_reset then s.reset_conn <- false;
   Mutex.unlock s.mu;
   if need_reset then drop_sender_fd s;
-  let try_write fd =
-    if fd_is_closed fd then (drop_sender_fd s; false)
-    else try write_frame fd ~tag:tag_raft_msg payload; true with _ -> drop_sender_fd s; false
+  let try_write ch =
+    if fd_is_closed (Raft_peer_sec.fd ch) then (drop_sender_fd s; false)
+    else try Raft_peer_sec.write_frame ch ~tag:tag_raft_msg payload; true with _ -> drop_sender_fd s; false
   in
-  match s.fd with
-  | Some fd when try_write fd -> ()
+  match s.ch with
+  | Some ch when try_write ch -> ()
   | _ -> (
-      match connect_peer ~timeout_s:0.35 s.peer with
+      match connect_channel ~peer_sec ~timeout_s:(if peer_sec <> None then 1.5 else 0.35) s.peer with
       | Error _ -> ()
-      | Ok (fd, ip) ->
-          s.fd <- Some fd;
+      | Ok (ch, ip) ->
+          s.ch <- Some ch;
           Mutex.lock s.mu; s.connected_ip <- Some ip; Mutex.unlock s.mu;
-          ignore (try_write fd))
+          ignore (try_write ch))
 
-let sender_loop stop_flag get_faults s =
+let sender_loop ~peer_sec stop_flag get_faults s =
   Fun.protect ~finally:(fun () -> drop_sender_fd s) (fun () ->
     try
       while (not !stop_flag) && not s.removed do
@@ -109,12 +101,12 @@ let sender_loop stop_flag get_faults s =
               let f = get_faults () in
               if not (List.mem s.peer.id f.blocked_peers) then (
                 if f.delay_ms > 0 then Thread.delay (float_of_int f.delay_ms /. 1000.0);
-                if (not !stop_flag) && not s.removed then send_raw_to_peer s payload)))
+                if (not !stop_flag) && not s.removed then send_raw_to_peer ~peer_sec s payload)))
           (List.rev !batch)
       done
     with Unix.Unix_error _ | Failure _ -> ())
 
-let handle_inbound stop_flag get_faults on_peer_ip handlers fd peer_addr =
+let handle_inbound ~peer_sec stop_flag get_faults on_peer_ip handlers fd peer_addr =
   let remote_ip = match peer_addr with Unix.ADDR_INET (ip, _) -> Some ip | _ -> None in
   Fun.protect ~finally:(fun () -> close_quiet fd) (fun () ->
       try
@@ -123,15 +115,25 @@ let handle_inbound stop_flag get_faults on_peer_ip handlers fd peer_addr =
            Unix.setsockopt_float fd Unix.SO_RCVTIMEO 2.0;
            Unix.setsockopt_float fd Unix.SO_SNDTIMEO 2.0
          with Unix.Unix_error _ -> ());
-        let reply tag resp = try write_frame fd ~tag (encode_result_bytes resp) with _ -> () in
+        let ch_opt =
+          match peer_sec with
+          | None -> Some (Raft_peer_sec.wrap_plain fd)
+          | Some cfg -> (match Raft_peer_sec.handshake_server cfg fd with Ok ch -> Some ch | Error _ -> None)
+        in
+        match ch_opt with
+        | None -> ()
+        | Some ch ->
+        let auth_id = Raft_peer_sec.peer_node_id ch in
+        let reply tag resp = try Raft_peer_sec.write_frame ch ~tag (encode_result_bytes resp) with _ -> () in
         let rec loop () =
           if not (wait_readable ~stop_flag fd) then ()
           else
-            match read_frame fd with
+            match Raft_peer_sec.read_frame ch with
             | Error _ -> ()
             | Ok (tag, payload) when tag = tag_raft_msg ->
                 (match Raft_core_wire.decode_message payload with
-                | Ok m when not (List.mem m.from_node (get_faults ()).blocked_peers) ->
+                | Ok m when (not (List.mem m.from_node (get_faults ()).blocked_peers))
+                         && (match auth_id with None -> true | Some id -> id = m.from_node) ->
                     Option.iter (on_peer_ip m.from_node) remote_ip;
                     handlers.on_message m
                 | _ -> ());
@@ -139,16 +141,10 @@ let handle_inbound stop_flag get_faults on_peer_ip handlers fd peer_addr =
             | Ok (tag, payload) when tag = tag_snap_manifest_req ->
                 reply tag_snap_manifest_resp (Result.map Raft_snapshot.encode_manifest (handlers.on_manifest_req ~digest:payload))
             | Ok (tag, payload) when tag = tag_snap_chunk_req ->
-                let resp =
-                  Result.bind (decode_chunk_req payload) (fun (segment, offset, length) ->
-                      handlers.on_chunk_req ~segment ~offset ~length)
-                in
+                let resp = Result.bind (decode_chunk_req payload) (fun (segment, offset, length) -> handlers.on_chunk_req ~segment ~offset ~length) in
                 reply tag_snap_chunk_resp resp
             | Ok (tag, payload) when tag = tag_forward_append_req ->
-                let resp =
-                  Result.map (fun (atomic, xs) -> encode_outcomes (handlers.on_forward_append ~atomic xs))
-                    (Raft_command.decode_batch_full payload)
-                in
+                let resp = Result.map (fun (atomic, xs) -> encode_outcomes (handlers.on_forward_append ~atomic xs)) (Raft_command.decode_batch_full payload) in
                 reply tag_forward_append_resp resp
             | Ok _ -> ()
         in
@@ -157,7 +153,7 @@ let handle_inbound stop_flag get_faults on_peer_ip handlers fd peer_addr =
 
 let max_inbound_conns = 64
 
-let accept_loop stop_flag get_faults on_peer_ip listen_fd handlers =
+let accept_loop ~peer_sec stop_flag get_faults on_peer_ip listen_fd handlers =
   let in_mu = Mutex.create () and active = ref 0 in
   while not !stop_flag do
     match Unix.select [ listen_fd ] [] [] 0.1 with
@@ -171,13 +167,12 @@ let accept_loop stop_flag get_faults on_peer_ip listen_fd handlers =
             if not ok then close_quiet fd
             else ignore (Thread.create (fun () ->
                 Fun.protect ~finally:(fun () -> Mutex.lock in_mu; decr active; Mutex.unlock in_mu)
-                  (fun () -> handle_inbound stop_flag get_faults on_peer_ip handlers fd addr)) ())
+                  (fun () -> handle_inbound ~peer_sec stop_flag get_faults on_peer_ip handlers fd addr)) ())
         | exception Unix.Unix_error _ -> ())
     | exception Unix.Unix_error _ -> ()
   done
 
 let get_faults t = Mutex.lock t.mu; let f = t.faults in Mutex.unlock t.mu; f
-
 let set_faults t cfg = Mutex.lock t.mu; t.faults <- cfg; Mutex.unlock t.mu
 
 let add_peer_locked t p =
@@ -189,9 +184,9 @@ let add_peer_locked t p =
           Mutex.lock s.mu; s.peer <- p; s.reset_conn <- true; Mutex.unlock s.mu)
     | None ->
         let s = { peer = p; mu = Mutex.create (); cond = Condition.create ();
-                  queue = Queue.create (); fd = None; connected_ip = None; reset_conn = false; removed = false } in
+                  queue = Queue.create (); ch = None; connected_ip = None; reset_conn = false; removed = false } in
         Hashtbl.replace t.senders p.id s;
-        ignore (Thread.create (fun () -> sender_loop t.stop_flag (fun () -> get_faults t) s) ())
+        ignore (Thread.create (fun () -> sender_loop ~peer_sec:t.peer_sec t.stop_flag (fun () -> get_faults t) s) ())
 
 let notify_peer_ip t id ip =
   Mutex.lock t.mu; let sender_opt = Hashtbl.find_opt t.senders id in Mutex.unlock t.mu;
@@ -205,7 +200,7 @@ let remove_peer t id =
   Mutex.unlock t.mu;
   Option.iter (fun (s : peer_sender) -> Mutex.lock s.mu; s.removed <- true; Condition.broadcast s.cond; Mutex.unlock s.mu) sender_opt
 
-let start ~self_id ~host ~port ~peers ~handlers =
+let start ~self_id ~host ~port ~peers ?peer_sec ~handlers () =
   try
     let fd = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
     Unix.setsockopt fd Unix.SO_REUSEADDR true;
@@ -213,16 +208,14 @@ let start ~self_id ~host ~port ~peers ~handlers =
     Unix.listen fd 128;
     let bound_port = match Unix.getsockname fd with Unix.ADDR_INET (_, p) -> p | _ -> port in
     let t =
-      { self_id; listen_fd = fd; bound_port; mu = Mutex.create ();
+      { self_id; listen_fd = fd; bound_port; peer_sec; mu = Mutex.create ();
         peers = Hashtbl.create 16; senders = Hashtbl.create 16;
         faults = default_faults; rng = Random.State.make_self_init (); stop_flag = ref false }
     in
     List.iter (add_peer t) peers;
-    ignore (Thread.create (fun () -> accept_loop t.stop_flag (fun () -> get_faults t) (notify_peer_ip t) fd handlers) ());
+    ignore (Thread.create (fun () -> accept_loop ~peer_sec t.stop_flag (fun () -> get_faults t) (notify_peer_ip t) fd handlers) ());
     Ok t
-  with
-  | Failure msg -> Error msg
-  | Unix.Unix_error (e, fn, _) -> Error (fn ^ ": " ^ Unix.error_message e)
+  with Failure msg -> Error msg | Unix.Unix_error (e, fn, _) -> Error (fn ^ ": " ^ Unix.error_message e)
 
 let bound_port t = t.bound_port
 
@@ -260,13 +253,13 @@ let rpc_call t ~peer_id ~timeout_s ~req_tag ~resp_tag payload =
     match peer_opt with
     | None -> Error "unknown peer"
     | Some p -> (
-        match connect_peer ~timeout_s p with
+        match connect_channel ~peer_sec:t.peer_sec ~timeout_s p with
         | Error e -> Error e
-        | Ok (fd, _) ->
-            Fun.protect ~finally:(fun () -> close_quiet fd) (fun () ->
+        | Ok (ch, _) ->
+            Fun.protect ~finally:(fun () -> close_quiet (Raft_peer_sec.fd ch)) (fun () ->
                 try
-                  write_frame fd ~tag:req_tag payload;
-                  match read_frame fd with
+                  Raft_peer_sec.write_frame ch ~tag:req_tag payload;
+                  match Raft_peer_sec.read_frame ch with
                   | Ok (tag, body) when tag = resp_tag -> decode_result_bytes body
                   | Ok _ -> Error "unexpected response tag"
                   | Error e -> Error e

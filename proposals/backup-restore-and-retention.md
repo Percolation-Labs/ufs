@@ -1,6 +1,9 @@
 # Scheduled Backup/Restore Drills and Bitemporal Segment Retention
 
-**Status:** exploratory (graceful `SIGTERM` leader step-down and Kubernetes `preStop` drain are split out into the low-hanging card `raft-graceful-drain`).
+**Status:** shipped in pure OCaml 5 stdlib (zero new opam deps):
+- **Automated backup & point-in-time restore drills:** `lib/backup_drill.{mli,ml}` exports sealed segments + active tail + checkpoint into a BLAKE2B-256-sealed `backup.manifest`, preserves `Omitted` erasure frames verbatim, and verifies clean restores + historical `(known_at, valid_at)` hash probes (`recollect_export --backup-drill --restore-to DIR`).
+- **Explicit bitemporal retention floor (`min_retained_lsn`) & safe GC planning:** `lib/retention.{mli,ml}` computes the exact safe watermark (`min(verified_backup_lsn, checkpoint_lsn, raft_compacted_lsn, policy_cutoff)`), persists CRC32C-checked `retention.rcl`, returns HTTP `410 Gone` (`outcome: "limited"`) on `/v1/reconstruct` and `/v1/entity` below `min_retained_lsn`, and warns on retractions targeting evicted LSNs (`recollect_export --retention-max-segments N --retention-max-bytes B`).
+- **Verified by:** `test/test_backup_retention.ml` and `test/test_prod_hardening_e2e.ml`.
 
 ## Problem and benefit
 

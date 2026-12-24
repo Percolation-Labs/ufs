@@ -83,8 +83,8 @@ let handle_request_with ?backend ?(auth = Grant_auth.off) ?(surface = Grant_auth
                   ~resource_attrs:(Http_raft_otel.single_resource_attrs (Disk_store.stats s)) ()
               in
               Http_raft_otel.raft_traces_response tr))
-  | "POST", "/v1/append" -> handle_append backend store req
-  | "POST", "/v1/append-batch" -> handle_append_batch backend store req
+  | "POST", "/v1/append" -> handle_append ?actor ~bind_author:auth.Grant_auth.bind_author backend store req
+  | "POST", "/v1/append-batch" -> handle_append_batch ?actor ~bind_author:auth.Grant_auth.bind_author backend store req
   | "GET", "/v1/entity" -> guarded_read backend req (fun s -> handle_entity s req)
   | "GET", "/v1/keys" -> guarded_read backend req (fun s -> handle_keys s req)
   | "GET", "/v1/catalog" -> guarded_read backend req (fun s -> Http_walk.handle_catalog ~cache:(cache_for s) (index_for s) ~vectors:(vectors_for s) s req)

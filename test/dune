@@ -148,6 +148,27 @@
  (deps ../bin/recollectd.exe))
 
 (test
+ (name test_oidc_revocation)
+ (modules test_oidc_revocation)
+ (libraries recollect unix threads))
+
+(test
+ (name test_raft_peer_sec)
+ (modules test_raft_peer_sec)
+ (libraries recollect unix threads))
+
+(test
+ (name test_backup_retention)
+ (modules test_backup_retention)
+ (libraries recollect unix))
+
+(test
+ (name test_prod_hardening_e2e)
+ (modules test_prod_hardening_e2e)
+ (libraries recollect unix threads)
+ (deps ../bin/recollect_export.exe))
+
+(test
  (name test_source_limits)
  (modules test_source_limits)
  (deps

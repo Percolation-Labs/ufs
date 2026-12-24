@@ -61,6 +61,17 @@ let handle_entity store (req : request) =
         match parsed with
         | Error msg -> bad_request msg
         | Ok (known_at, valid_at, retraction_policy) -> (
+            match Retention.check_coverage ~dir:(Filename.dirname st.segment_path) ~known_at with
+            | Error c ->
+                json_response ~status:410 ~reason:"Gone"
+                  (JObject
+                     [
+                       ("outcome", JString "limited");
+                       ("min_retained_lsn", JInt c.min_retained_lsn);
+                       ("requested_known_at", JInt c.requested_known_at);
+                       ("error", JString c.reason);
+                     ])
+            | Ok () ->
             let frames = Disk_store.key_frames store ~entity_type ~key in
             let inspected = List.length frames in
             let snap =

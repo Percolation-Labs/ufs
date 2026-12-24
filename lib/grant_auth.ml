@@ -23,20 +23,37 @@ type mode =
 type config = {
   mode : mode;
   stream_grant : string option;
+  bind_author : bool;
 }
 
-let off = { mode = Off; stream_grant = None }
+let off = { mode = Off; stream_grant = None; bind_author = false }
 
 let valid_grant s =
   s <> "" && String.for_all (fun c -> c >= '!' && c <= '~' && c <> '"' && c <> '\\') s
 
+let check_stream_grant = function
+  | Some g when not (valid_grant g) -> Error ("invalid stream grant: " ^ g)
+  | _ -> Ok ()
+
 let hs256_config ~secret ?(issuer = "uf-local") ?(audience = "recollect")
-    ?(scope_claim = "scope") ?stream_grant () =
+    ?(scope_claim = "scope") ?stream_grant ?(bind_author = false) () =
   if String.length secret < 32 then Error "HS256 auth requires secret >= 32 bytes"
   else
-    match stream_grant with
-    | Some g when not (valid_grant g) -> Error ("invalid stream grant: " ^ g)
-    | _ -> Ok { mode = Hs256 { secret; issuer; audience; scope_claim }; stream_grant }
+    match check_stream_grant stream_grant with
+    | Error e -> Error e
+    | Ok () -> Ok { mode = Hs256 { secret; issuer; audience; scope_claim }; stream_grant; bind_author }
+
+let oidc_jwks_config ~jwks_source ?revocation_source ?(refresh_s = 300.0)
+    ?(issuer = "uf-local") ?(audience = "recollect") ?(scope_claim = "scope")
+    ?stream_grant ?(bind_author = false) () =
+  match check_stream_grant stream_grant with
+  | Error e -> Error e
+  | Ok () ->
+      let cache = Grant_jwks.create_cache ~refresh_s jwks_source in
+      let revocation = Option.map (Grant_revocation.create ~refresh_s:(min refresh_s 15.0)) revocation_source in
+      let base = Grant_jwks.make_verifier ~scope_claim ~issuer ~audience cache in
+      let verifier = Grant_revocation.wrap_verifier ?revocation base in
+      Ok { mode = Custom verifier; stream_grant; bind_author }
 
 let is_admin_path path =
   String.starts_with ~prefix:"/v1/raft/" path

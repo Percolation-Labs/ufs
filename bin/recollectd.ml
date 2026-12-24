@@ -118,18 +118,25 @@ let serve ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~incrementa
       Http_server.serve ~host ~stop ~on_ready ?backend ~auth ~surface ~max_connections
         ~incremental_index ?ivf_nlist ?ivf_nprobe ~port store)
 
-let build_auth ~mode ~secret ~issuer ~audience ~stream_grant =
+let build_auth ~mode ~secret ~jwks_url ~revocation_url ~issuer ~audience ~stream_grant ~bind_author =
   match String.lowercase_ascii (String.trim mode) with
   | "off" | "" -> Grant_auth.off
   | "dev-hs256" | "hs256" ->
-      let sec =
-        match secret with
-        | Some s when s <> "" -> s
-        | _ -> ( match Sys.getenv_opt "UF_SECRET" with Some s when s <> "" -> s | _ -> fail "--auth-mode dev-hs256 requires --auth-secret or UF_SECRET (>= 32 bytes)" )
-      in
-      (match Grant_auth.hs256_config ~secret:sec ~issuer ~audience ?stream_grant () with
-      | Ok cfg -> cfg | Error e -> fail e)
-  | other -> fail ("unsupported --auth-mode (use off or dev-hs256): " ^ other)
+      let sec = match secret with Some s when s <> "" -> s | _ -> (match Sys.getenv_opt "UF_SECRET" with Some s when s <> "" -> s | _ -> fail "--auth-mode dev-hs256 requires --auth-secret or UF_SECRET (>= 32 bytes)") in
+      (match Grant_auth.hs256_config ~secret:sec ~issuer ~audience ?stream_grant ~bind_author () with Ok cfg -> cfg | Error e -> fail e)
+  | "oidc-jwks" | "rs256" | "jwks" ->
+      let jwks_source = match jwks_url with Some s when String.trim s <> "" -> Grant_jwks.source_of_string s | _ -> fail "--auth-mode oidc-jwks requires --auth-jwks-url" in
+      let revocation_source = Option.map Grant_jwks.source_of_string (match revocation_url with Some s when String.trim s <> "" -> Some s | _ -> None) in
+      (match Grant_auth.oidc_jwks_config ~jwks_source ?revocation_source ~issuer ~audience ?stream_grant ~bind_author () with Ok cfg -> cfg | Error e -> fail e)
+  | other -> fail ("unsupported --auth-mode (use off, dev-hs256, or oidc-jwks): " ^ other)
+
+let build_peer_sec ~ca ~cert ~key ~lineage ~node_id =
+  match (ca, cert, key) with
+  | None, None, None -> None
+  | Some ca_path, Some cert_path, Some key_path -> (
+      match Raft_peer_sec.load_config ~ca_path ~cert_path ~key_path ~lineage ~self_id:node_id with
+      | Ok cfg -> Some cfg | Error e -> fail ("raft peer mTLS config error: " ^ e))
+  | _ -> fail "--raft-tls-ca, --raft-tls-cert, and --raft-tls-key must all be supplied together"
 
 let with_lock mu f = Mutex.lock mu; Fun.protect ~finally:(fun () -> Mutex.unlock mu) f
 
@@ -150,21 +157,19 @@ let start ~dir ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~drain
     ~incremental_index ~ivf_nlist ~ivf_nprobe
     ~raft_id ~raft_port ~raft_peers ~raft_lineage ~raft_compact_after ~raft_fault_api
     ~raft_tick_ms ~raft_election_ticks ~raft_heartbeat_ticks
-    ~raft_write_timeout_ms ~raft_read_timeout_ms ~otel_endpoint ~otel_interval_ms =
+    ~raft_write_timeout_ms ~raft_read_timeout_ms ~raft_tls_ca ~raft_tls_cert ~raft_tls_key
+    ~otel_endpoint ~otel_interval_ms =
   match raft_id with
   | Some node_id -> (
       if raft_peers = [] then fail "--raft-id requires --raft-peers";
-      let lineage =
-        match raft_lineage with
-        | Some l when String.trim l <> "" -> l
-        | _ -> fail "--raft-id requires --raft-lineage"
-      in
+      let lineage = match raft_lineage with Some l when String.trim l <> "" -> l | _ -> fail "--raft-id requires --raft-lineage" in
+      let peer_sec = build_peer_sec ~ca:raft_tls_ca ~cert:raft_tls_cert ~key:raft_tls_key ~lineage ~node_id in
       match
         Raft_node.start ~node_id ~lineage ~stream ~dir ~host ~raft_port ~peers:raft_peers
           ?max_bytes ?max_segment_bytes ?max_retry_entries ?max_hot_segments
           ?compact_after:raft_compact_after ~fault_api_enabled:raft_fault_api
           ?tick_ms:raft_tick_ms ?election_ticks:raft_election_ticks
-          ?heartbeat_ticks:raft_heartbeat_ticks
+          ?heartbeat_ticks:raft_heartbeat_ticks ?peer_sec
           ?write_timeout_ms:raft_write_timeout_ms ?read_timeout_ms:raft_read_timeout_ms
           ?otel_endpoint ~otel_interval_ms ()
       with
@@ -211,8 +216,9 @@ let () =
   let dir = ref "./recollect-data" and host = ref "127.0.0.1" in
   let port = ref 7420 and admin_host = ref "127.0.0.1" and admin_port = ref None in
   let endpoint_file = ref None and lifeline = ref None and idle_shutdown_ms = ref 5000 in
-  let auth_mode = ref "off" and auth_secret = ref None and auth_issuer = ref "uf-local" in
-  let auth_audience = ref "recollect" and auth_stream_grant = ref None in
+  let auth_mode = ref "off" and auth_secret = ref None and auth_jwks_url = ref None in
+  let auth_revocation_url = ref None and auth_bind_author = ref false in
+  let auth_issuer = ref "uf-local" and auth_audience = ref "recollect" and auth_stream_grant = ref None in
   let stream = ref "uf.events" and max_connections = ref 128 and drain_ms = ref 1500 in
   let checkpoint_every = ref 0 and keep_checkpoints = ref 3 in
   let max_bytes = ref None and max_segment_bytes = ref None and max_retry_entries = ref (Some 100_000) in
@@ -220,6 +226,7 @@ let () =
   let ivf_nlist = ref None and ivf_nprobe = ref None in
   let raft_id = ref None and raft_port = ref 7520 and raft_peers = ref [] in
   let raft_lineage = ref None and raft_compact_after = ref None and raft_fault_api = ref false in
+  let raft_tls_ca = ref None and raft_tls_cert = ref None and raft_tls_key = ref None in
   let raft_tick_ms = ref None and raft_election_ticks = ref None and raft_heartbeat_ticks = ref None in
   let raft_write_timeout_ms = ref None and raft_read_timeout_ms = ref None in
   let otel_endpoint = ref (Sys.getenv_opt "OTEL_EXPORTER_OTLP_ENDPOINT") and otel_interval_ms = ref 5000 in
@@ -233,8 +240,11 @@ let () =
       ("--idle-shutdown-ms", Arg.Set_int idle_shutdown_ms, "MS Idle grace before lifeline shutdown (default: 5000)");
       ("--admin-host", Arg.Set_string admin_host, "ADDRESS Separate admin listener host (default: 127.0.0.1)");
       ("--admin-port", Arg.Int (fun n -> admin_port := Some n), "PORT Separate listener for /v1/raft/*, /v1/otel/*, /v1/verify");
-      ("--auth-mode", Arg.Set_string auth_mode, "MODE Grant auth mode: off | dev-hs256 (default: off)");
+      ("--auth-mode", Arg.Set_string auth_mode, "MODE Grant auth mode: off | dev-hs256 | oidc-jwks (default: off)");
       ("--auth-secret", Arg.String (fun s -> auth_secret := Some s), "SECRET HS256 signing secret >= 32 bytes (or UF_SECRET)");
+      ("--auth-jwks-url", Arg.String (fun s -> auth_jwks_url := Some s), "URL_OR_PATH OIDC JWKS endpoint or file for --auth-mode oidc-jwks");
+      ("--auth-revocation-url", Arg.String (fun s -> auth_revocation_url := Some s), "URL_OR_PATH Optional live revocation list URL or file");
+      ("--auth-bind-author", Arg.Set auth_bind_author, "Enforce event author == authenticated JWT sub on writes");
       ("--auth-issuer", Arg.Set_string auth_issuer, "ISS Expected JWT issuer (default: uf-local)");
       ("--auth-audience", Arg.Set_string auth_audience, "AUD Expected JWT audience (default: recollect)");
       ("--auth-stream-grant", Arg.String (fun s -> auth_stream_grant := Some s), "GRANT Optional extra stream grant required on data routes");
@@ -254,6 +264,9 @@ let () =
       ("--raft-port", Arg.Set_int raft_port, "PORT Dedicated Raft peer TCP port (default: 7520)");
       ("--raft-lineage", Arg.String (fun s -> raft_lineage := Some s), "LINEAGE Cluster-wide shared UFS lineage");
       ("--raft-peers", Arg.String (fun s -> raft_peers := List.map raft_peer (String.split_on_char ',' s)), "ENSEMBLE Raft peers id@host:port,...");
+      ("--raft-tls-ca", Arg.String (fun s -> raft_tls_ca := Some s), "PATH Cluster CA PEM for Raft peer mutual X.509 authentication");
+      ("--raft-tls-cert", Arg.String (fun s -> raft_tls_cert := Some s), "PATH Node X.509 PEM certificate with SPIFFE lineage/node SAN");
+      ("--raft-tls-key", Arg.String (fun s -> raft_tls_key := Some s), "PATH Node RSA private key PEM for Raft peer mTLS");
       ("--raft-compact-after", Arg.Int (fun n -> raft_compact_after := Some n), "N Compact Raft WAL after N applied entries");
       ("--raft-tick-ms", Arg.Int (fun n -> raft_tick_ms := Some n), "MS Raft logical tick interval in ms (default: 50)");
       ("--raft-election-ticks", Arg.Int (fun n -> raft_election_ticks := Some n), "N Election timeout in Raft ticks (default: 10)");
@@ -265,11 +278,11 @@ let () =
       ("--otel-interval-ms", Arg.Set_int otel_interval_ms, "MS OTLP push export interval in ms (default: 5000)");
     ]
   in
-  Arg.parse specs
-    (fun s -> raise (Arg.Bad ("unexpected positional argument: " ^ s)))
+  Arg.parse specs (fun s -> raise (Arg.Bad ("unexpected positional argument: " ^ s)))
     "recollectd [--dir PATH] [--port PORT] [--raft-id ID --raft-port PORT --raft-lineage L --raft-peers ...]";
-  let auth = build_auth ~mode:!auth_mode ~secret:!auth_secret ~issuer:!auth_issuer
-    ~audience:!auth_audience ~stream_grant:!auth_stream_grant in
+  let auth = build_auth ~mode:!auth_mode ~secret:!auth_secret ~jwks_url:!auth_jwks_url
+    ~revocation_url:!auth_revocation_url ~issuer:!auth_issuer ~audience:!auth_audience
+    ~stream_grant:!auth_stream_grant ~bind_author:!auth_bind_author in
   Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
   start ~dir:!dir ~host:!host ~port:!port ~admin_host:!admin_host ~admin_port:!admin_port ~auth
     ~max_connections:!max_connections ~drain_ms:!drain_ms ~endpoint_file:!endpoint_file
@@ -283,4 +296,5 @@ let () =
     ~raft_fault_api:!raft_fault_api ~raft_tick_ms:!raft_tick_ms
     ~raft_election_ticks:!raft_election_ticks ~raft_heartbeat_ticks:!raft_heartbeat_ticks
     ~raft_write_timeout_ms:!raft_write_timeout_ms ~raft_read_timeout_ms:!raft_read_timeout_ms
+    ~raft_tls_ca:!raft_tls_ca ~raft_tls_cert:!raft_tls_cert ~raft_tls_key:!raft_tls_key
     ~otel_endpoint:!otel_endpoint ~otel_interval_ms:!otel_interval_ms

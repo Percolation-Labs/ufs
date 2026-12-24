@@ -7,7 +7,21 @@ open Http_response
 
 let ( let* ) = Result.bind
 
-let handle_append backend _store (req : request) =
+let check_authors ?actor ~bind_author inputs =
+  match (bind_author, actor) with
+  | true, Some a ->
+      List.fold_left
+        (fun acc (ev : Disk_store.append_input) ->
+          match acc with
+          | Error _ as e -> e
+          | Ok () -> Grant_revocation.check_author_binding ~actor:a ~author:ev.author)
+        (Ok ()) inputs
+  | _ -> Ok ()
+
+let forbidden_author msg =
+  json_response ~status:403 ~reason:"Forbidden" (JObject [ ("error", JString msg) ])
+
+let handle_append ?actor ?(bind_author = false) backend _store (req : request) =
   let now = now_ms () in
   let parsed =
     let* j = Json_parser.parse req.body in
@@ -22,6 +36,9 @@ let handle_append backend _store (req : request) =
   match parsed with
   | Error msg -> bad_request msg
   | Ok input -> (
+      match check_authors ?actor ~bind_author [ input ] with
+      | Error msg -> forbidden_author msg
+      | Ok () -> (
       match backend.append input with
       | Disk_store.Committed r ->
           json_response ~status:200 ~reason:"OK"
@@ -48,9 +65,9 @@ let handle_append backend _store (req : request) =
                  ("outcome", JString "unresolved");
                  ("request_id", JString request_id);
                  ("reason", JString reason);
-               ]))
+               ])))
 
-let handle_append_batch backend _store (req : request) =
+let handle_append_batch ?actor ?(bind_author = false) backend _store (req : request) =
   let now = now_ms () in
   let parsed =
     let* j = Json_parser.parse req.body in
@@ -100,7 +117,10 @@ let handle_append_batch backend _store (req : request) =
   in
   match parsed with
   | Error msg -> bad_request msg
-  | Ok (atomic, inputs) ->
+  | Ok (atomic, inputs) -> (
+      match check_authors ?actor ~bind_author inputs with
+      | Error msg -> forbidden_author msg
+      | Ok () ->
       let t0 = Unix.gettimeofday () in
       let outcomes = backend.append_batch ~atomic inputs in
       let elapsed_ms = (Unix.gettimeofday () -. t0) *. 1000.0 in
@@ -175,7 +195,7 @@ let handle_append_batch backend _store (req : request) =
             base_fields @ [ ("receipts", JArray receipts) ]
           else base_fields
         in
-        json_response ~status:200 ~reason:"OK" (JObject fields)
+        json_response ~status:200 ~reason:"OK" (JObject fields))
 
 let handle_verify backend =
   match backend.verify () with

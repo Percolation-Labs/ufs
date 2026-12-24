@@ -55,6 +55,7 @@ val start :
   ?heartbeat_ticks:int ->
   ?write_timeout_ms:int ->
   ?read_timeout_ms:int ->
+  ?peer_sec:Raft_peer_sec.config ->
   ?otel_endpoint:string ->
   ?otel_interval_ms:int ->
   unit ->

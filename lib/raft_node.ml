@@ -202,7 +202,7 @@ let start ~node_id ~lineage ~stream ~dir ~host ~raft_port ~peers ?max_bytes
     ?max_segment_bytes ?max_retry_entries ?max_hot_segments ?(compact_after = 1000) ?(fault_api_enabled = false)
     ?(tick_ms = 50) ?(election_ticks = 10) ?(heartbeat_ticks = 2)
     ?(write_timeout_ms = 3000) ?(read_timeout_ms = 2000)
-    ?otel_endpoint ?(otel_interval_ms = 5000) () =
+    ?peer_sec ?otel_endpoint ?(otel_interval_ms = 5000) () =
   if tick_ms <= 0 || election_ticks <= heartbeat_ticks || heartbeat_ticks <= 0 then
     Error "invalid raft timing parameters (require tick_ms > 0 and election_ticks > heartbeat_ticks > 0)"
   else
@@ -267,7 +267,7 @@ let start ~node_id ~lineage ~stream ~dir ~host ~raft_port ~peers ?max_bytes
               on_forward_append = (fun ?atomic inputs -> append_batch t ?atomic inputs);
             }
           in
-          (match Raft_transport.start ~self_id:node_id ~host ~port:raft_port ~peers:merged_peers ~handlers with
+          (match Raft_transport.start ~self_id:node_id ~host ~port:raft_port ~peers:merged_peers ?peer_sec ~handlers () with
           | Error e -> Raft_wal.close wal; Disk_store.close st; Error e
           | Ok tr ->
               t.transport <- Some tr;

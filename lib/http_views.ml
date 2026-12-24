@@ -28,7 +28,19 @@ let handle_reconstruct ?cache store (req : request) =
   in
   match parsed with
   | Error msg -> bad_request msg
-  | Ok (known_at, valid_at, retraction_policy) ->
+  | Ok (known_at, valid_at, retraction_policy) -> (
+      let dir = Filename.dirname st.segment_path in
+      match Retention.check_coverage ~dir ~known_at with
+      | Error c ->
+          json_response ~status:410 ~reason:"Gone"
+            (JObject
+               [
+                 ("outcome", JString "limited");
+                 ("min_retained_lsn", JInt c.min_retained_lsn);
+                 ("requested_known_at", JInt c.requested_known_at);
+                 ("error", JString c.reason);
+               ])
+      | Ok () ->
       let snap, src_opt =
         match cache with
         | Some c ->
@@ -53,7 +65,7 @@ let handle_reconstruct ?cache store (req : request) =
                 ])
         | j, _ -> j
       in
-      json_response ~status:200 ~reason:"OK" body
+      json_response ~status:200 ~reason:"OK" body)
 
 let handle_replay store (req : request) =
   let parsed =
