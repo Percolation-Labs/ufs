@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Quickstart (5 min) &mdash; UFS (Recollect) Docs</title>
-  <meta name="description" content="Download or build recollectd, open the Live Bitemporal Console, append entities with CAS, and explore time travel, catalog discovery, and integrity verification.">
+  <meta name="description" content="Download or build recollectd, open the Live Bitemporal Console, append entities with CAS, and inspect history.">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -127,6 +127,8 @@
           <li><a href="https://percolation-labs.github.io/uf/">UF &mdash; Universal Functions</a></li>
           <li><a href="https://percolation-labs.github.io/ufs/">UFS &mdash; Recollect Storage</a></li>
           <li><a href="https://percolation-labs.github.io/ufd/">UFD &mdash; Decisions &amp; Agents</a></li>
+          <li><a href="https://github.com/Percolation-Labs/BotBoard" target="_blank" rel="noopener noreferrer">BotBoard (bb) &nearr;</a></li>
+          <li><a href="llms.txt">llms.txt (Agent Index)</a></li>
         </ul>
       </div>
     </aside>
@@ -135,7 +137,7 @@
       <header class="page-head">
         <p class="page-breadcrumb">Getting Started</p>
         <h1>Quickstart (5 Minutes)</h1>
-        <p class="page-lead">Run <code>recollectd</code> locally, open the built-in Live Console, write versioned entities with CAS, and take a quick tour of the HTTP API.</p>
+        <p class="page-lead">Run <code>recollectd</code> locally, open the built-in Live Console, write your first versioned entity, and query its history.</p>
       </header>
 
       <section id="install" class="doc-section">
@@ -185,7 +187,7 @@ dune build --profile release bin/recollectd.exe applications/postgres/recollect_
       </section>
 
       <section id="start-server" class="doc-section">
-        <h2>2. Start <code>recollectd</code> &amp; Write Your First Entity</h2>
+        <h2>2. Start <code>recollectd</code> &amp; Open the Live Console</h2>
         <ol class="step-list">
           <li class="step-item">
             <p class="step-title">Launch a standalone instance</p>
@@ -196,11 +198,11 @@ dune build --profile release bin/recollectd.exe applications/postgres/recollect_
           </div>
 <pre><code>recollectd --dir /tmp/recollect-data --port 7420</code></pre>
         </div>
-            <p>Open <code>http://127.0.0.1:7420/</code> in your browser for the built-in <strong>Live Bitemporal Console</strong>, or check <code>GET /health</code>.</p>
+            <p>Open <code>http://127.0.0.1:7420/</code> in your browser to inspect the built-in <strong>Live Bitemporal Console</strong>.</p>
           </li>
           <li class="step-item">
             <p class="step-title">Append an entity with compare-and-swap</p>
-            <p>Passing <code>"expected_rev": 0</code> guarantees the entity is created only if it does not exist yet, and returns a committed receipt with <code>lsn</code> and <code>rev</code>:</p>
+            <p>Passing <code>"expected_rev": 0</code> guarantees the entity is created only if it does not exist yet:</p>
 
         <div class="code-block">
           <div class="code-header">
@@ -209,28 +211,25 @@ dune build --profile release bin/recollectd.exe applications/postgres/recollect_
 <pre><code>curl -sS -X POST http://127.0.0.1:7420/v1/append \
   -H 'Content-Type: application/json' \
   -d '{
-    "request_id": "qs-billing-1",
     "schema": "svc@1",
     "author": "cli:quickstart",
     "entity_type": "service",
     "key": "billing",
     "expected_rev": 0,
     "payload": {"tier": 1, "owner": "payments"}
-  }'
-<span class="tok-cm"># =&gt; {"outcome":"committed","request_id":"qs-billing-1",...,"lsn":1,"rev":1,"deduplicated":false}</span></code></pre>
+  }'</code></pre>
         </div>
           </li>
           <li class="step-item">
-            <p class="step-title">Update it and inspect current state vs history</p>
+            <p class="step-title">Update it and inspect its full history</p>
 
         <div class="code-block">
           <div class="code-header">
-            <span class="code-label"><span>Update rev 1 -&gt; rev 2, then read entity &amp; history</span><span class="code-lang">sh</span></span>
+            <span class="code-label"><span>Update rev 1 -> rev 2 and query history</span><span class="code-lang">sh</span></span>
           </div>
 <pre><code>curl -sS -X POST http://127.0.0.1:7420/v1/append \
   -H 'Content-Type: application/json' \
   -d '{
-    "request_id": "qs-billing-2",
     "schema": "svc@1",
     "author": "cli:quickstart",
     "entity_type": "service",
@@ -239,7 +238,7 @@ dune build --profile release bin/recollectd.exe applications/postgres/recollect_
     "payload": {"tier": 2, "owner": "payments"}
   }'
 
-<span class="tok-cm"># Latest revision:</span>
+<span class="tok-cm"># Current state:</span>
 curl -sS 'http://127.0.0.1:7420/v1/entity?type=service&amp;key=billing'
 
 <span class="tok-cm"># Every revision in order:</span>
@@ -247,47 +246,51 @@ curl -sS 'http://127.0.0.1:7420/v1/history?type=service&amp;key=billing'</code><
         </div>
           </li>
         </ol>
-      </section>
-
-      <section id="explore-api" class="doc-section">
-        <h2>3. Quick Tour of Time Travel, Discovery &amp; Verification</h2>
-        <p>Without installing any client SDK or external database, you already have bitemporal reconstruction, self-describing discovery, secondary-index search, and cryptographic disk verification over plain HTTP:</p>
-
-        <div class="code-block">
-          <div class="code-header">
-            <span class="code-label"><span>Four core read APIs on the data you just wrote</span><span class="code-lang">sh</span></span>
-          </div>
-<pre><code><span class="tok-cm"># 1. Time-travel to LSN 1 (before tier changed from 1 to 2):</span>
-curl -sS 'http://127.0.0.1:7420/v1/reconstruct?known_at=1'
-
-<span class="tok-cm"># 2. Self-describing catalog of entity types, fields, and edge kinds:</span>
-curl -sS 'http://127.0.0.1:7420/v1/catalog'
-
-<span class="tok-cm"># 3. Filter keys or search payloads by field / keyword:</span>
-curl -sS 'http://127.0.0.1:7420/v1/keys?type=service&amp;prefix=bill'
-curl -sS 'http://127.0.0.1:7420/v1/index?field=owner&amp;value=payments'
-
-<span class="tok-cm"># 4. Verify every on-disk segment against its BLAKE2B-256 digest:</span>
-curl -sS 'http://127.0.0.1:7420/v1/verify'</code></pre>
-        </div>
-
-        <p>From here, explore <a href="bitemporal.html">Appends, CAS &amp; Time Travel</a> for valid-time windows, retractions, atomic batches, checkpoints, and replay streams; <a href="graph.html">Entity Graphs &amp; Drift</a> for pinned references, graph walks, and vector search; or the <a href="reference.html">HTTP API &amp; CLI Reference</a> for every endpoint and flag.</p>
 
         <details class="concept-box">
           <summary>
             <span class="concept-summary-left">
               <span class="concept-pill">Concept</span>
-              <span>What is on disk inside <code>--dir</code>?</span>
+              <span>What is on disk inside `--dir`?</span>
             </span>
             <svg class="concept-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
               <path d="M5.5 7.5 10 12l4.5-4.5" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
           </summary>
           <div class="concept-body">
-            <p>Recollect stores CRC32C-protected append-only segment files, optional checkpoints, off-Raft vector indexes (<code>vectors.rcl</code>), and verified WAL metadata. Run <code>GET /v1/verify</code> at any time to check every segment on disk against its BLAKE2B-256 integrity checksums.</p>
+            
+<p>Recollect stores CRC32C-protected append-only segment files, optional checkpoints, and verified WAL metadata. Run <code>GET /v1/verify</code> at any time to check every segment on disk against its BLAKE2B-256 integrity checksums.</p>
+
           </div>
         </details>
       </section>
+
+      <details class="prompt-box">
+        <summary>
+          <span class="concept-summary-left">
+            <span class="prompt-pill">AI-First</span>
+            <span>Prompts for Agents</span>
+          </span>
+          <svg class="concept-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M5.5 7.5 10 12l4.5-4.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </summary>
+        <div class="prompt-body">
+          <p>Copy a prompt into your coding agent. Point your agent at <a href="llms.txt"><code>llms.txt</code></a> for compact machine-readable UFS docs.</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Start recollectd and run the 5-minute quickstart</span><span class="code-lang">prompt</span></span>
+          </div>
+<pre><code>Using https://percolation-labs.github.io/ufs/llms.txt, start `recollectd --dir /tmp/recollect-data --port 7420`, append a versioned entity with `expected_rev: 0`, update it with `expected_rev: 1`, and verify `/v1/entity`, `/v1/history`, and `/v1/verify`.</code></pre>
+        </div>
+        </div>
+      </details>
+      <div class="xref-strip" aria-label="Related guides">
+        <span class="xref-label">Related:</span>
+        <a class="xref-pill" href="https://percolation-labs.github.io/uf/quickstart.html">UF Quickstart</a>
+        <a class="xref-pill" href="bitemporal.html">Appends, CAS &amp; Time Travel</a>
+      </div>
 
       <nav class="page-pager" aria-label="Guide pagination">
         <a class="pager-link" href="index.html">
@@ -305,8 +308,7 @@ curl -sS 'http://127.0.0.1:7420/v1/verify'</code></pre>
       <p class="toc-heading">On This Page</p>
       <ul class="toc-list">
         <li><a class="toc-link" href="#install">1. Get recollectd</a></li>
-        <li><a class="toc-link" href="#start-server">2. Run &amp; Append</a></li>
-        <li><a class="toc-link" href="#explore-api">3. Quick API Tour</a></li>
+        <li><a class="toc-link" href="#start-server">2. Run & Append</a></li>
       </ul>
     </aside>
   </div>
@@ -318,7 +320,7 @@ curl -sS 'http://127.0.0.1:7420/v1/verify'</code></pre>
         <a href="quickstart.html">Quickstart</a>
         <a href="graph.html">Entity Graphs</a>
         <a href="kubernetes.html">Kubernetes</a>
-        <a href="reference.html">API Reference</a>
+        <a href="llms.txt">llms.txt</a>
         <a href="admin.html">Admin / BotBoard</a>
         <a href="https://github.com/Percolation-Labs/ufs" target="_blank" rel="noopener noreferrer">GitHub</a>
       </div>

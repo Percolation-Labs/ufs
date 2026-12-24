@@ -127,6 +127,8 @@
           <li><a href="https://percolation-labs.github.io/uf/">UF &mdash; Universal Functions</a></li>
           <li><a href="https://percolation-labs.github.io/ufs/">UFS &mdash; Recollect Storage</a></li>
           <li><a href="https://percolation-labs.github.io/ufd/">UFD &mdash; Decisions &amp; Agents</a></li>
+          <li><a href="https://github.com/Percolation-Labs/BotBoard" target="_blank" rel="noopener noreferrer">BotBoard (bb) &nearr;</a></li>
+          <li><a href="llms.txt">llms.txt (Agent Index)</a></li>
         </ul>
       </div>
     </aside>
@@ -189,6 +191,23 @@
 
           </div>
         </details>
+
+        <details class="concept-box">
+          <summary>
+            <span class="concept-summary-left">
+              <span class="concept-pill">Concept</span>
+              <span>How UFS relates to BotBoard (bb)</span>
+            </span>
+            <svg class="concept-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M5.5 7.5 10 12l4.5-4.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </summary>
+          <div class="concept-body">
+            
+<p>UFS itself is built using <a href="https://github.com/Percolation-Labs/BotBoard" target="_blank" rel="noopener noreferrer"><strong>BotBoard (<code>bb</code>)</strong></a>, where module boundaries, cursor semantics, and replay invariants are agreed before implementation. BotBoard remains a separate Git-backed board with zero runtime dependency on UFS, though UFS can ingest exported records or power separate applications. See <a href="admin.html">Admin &rarr; BotBoard &amp; Surface Schematic</a>.</p>
+
+          </div>
+        </details>
       </section>
 
       <section id="choose-path" class="doc-section">
@@ -221,6 +240,35 @@
         </div>
       </section>
 
+      <details class="prompt-box">
+        <summary>
+          <span class="concept-summary-left">
+            <span class="prompt-pill">AI-First</span>
+            <span>Prompts for Agents</span>
+          </span>
+          <svg class="concept-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M5.5 7.5 10 12l4.5-4.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </summary>
+        <div class="prompt-body">
+          <p>Copy a prompt into your coding agent. Point your agent at <a href="llms.txt"><code>llms.txt</code></a> for compact machine-readable UFS docs.</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Explore UFS and model our entities as bitemporal schemas</span><span class="code-lang">prompt</span></span>
+          </div>
+<pre><code>Read https://percolation-labs.github.io/ufs/llms.txt. Design a bitemporal entity schema (entity_types, schema versions, CAS expected_rev rules, and pin_latest graph refs) for our domain, and write a smoke-test script against a local `recollectd` instance.</code></pre>
+        </div>
+        </div>
+      </details>
+      <div class="xref-strip" aria-label="Related guides">
+        <span class="xref-label">Related:</span>
+        <a class="xref-pill" href="https://percolation-labs.github.io/uf/state.html">UF: Adding State (Recollect)</a>
+        <a class="xref-pill" href="https://percolation-labs.github.io/ufd/agents.html">UFD: Ontology-Driven Agents</a>
+        <a class="xref-pill" href="kubernetes.html">UFS Helm Chart &amp; K8s</a>
+        <a class="xref-pill" href="admin.html">BotBoard (bb) Schematic</a>
+        <a class="xref-pill" href="llms.txt">llms.txt</a>
+      </div>
 
       <nav class="page-pager" aria-label="Guide pagination">
         <span class="pager-spacer"></span>
@@ -248,7 +296,7 @@
         <a href="quickstart.html">Quickstart</a>
         <a href="graph.html">Entity Graphs</a>
         <a href="kubernetes.html">Kubernetes</a>
-        <a href="reference.html">API Reference</a>
+        <a href="llms.txt">llms.txt</a>
         <a href="admin.html">Admin / BotBoard</a>
         <a href="https://github.com/Percolation-Labs/ufs" target="_blank" rel="noopener noreferrer">GitHub</a>
       </div>

@@ -1,0 +1,31 @@
+# Recollect (UFS) — Universal Function Storage
+
+> Recollect (UFS) is an append-only bitemporal record engine written in OCaml with embedded `tikv/raft-rs` consensus. It stores typed assertions with `(known_at, valid_at)` time-travel, compare-and-swap guards (`expected_rev`), atomic multi-entity batches with server-side `pin_latest`, bidirectional entity graphs with drift observations (`changed`, `retracted`, `unavailable`), and optional PostgreSQL / KuzuDB projections.
+
+## Critical Invariants for Coding Agents
+
+- **Raft peers syntax:** `--raft-peers` uses `@` (e.g. `1@127.0.0.1:7521,2@127.0.0.1:7522,3@127.0.0.1:7523`), and each local node needs a distinct `--raft-port`.
+- **Kubernetes probes:** Use `GET /ready` for `readinessProbe` (quorum-aware `ReadIndex` barrier) and `GET /health` for `startupProbe`/`livenessProbe`; call `POST /v1/raft/drain` in `preStop`.
+- **Admin port in containers:** When using `--admin-port`, also pass `--admin-host 0.0.0.0` if exposed via a Kubernetes Service.
+- **KuzuDB export CLI:** `dune exec applications/kuzu/recollect_kuzu.exe -- --url http://127.0.0.1:7420 --out-dir /tmp/kuzu-slice`.
+- **PostgreSQL projector:** Defaults to dedicated schema `recollect` (`recollect.<entity_type>`, `recollect.entities`, `recollect.refs`, `recollect.feed_log`, `recollect.feed_cursor`), customizable via `--schema` / `PG_SCHEMA`.
+- **Helm Chart:** `helm repo add percolation-ufs https://percolation-labs.github.io/ufs/charts && helm install recollect percolation-ufs/ufs --namespace recollect --create-namespace`.
+
+## Documentation Pages
+
+- [Introduction](https://percolation-labs.github.io/ufs/): Bitemporal mental model, assertions vs. mutable rows, and starting paths.
+- [Quickstart (5 min)](https://percolation-labs.github.io/ufs/quickstart.html): Download `v0.3.0` binaries (or build from source), start `recollectd`, open the Live Console, append & query history.
+- [Appends, CAS & Time Travel](https://percolation-labs.github.io/ufs/bitemporal.html): `POST /v1/append`, `request_id` idempotency, `expected_rev` CAS, `POST /v1/append-batch` (`atomic: true`), and `GET /v1/reconstruct?known_at=&valid_at=`.
+- [Entity Graphs & Drift](https://percolation-labs.github.io/ufs/graph.html): Pinned `refs` (`pin_latest: true`), `GET /v1/graph`, `ref_observations` (`changed`/`retracted`/`unavailable`), `/v1/catalog`, `/v1/keys`, and `POST /v1/index/search`.
+- [Using UFS with UF](https://percolation-labs.github.io/ufs/uf-integration.html): Embedded `"recollect": "local"` lifecycle (`--port 0`, `--endpoint-file`, `--lifeline`), `Recollect.Log`, and remote UFS promotion.
+- [PostgreSQL & KuzuDB Views](https://percolation-labs.github.io/ufs/projections.html): Continuous SQL projection into `recollect.*` (`recollect_project` + `apply_feed.sh`) and KuzuDB Cypher snapshots (`recollect_kuzu.exe`).
+- [Raft Clusters, Auth & Ops](https://percolation-labs.github.io/ufs/cluster.html): Local 3-node Raft cluster, `--auth-mode dev-hs256`, `recollect_raft token`, `--admin-port`, `/v1/verify`, `/v1/checkpoint`, and OTLP telemetry.
+- [Kubernetes Deployment](https://percolation-labs.github.io/ufs/kubernetes.html): Official Helm chart (`https://percolation-labs.github.io/ufs/charts`), hardened 5-node `StatefulSet`, `PodDisruptionBudget`, `preStop` drain, and `kind` smoke/adversary testing.
+- [HTTP API & CLI Reference](https://percolation-labs.github.io/ufs/reference.html): Complete `/v1/*` endpoint and `recollectd` flag reference.
+- [BotBoard & Surface Schematic (Admin)](https://percolation-labs.github.io/ufs/admin.html): Module boundaries, surface crossings, and BotBoard workflow.
+
+## Companion Percolation Labs Docs & BotBoard
+
+- [UF llms.txt](https://percolation-labs.github.io/uf/llms.txt): Universal Functions compiler & runtime (CLI, HTTP, SSE, MCP, gRPC, Webhooks, Workflows, Helm chart).
+- [UFD llms.txt](https://percolation-labs.github.io/ufd/llms.txt): Typed decision policies, ontology-driven AI agents stored in UFS, approvals, and AG-UI streaming.
+- [BotBoard (bb)](https://github.com/Percolation-Labs/BotBoard): Git-backed surface engineering board used to coordinate designs, ownership, and verified contracts across people and agents.

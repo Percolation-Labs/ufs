@@ -1729,6 +1729,137 @@ code, pre {
   margin-bottom: 6px;
 }
 
+/* Prompts for Agents Expander (<details class="prompt-box">) */
+.prompt-box {
+  margin: 24px 0 28px;
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+  transition: border-color 150ms ease;
+}
+
+.prompt-box[open] {
+  border-color: var(--accent);
+}
+
+.prompt-box > summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 16px;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--accent-soft) 52%, var(--surface-2));
+  user-select: none;
+  transition: background-color 140ms ease;
+}
+
+.prompt-box > summary::-webkit-details-marker {
+  display: none;
+}
+
+.prompt-box > summary:hover {
+  background: color-mix(in srgb, var(--accent-soft) 80%, var(--surface-2));
+}
+
+.prompt-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+  flex-shrink: 0;
+}
+
+.prompt-box[open] .concept-chevron {
+  transform: rotate(180deg);
+  color: var(--accent-ink);
+}
+
+.prompt-body {
+  padding: 16px 18px 14px;
+  border-top: 1px solid var(--border);
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.prompt-body > p {
+  margin: 0 0 12px;
+  color: var(--muted);
+}
+
+.prompt-body .code-block {
+  margin: 10px 0 14px;
+}
+
+.prompt-body .code-block:last-child {
+  margin-bottom: 4px;
+}
+
+.prompt-body .code-block pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.prompt-footer-note {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+/* Cross-reference strip */
+.xref-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 20px 0 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.xref-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin-right: 4px;
+}
+
+.xref-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--accent-ink);
+}
+
+.xref-pill:hover {
+  border-color: var(--accent);
+  text-decoration: none;
+}
+
 /* Previous / Next Page Pager */
 .page-pager {
   display: grid;
