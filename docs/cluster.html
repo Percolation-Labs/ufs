@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Raft Clusters, Auth & Ops &mdash; UFS (Recollect) Docs</title>
-  <meta name="description" content="Run multi-node Raft clusters with tikv/raft-rs, enable UF-compatible grants auth, separate admin ports, and monitor health.">
+  <title>Raft Clusters, Auth &amp; Ops &mdash; UFS (Recollect) Docs</title>
+  <meta name="description" content="Run multi-node Raft clusters with tikv/raft-rs, operate leadership/membership/snapshots over HTTP, enable UF-compatible grants auth, isolate admin ports, and export OpenTelemetry.">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -135,12 +135,12 @@
       <header class="page-head">
         <p class="page-breadcrumb">Operations &amp; Reference</p>
         <h1>Raft Clusters, Security &amp; Ops</h1>
-        <p class="page-lead">Scale from a single binary to a replicated Raft cluster with UF-compatible bearer grants, admin port isolation, disk verification, and OpenTelemetry.</p>
+        <p class="page-lead">Scale from a single binary to a replicated Raft cluster with HTTP cluster control, UF-compatible bearer grants, admin port isolation, disk verification, and OpenTelemetry.</p>
       </header>
 
       <section id="raft" class="doc-section">
         <h2>1. Run a Replicated Raft Cluster</h2>
-        <p>UFS embeds <code>tikv/raft-rs</code> via <code>raft-rs-ffi</code> for strongly consistent multi-node replication with linearizable reads (<code>ReadIndex</code>), PreVote/CheckQuorum, streaming snapshots, and graceful leader step-down drain:</p>
+        <p>UFS embeds <code>tikv/raft-rs</code> via <code>raft-rs-ffi</code> for strongly consistent multi-node replication with linearizable reads (<code>ReadIndex</code>), PreVote/CheckQuorum, streaming snapshots, and graceful leader step-down drain. Each peer in <code>--raft-peers</code> uses the <code>id@host:port</code> syntax:</p>
 
         <div class="code-block">
           <div class="code-header">
@@ -152,41 +152,108 @@ recollectd --dir /tmp/n1 --port 7421 --raft-id 1 --raft-port 7521 --raft-peers "
 recollectd --dir /tmp/n2 --port 7422 --raft-id 2 --raft-port 7522 --raft-peers "$PEERS" --raft-lineage demo &amp;
 recollectd --dir /tmp/n3 --port 7423 --raft-id 3 --raft-port 7523 --raft-peers "$PEERS" --raft-lineage demo &amp;</code></pre>
         </div>
-        <p>Writes sent to a follower are routed or redirected cleanly; reads observe linearizable committed state.</p>
+        <p>In Raft mode, <code>POST /v1/append</code> requires a client <code>request_id</code> for safe retry deduplication across leader failovers. Reads default to linearizable <code>ReadIndex</code>; append <code>&amp;stale=true</code> to opt into local follower reads.</p>
       </section>
 
-      <section id="auth" class="doc-section">
-        <h2>2. Grants Authentication &amp; Admin Port Separation</h2>
-        <p>Enable HS256 bearer token verification compatible with UF grants using <code>--auth-mode dev-hs256</code> and isolate administrative endpoints on <code>--admin-port</code>:</p>
+      <section id="raft-api" class="doc-section">
+        <h2>2. Raft Cluster Control &amp; Chaos Testing API</h2>
+        <p>Every Raft node exposes operational endpoints under <code>/v1/raft/*</code> (served on <code>--admin-port</code> when configured):</p>
 
         <div class="code-block">
           <div class="code-header">
-            <span class="code-label"><span>Enable grants auth and mint a scoped token</span><span class="code-lang">sh</span></span>
+            <span class="code-label"><span>Inspect cluster state, transfer leader, drain, snapshot, and resize membership</span><span class="code-lang">sh</span></span>
+          </div>
+<pre><code><span class="tok-cm"># Inspect role, term, commit/applied index, voters, learners, WAL bounds, and counters:</span>
+curl -sS http://127.0.0.1:7421/v1/raft/status
+
+<span class="tok-cm"># Gracefully transfer leadership to node 2:</span>
+curl -sS -X POST http://127.0.0.1:7421/v1/raft/transfer-leader \
+  -H 'Content-Type: application/json' \
+  -d '{"target_id": 2}'
+
+<span class="tok-cm"># Drain and step down before maintenance (optional timeout_ms, 0..60000):</span>
+curl -sS -X POST http://127.0.0.1:7421/v1/raft/drain \
+  -H 'Content-Type: application/json' \
+  -d '{"timeout_ms": 2000}'
+
+<span class="tok-cm"># Trigger a Raft snapshot and WAL compaction:</span>
+curl -sS -X POST http://127.0.0.1:7421/v1/raft/snapshot -d '{}'
+
+<span class="tok-cm"># Dynamic membership changes (add_learner -&gt; add_voter -&gt; remove_node):</span>
+curl -sS -X POST http://127.0.0.1:7421/v1/raft/conf-change \
+  -H 'Content-Type: application/json' \
+  -d '{"action": "add_learner", "node_id": 4, "host": "127.0.0.1", "raft_port": 7524}'</code></pre>
+        </div>
+
+        <p>For chaos and adversarial tests, start nodes with <code>--raft-fault-api</code> to enable <code>POST /v1/raft/faults</code> (disabled by default, returns <code>403 Forbidden</code> unless opted in):</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Inject packet drops, delay, partitions, or pause a node (requires --raft-fault-api)</span><span class="code-lang">sh</span></span>
+          </div>
+<pre><code><span class="tok-cm"># Partition peer 3 and add 5% drop + 25ms latency:</span>
+curl -sS -X POST http://127.0.0.1:7421/v1/raft/faults \
+  -H 'Content-Type: application/json' \
+  -d '{"blocked_peers": [3], "drop_pct": 5, "dup_pct": 0, "delay_ms": 25, "paused": false}'
+
+<span class="tok-cm"># Clear all injected faults:</span>
+curl -sS -X POST http://127.0.0.1:7421/v1/raft/faults -d '{"reset": true}'</code></pre>
+        </div>
+      </section>
+
+      <section id="auth" class="doc-section">
+        <h2>3. Grants Authentication &amp; Admin Port Separation</h2>
+        <p>Enable HS256 bearer token verification compatible with UF grants using <code>--auth-mode dev-hs256</code> (with a secret &ge; 32 bytes in <code>UF_SECRET</code> or <code>--auth-secret</code>) and isolate internal endpoints onto <code>--admin-port</code>:</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Enable grants auth, isolate admin port, and mint a scoped token</span><span class="code-lang">sh</span></span>
           </div>
 <pre><code>export UF_SECRET='0123456789abcdef0123456789abcdef'
 recollectd --dir /tmp/recollect-data --port 7420 \
-  --admin-port 7421 --auth-mode dev-hs256
+  --admin-port 7421 --auth-mode dev-hs256 \
+  --auth-stream-grant 'stream:uf.events'
 
 export RECOLLECT_TOKEN=$(dune exec bin/recollect_raft.exe -- token \
   --sub dev-operator \
-  --grants 'recollect:read recollect:write recollect:verify recollect:otel:read recollect:admin:read')
+  --grants 'stream:uf.events recollect:read recollect:write recollect:verify recollect:otel:read recollect:admin:read')
 
 curl -sS -H "Authorization: Bearer $RECOLLECT_TOKEN" \
   'http://127.0.0.1:7420/v1/entity?type=service&amp;key=billing'</code></pre>
         </div>
-        <p><code>GET /</code> still serves the static Live Console HTML shell (zero store data); paste your bearer token into the Console header bar to authorize browser queries.</p>
+
+        <div class="table-wrap">
+          <table class="doc-table">
+            <thead>
+              <tr><th>Surface</th><th>Endpoints</th><th>Required Grants</th></tr>
+            </thead>
+            <tbody>
+              <tr><td>Public (Data &amp; Admin)</td><td><code>GET /</code>, <code>GET /health</code>, <code>GET /ready</code></td><td>None (Console HTML shell contains zero store data)</td></tr>
+              <tr><td>Data (Read)</td><td><code>GET /v1/entity</code>, <code>/v1/keys</code>, <code>/v1/catalog</code>, <code>/v1/index</code>, <code>/v1/vectors</code>, <code>/v1/graph</code>, <code>/v1/checkpoints</code>, <code>/v1/history</code>, <code>/v1/reconstruct</code>, <code>/v1/replay</code>, <code>POST /v1/index/search</code>, <code>POST /v1/graph/expand</code></td><td><code>recollect:read</code> (+ optional <code>--auth-stream-grant</code>)</td></tr>
+              <tr><td>Data (Write)</td><td><code>POST /v1/append</code>, <code>POST /v1/append-batch</code>, <code>POST /v1/vectors</code></td><td><code>recollect:write</code> (+ optional <code>--auth-stream-grant</code>)</td></tr>
+              <tr><td>Data (Checkpoint)</td><td><code>POST /v1/checkpoint</code></td><td><code>recollect:checkpoint</code> and <code>recollect:write</code></td></tr>
+              <tr><td>Admin (Verify &amp; OTel)</td><td><code>GET /v1/verify</code> &middot; <code>GET /v1/otel/metrics</code>, <code>/v1/otel/traces</code></td><td><code>recollect:verify</code> &middot; <code>recollect:otel:read</code></td></tr>
+              <tr><td>Admin (Raft)</td><td><code>GET /v1/raft/status</code> &middot; <code>POST /v1/raft/transfer-leader</code>, <code>/snapshot</code> &middot; <code>/conf-change</code> &middot; <code>/faults</code></td><td><code>recollect:admin:read</code> &middot; <code>recollect:admin:operate</code> &middot; <code>recollect:admin:membership</code> &middot; <code>recollect:admin:faults</code></td></tr>
+            </tbody>
+          </table>
+        </div>
       </section>
 
       <section id="health-ops" class="doc-section">
-        <h2>3. Health Probes, Verification &amp; Telemetry</h2>
-        <ul>
-          <li><code>GET /ready</code> &mdash; readiness probe for Kubernetes and load balancers.</li>
-          <li><code>GET /v1/verify</code> &mdash; verifies on-disk segment integrity against BLAKE2B-256 digests.</li>
-          <li><code>POST /v1/checkpoint</code> &mdash; writes a state checkpoint for accelerated reconstruction on large histories.</li>
-          <li><code>GET /v1/otel/metrics</code> &amp; OTLP push &mdash; built-in OpenTelemetry observability.</li>
-        </ul>
-      </section>
+        <h2>4. Health Probes, Verification &amp; OpenTelemetry</h2>
+        <p>UFS ships native OpenTelemetry metrics and trace spans (zero Prometheus dependency) via both pull endpoints and periodic OTLP/HTTP push (<code>--otel-endpoint</code> or <code>OTEL_EXPORTER_OTLP_ENDPOINT</code>):</p>
 
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Health, readiness, BLAKE2B-256 disk verification, and OTel pull endpoints</span><span class="code-lang">sh</span></span>
+          </div>
+<pre><code>curl -sS http://127.0.0.1:7420/health
+curl -sS http://127.0.0.1:7420/ready
+curl -sS http://127.0.0.1:7421/v1/verify
+curl -sS http://127.0.0.1:7421/v1/otel/metrics
+curl -sS http://127.0.0.1:7421/v1/otel/traces</code></pre>
+        </div>
+      </section>
 
       <nav class="page-pager" aria-label="Guide pagination">
         <a class="pager-link" href="projections.html">
@@ -204,8 +271,9 @@ curl -sS -H "Authorization: Bearer $RECOLLECT_TOKEN" \
       <p class="toc-heading">On This Page</p>
       <ul class="toc-list">
         <li><a class="toc-link" href="#raft">1. Raft Clusters</a></li>
-        <li><a class="toc-link" href="#auth">2. Grants Auth</a></li>
-        <li><a class="toc-link" href="#health-ops">3. Probes & Telemetry</a></li>
+        <li><a class="toc-link" href="#raft-api">2. Raft Control API</a></li>
+        <li><a class="toc-link" href="#auth">3. Grants Auth</a></li>
+        <li><a class="toc-link" href="#health-ops">4. Probes &amp; OTel</a></li>
       </ul>
     </aside>
   </div>

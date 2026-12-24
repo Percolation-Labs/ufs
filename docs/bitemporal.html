@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Appends, CAS & Time Travel &mdash; UFS (Recollect) Docs</title>
-  <meta name="description" content="Append typed assertions with idempotency keys, optimistic concurrency, atomic batches, and point-in-time reconstruction.">
+  <title>Appends, CAS &amp; Time Travel &mdash; UFS (Recollect) Docs</title>
+  <meta name="description" content="Append typed assertions with idempotency keys, compare-and-swap guards, valid-time windows, retractions, atomic batches, checkpoints, replay streams, and bitemporal reconstruction.">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -135,15 +135,15 @@
       <header class="page-head">
         <p class="page-breadcrumb">Core Guides</p>
         <h1>Appends, CAS &amp; Time Travel</h1>
-        <p class="page-lead">Write safely with idempotency keys, compare-and-swap guards, atomic multi-entity batches, and <code>(known_at, valid_at)</code> reconstruction.</p>
+        <p class="page-lead">Master the full Recollect write, concurrency, retraction, checkpoint, replay, and <code>(known_at, valid_at)</code> reconstruction API.</p>
       </header>
 
       <section id="appends-cas" class="doc-section">
-        <h2>1. Single Appends, Retries &amp; Optimistic Concurrency</h2>
-        <p>Every write to <code>POST /v1/append</code> creates a new immutable revision (<code>rev</code>) and log sequence number (<code>lsn</code>). Two optional fields make writes safe under retries and concurrency:</p>
+        <h2>1. Single Appends, Idempotency &amp; Optimistic Concurrency</h2>
+        <p>Every write to <code>POST /v1/append</code> commits an immutable frame with a monotonic log sequence number (<code>lsn</code>) and per-entity revision (<code>rev</code>). Two optional guards make writes safe under network retries and concurrent writers:</p>
         <ul>
-          <li><code>request_id</code> &mdash; idempotency key; repeating the same request returns the original committed frame instead of creating a duplicate.</li>
-          <li><code>expected_rev</code> (or <code>expected_lsn</code>) &mdash; compare-and-swap guard; if the entity moved ahead concurrently, Recollect rejects the write with <code>409 Conflict</code>.</li>
+          <li><code>request_id</code> &mdash; idempotency key (required in Raft mode); repeating the same request returns the original committed frame with <code>"deduplicated": true</code>.</li>
+          <li><code>expected_rev</code> / <code>expected_lsn</code> &mdash; compare-and-swap guards; if the entity revision or store LSN moved concurrently, Recollect rejects the write with <code>409 Conflict</code>.</li>
         </ul>
 
         <div class="code-block">
@@ -159,14 +159,126 @@
     "entity_type": "service",
     "key": "billing",
     "expected_rev": 1,
-    "payload": {"tier": 2}
+    "payload": {"tier": 2, "region": "us-east-1"}
   }'</code></pre>
+        </div>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>200 OK committed receipt (or 409 Conflict / 503 Unresolved)</span><span class="code-lang">json</span></span>
+          </div>
+<pre><code>{
+  <span class="tok-str">"outcome"</span>: <span class="tok-str">"committed"</span>,
+  <span class="tok-str">"request_id"</span>: <span class="tok-str">"req-billing-002"</span>,
+  <span class="tok-str">"lineage"</span>: <span class="tok-str">"local-..."</span>,
+  <span class="tok-str">"stream"</span>: <span class="tok-str">"uf.events"</span>,
+  <span class="tok-str">"epoch"</span>: <span class="tok-num">1</span>,
+  <span class="tok-str">"lsn"</span>: <span class="tok-num">2</span>,
+  <span class="tok-str">"rev"</span>: <span class="tok-num">2</span>,
+  <span class="tok-str">"commit_ts_ms"</span>: <span class="tok-num">1766560000000</span>,
+  <span class="tok-str">"deduplicated"</span>: <span class="tok-kw">false</span>
+}</code></pre>
+        </div>
+
+        <p>Three outcomes distinguish certainty from ambiguity: <code>200 OK</code> (<code>outcome: "committed"</code>), <code>409 Conflict</code> (<code>outcome: "rejected"</code>, CAS mismatch), and <code>503 Service Unavailable</code> (<code>outcome: "unresolved"</code>, safe to retry with the identical <code>request_id</code>).</p>
+
+        <div class="table-wrap">
+          <table class="doc-table">
+            <thead>
+              <tr><th>Field</th><th>Required</th><th>Description</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>schema</code>, <code>author</code></td><td>Yes</td><td>Provenance metadata attached to the immutable frame (e.g. <code>"svc@1"</code>, <code>"deploy-bot"</code>).</td></tr>
+              <tr><td><code>entity_type</code>, <code>key</code></td><td>Yes</td><td>Logical entity identity within the stream.</td></tr>
+              <tr><td><code>payload</code></td><td>No</td><td>Any JSON value or string (stored verbatim and serialized as a JSON string in frame reads).</td></tr>
+              <tr><td><code>request_id</code></td><td>Raft: Yes</td><td>Client-chosen idempotency key; deduplicated across retries.</td></tr>
+              <tr><td><code>expected_rev</code>, <code>expected_lsn</code></td><td>No</td><td>Non-negative CAS guards (<code>expected_rev: 0</code> means "must not exist yet").</td></tr>
+              <tr><td><code>commit_ts_ms</code></td><td>No</td><td>Explicit commit timestamp in epoch ms (defaults to server wall clock).</td></tr>
+              <tr><td><code>valid_from_ms</code>, <code>valid_to_ms</code></td><td>No</td><td>Domain validity window <code>[valid_from_ms, valid_to_ms)</code>; <code>valid_from_ms</code> defaults to <code>commit_ts_ms</code>.</td></tr>
+              <tr><td><code>kind</code>, <code>retract_lsn</code></td><td>No</td><td><code>"live"</code> (default), <code>"tombstone"</code>, or <code>"retract"</code> (requires integer <code>retract_lsn</code>).</td></tr>
+              <tr><td><code>basis</code></td><td>No</td><td>Array of causal cursors <code>{"lineage","stream","epoch","lsn"}</code> recording what the writer observed.</td></tr>
+              <tr><td><code>refs</code></td><td>No</td><td>Typed outgoing graph edges (see <a href="graph.html">Entity Graphs &amp; Drift</a>).</td></tr>
+            </tbody>
+          </table>
         </div>
       </section>
 
+      <section id="lifecycle-bitemporal" class="doc-section">
+        <h2>2. Valid-Time Windows, Tombstones, Retractions &amp; Causal Basis</h2>
+        <p>Because Recollect separates <strong>system time</strong> (<code>lsn</code> / <code>known_at</code>) from <strong>valid time</strong> (<code>valid_from_ms</code>, <code>valid_to_ms</code>), you can record scheduled changes, backdated corrections, tombstones, and retractions without ever mutating history:</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Bounded valid-time assertion with causal basis cursor</span><span class="code-lang">sh</span></span>
+          </div>
+<pre><code>curl -sS -X POST http://127.0.0.1:7420/v1/append \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "request_id": "req-promo-q1",
+    "schema": "rate@1",
+    "author": "pricing-agent",
+    "entity_type": "pricing",
+    "key": "enterprise-tier",
+    "valid_from_ms": 1735689600000,
+    "valid_to_ms": 1743465600000,
+    "basis": [
+      {"lineage": "demo", "stream": "uf.events", "epoch": 1, "lsn": 2}
+    ],
+    "payload": {"discount_pct": 15, "reason": "Q1 launch"}
+  }'</code></pre>
+        </div>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Tombstone (end entity life) vs Retract (undo a bad frame by LSN)</span><span class="code-lang">sh</span></span>
+          </div>
+<pre><code><span class="tok-cm"># End an entity's active life starting at valid_from_ms:</span>
+curl -sS -X POST http://127.0.0.1:7420/v1/append \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "request_id": "req-decommission-billing",
+    "schema": "svc@1",
+    "author": "ops:alice",
+    "entity_type": "service",
+    "key": "legacy-billing",
+    "kind": "tombstone",
+    "valid_from_ms": 1766563600000
+  }'
+
+<span class="tok-cm"># Retract an erroneous assertion recorded at LSN 3:</span>
+curl -sS -X POST http://127.0.0.1:7420/v1/append \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "request_id": "req-retract-lsn3",
+    "schema": "rate@1",
+    "author": "pricing-auditor",
+    "entity_type": "pricing",
+    "key": "enterprise-tier",
+    "kind": "retract",
+    "retract_lsn": 3
+  }'</code></pre>
+        </div>
+
+        <details class="concept-box">
+          <summary>
+            <span class="concept-summary-left">
+              <span class="concept-pill">Concept</span>
+              <span>Retraction policies: <code>policy=reappear</code> vs <code>policy=suppress</code></span>
+            </span>
+            <svg class="concept-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M5.5 7.5 10 12l4.5-4.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </summary>
+          <div class="concept-body">
+            <p>When a later frame retracts an assertion via <code>kind: "retract"</code>, read endpoints accept <code>policy=reappear</code> (default) or <code>policy=suppress</code>:</p>
+            <p><code>policy=reappear</code> restores the earlier valid assertion that the retracted frame had superseded &mdash; ideal for correcting an erroneous update. <code>policy=suppress</code> removes the entity from the reconstructed snapshot at that window even if an earlier assertion existed.</p>
+          </div>
+        </details>
+      </section>
+
       <section id="atomic-batches" class="doc-section">
-        <h2>2. Atomic Multi-Entity Batches</h2>
-        <p>Use <code>POST /v1/append-batch</code> with <code>"atomic": true</code> to commit several entities together in one all-or-nothing transaction &mdash; including intra-batch references pinned to the exact revisions created in the same batch:</p>
+        <h2>3. Atomic &amp; Bulk Multi-Entity Batches</h2>
+        <p><code>POST /v1/append-batch</code> accepts either an object <code>{"atomic": true|false, "events": [...]}</code> or a bare JSON array of events (non-atomic bulk ingest). With <code>"atomic": true</code>, all CAS guards are validated together and intra-batch <code>"pin_latest": true</code> references resolve to the exact revisions staged earlier in the same batch:</p>
 
         <div class="code-block">
           <div class="code-header">
@@ -178,6 +290,7 @@
     "atomic": true,
     "events": [
       {
+        "request_id": "batch-svc-1",
         "schema": "svc@1",
         "author": "cli:quickstart",
         "entity_type": "service",
@@ -186,6 +299,7 @@
         "payload": {"tier": 1}
       },
       {
+        "request_id": "batch-pol-1",
         "schema": "pol@1",
         "author": "cli:quickstart",
         "entity_type": "policy",
@@ -198,43 +312,90 @@
     ]
   }'</code></pre>
         </div>
-        <p>If any CAS guard fails in an atomic batch, zero events are committed.</p>
-      </section>
-
-      <section id="time-travel" class="doc-section">
-        <h2>3. Point-in-Time Reconstruction</h2>
-        <p>Query what the store knew at any historical log position (<code>known_at</code>) and valid timestamp (<code>valid_at</code>):</p>
 
         <div class="code-block">
           <div class="code-header">
-            <span class="code-label"><span>Reconstruct historical state</span><span class="code-lang">sh</span></span>
+            <span class="code-label"><span>Atomic batch 200 OK response (includes per-event receipts)</span><span class="code-lang">json</span></span>
           </div>
-<pre><code><span class="tok-cm"># State as known at LSN 1:</span>
-curl -sS 'http://127.0.0.1:7420/v1/reconstruct?known_at=1'
+<pre><code>{
+  <span class="tok-str">"count"</span>: <span class="tok-num">2</span>,
+  <span class="tok-str">"committed"</span>: <span class="tok-num">2</span>,
+  <span class="tok-str">"deduplicated"</span>: <span class="tok-num">0</span>,
+  <span class="tok-str">"rejected"</span>: <span class="tok-num">0</span>,
+  <span class="tok-str">"unresolved"</span>: <span class="tok-num">0</span>,
+  <span class="tok-str">"committed_lsn"</span>: <span class="tok-num">2</span>,
+  <span class="tok-str">"receipts"</span>: [
+    { <span class="tok-str">"lsn"</span>: <span class="tok-num">1</span>, <span class="tok-str">"rev"</span>: <span class="tok-num">1</span>, <span class="tok-str">"deduplicated"</span>: <span class="tok-kw">false</span> },
+    { <span class="tok-str">"lsn"</span>: <span class="tok-num">2</span>, <span class="tok-str">"rev"</span>: <span class="tok-num">1</span>, <span class="tok-str">"deduplicated"</span>: <span class="tok-kw">false</span> }
+  ]
+}</code></pre>
+        </div>
+        <p>If any CAS guard fails in an atomic batch, Recollect returns <code>409 Conflict</code> with <code>"committed": 0</code> and zero events are persisted.</p>
+      </section>
 
-<span class="tok-cm"># Full history of one entity:</span>
-curl -sS 'http://127.0.0.1:7420/v1/history?type=service&amp;key=billing'</code></pre>
+      <section id="time-travel" class="doc-section">
+        <h2>4. Point-in-Time Reads, Reconstruction &amp; History</h2>
+        <p>Every read surface supports time travel across both <code>known_at</code> (system LSN) and <code>valid_at</code> (domain epoch ms). You can query a single entity, its full revision chain, or reconstruct the entire store snapshot:</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Single-entity latest &amp; bitemporal reads, history cutoff, and full reconstruction</span><span class="code-lang">sh</span></span>
+          </div>
+<pre><code><span class="tok-cm"># Latest committed frame for one entity:</span>
+curl -sS 'http://127.0.0.1:7420/v1/entity?type=service&amp;key=billing'
+
+<span class="tok-cm"># Bitemporal single-entity lookup (returns mode="bitemporal", frames_inspected, row):</span>
+curl -sS 'http://127.0.0.1:7420/v1/entity?type=pricing&amp;key=enterprise-tier&amp;known_at=5&amp;valid_at=1738368000000&amp;policy=reappear'
+
+<span class="tok-cm"># Revision history for one entity, optionally capped at known_at LSN:</span>
+curl -sS 'http://127.0.0.1:7420/v1/history?type=service&amp;key=billing&amp;known_at=10&amp;limit=50'
+
+<span class="tok-cm"># Full store reconstruction at (known_at, valid_at) with canonical_hash &amp; cache_source:</span>
+curl -sS 'http://127.0.0.1:7420/v1/reconstruct?known_at=2&amp;valid_at=1766560000000&amp;policy=reappear'</code></pre>
         </div>
 
         <details class="concept-box">
           <summary>
             <span class="concept-summary-left">
               <span class="concept-pill">Concept</span>
-              <span>How do `known_at` and `valid_at` work together?</span>
+              <span>How do <code>known_at</code> and <code>valid_at</code> work together?</span>
             </span>
             <svg class="concept-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
               <path d="M5.5 7.5 10 12l4.5-4.5" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
           </summary>
           <div class="concept-body">
-            
-<p><code>known_at</code> is a log sequence number (LSN) &mdash; it filters out everything committed after that LSN so you can reproduce exactly what a service or AI agent saw at that moment.</p>
-<p><code>valid_at</code> is a millisecond timestamp &mdash; it selects which assertion was effective at that point in domain time, even if a correction was recorded later (higher LSN) with an earlier valid window.</p>
-
+            <p><code>known_at</code> is a log sequence number (LSN) &mdash; it filters out everything committed after that LSN so you can reproduce exactly what a service or AI agent saw at that moment.</p>
+            <p><code>valid_at</code> is a millisecond timestamp &mdash; it selects which assertion was effective at that point in domain time, even if a correction was recorded later (higher LSN) with an earlier valid window. Responses include a deterministic <code>canonical_hash</code> so two nodes or replays can prove identical reconstructed state.</p>
           </div>
         </details>
       </section>
 
+      <section id="checkpoints-replay" class="doc-section">
+        <h2>5. Checkpoints, Ordered Replay Streams &amp; Stale Follower Reads</h2>
+        <p>Long histories stay fast with durable checkpoints, and downstream projectors consume ordered commits from <code>/v1/replay</code>:</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Save &amp; list checkpoints, tail /v1/replay in JSON or NDJSON</span><span class="code-lang">sh</span></span>
+          </div>
+<pre><code><span class="tok-cm"># Persist a reconstruction checkpoint (returns 201 Created):</span>
+curl -sS -X POST 'http://127.0.0.1:7420/v1/checkpoint'
+
+<span class="tok-cm"># List saved checkpoints on disk:</span>
+curl -sS 'http://127.0.0.1:7420/v1/checkpoints'
+
+<span class="tok-cm"># Ordered JSON replay after LSN 0 (paginated via limit):</span>
+curl -sS 'http://127.0.0.1:7420/v1/replay?after_lsn=0&amp;limit=500'
+
+<span class="tok-cm"># Streaming NDJSON replay (one frame JSON object per line):</span>
+curl -sS 'http://127.0.0.1:7420/v1/replay?after_lsn=0&amp;limit=500&amp;format=ndjson'
+
+<span class="tok-cm"># In Raft clusters, add stale=true on any read endpoint to opt out of linearizable ReadIndex:</span>
+curl -sS 'http://127.0.0.1:7422/v1/entity?type=service&amp;key=billing&amp;stale=true'</code></pre>
+        </div>
+        <p>Start <code>recollectd</code> with <code>--checkpoint-every 5000 --keep-checkpoints 3</code> to create and prune checkpoints automatically in the background.</p>
+      </section>
 
       <nav class="page-pager" aria-label="Guide pagination">
         <a class="pager-link" href="quickstart.html">
@@ -251,9 +412,11 @@ curl -sS 'http://127.0.0.1:7420/v1/history?type=service&amp;key=billing'</code><
     <aside class="on-this-page" aria-label="On this page">
       <p class="toc-heading">On This Page</p>
       <ul class="toc-list">
-        <li><a class="toc-link" href="#appends-cas">1. Appends & CAS</a></li>
-        <li><a class="toc-link" href="#atomic-batches">2. Atomic Batches</a></li>
-        <li><a class="toc-link" href="#time-travel">3. Time Travel</a></li>
+        <li><a class="toc-link" href="#appends-cas">1. Appends &amp; CAS</a></li>
+        <li><a class="toc-link" href="#lifecycle-bitemporal">2. Valid Time &amp; Retractions</a></li>
+        <li><a class="toc-link" href="#atomic-batches">3. Atomic Batches</a></li>
+        <li><a class="toc-link" href="#time-travel">4. Time-Travel Reads</a></li>
+        <li><a class="toc-link" href="#checkpoints-replay">5. Checkpoints &amp; Replay</a></li>
       </ul>
     </aside>
   </div>

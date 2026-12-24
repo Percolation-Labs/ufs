@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>HTTP API & CLI Reference &mdash; UFS (Recollect) Docs</title>
-  <meta name="description" content="Quick reference for Recollect (UFS) HTTP endpoints and recollectd CLI flags.">
+  <title>HTTP API &amp; CLI Reference &mdash; UFS (Recollect) Docs</title>
+  <meta name="description" content="Complete reference for all Recollect (UFS) HTTP endpoints, parameters, status codes, grants, and recollectd CLI flags.">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -135,56 +135,206 @@
       <header class="page-head">
         <p class="page-breadcrumb">Operations &amp; Reference</p>
         <h1>HTTP API &amp; CLI Reference</h1>
-        <p class="page-lead">A compact lookup table of UFS HTTP endpoints and <code>recollectd</code> CLI flags.</p>
+        <p class="page-lead">Complete reference for all Recollect (UFS) HTTP endpoints, query &amp; body parameters, response semantics, required grants, and <code>recollectd</code> CLI flags.</p>
       </header>
 
-      <section id="http-api" class="doc-section">
-        <h2>HTTP API Endpoints</h2>
+      <section id="writes-checkpoints" class="doc-section">
+        <h2>1. Writes &amp; Checkpoints</h2>
         <div class="table-wrap">
           <table class="doc-table">
             <thead>
-              <tr><th>Method &amp; Path</th><th>Purpose</th></tr>
+              <tr><th>Method &amp; Path</th><th>Parameters / Body</th><th>Grant &amp; Purpose</th></tr>
             </thead>
             <tbody>
-              <tr><td><code>GET /</code></td><td>Live Bitemporal Console web UI.</td></tr>
-              <tr><td><code>GET /ready</code></td><td>Readiness probe.</td></tr>
-              <tr><td><code>POST /v1/append</code></td><td>Append one typed event (supports <code>expected_rev</code>, <code>expected_lsn</code>, <code>request_id</code>, <code>refs</code>).</td></tr>
-              <tr><td><code>POST /v1/append-batch</code></td><td>Atomic multi-event append with server-side <code>pin_latest</code> resolution.</td></tr>
-              <tr><td><code>GET /v1/entity?type=T&amp;key=K</code></td><td>Fetch latest committed revision of one entity.</td></tr>
-              <tr><td><code>GET /v1/history?type=T&amp;key=K</code></td><td>List all revisions of an entity in order.</td></tr>
-              <tr><td><code>GET /v1/reconstruct?known_at=L&amp;valid_at=MS</code></td><td>Reconstruct point-in-time state at <code>(known_at, valid_at)</code>.</td></tr>
-              <tr><td><code>GET /v1/graph?type=T&amp;key=K&amp;direction=out&amp;depth=2</code></td><td>Bidirectional graph walk with <code>ref_observations</code> drift detection.</td></tr>
-              <tr><td><code>GET /v1/catalog</code></td><td>Summary of entity types, schemas, and counts.</td></tr>
-              <tr><td><code>GET /v1/keys?type=T&amp;prefix=P&amp;limit=N</code></td><td>Prefix-filtered key listing for an entity type.</td></tr>
-              <tr><td><code>POST /v1/index/search</code></td><td>Keyword or vector similarity search across indexed records.</td></tr>
-              <tr><td><code>GET /v1/replay?from_lsn=N</code></td><td>Ordered NDJSON/JSON commit stream for projectors and consumers.</td></tr>
-              <tr><td><code>GET /v1/verify</code></td><td>Verify on-disk segment checksums (BLAKE2B-256).</td></tr>
-              <tr><td><code>POST /v1/checkpoint</code></td><td>Create a reconstruction checkpoint.</td></tr>
+              <tr>
+                <td><code>POST /v1/append</code></td>
+                <td>JSON: <code>schema</code>, <code>author</code>, <code>entity_type</code>, <code>key</code>; optional <code>payload</code>, <code>request_id</code>, <code>expected_rev</code>, <code>expected_lsn</code>, <code>commit_ts_ms</code>, <code>valid_from_ms</code>, <code>valid_to_ms</code>, <code>kind</code> (<code>live|tombstone|retract</code>), <code>retract_lsn</code>, <code>basis</code>, <code>refs</code>.</td>
+                <td><code>recollect:write</code> &mdash; Append one immutable frame; returns <code>200</code> committed receipt, <code>409</code> rejected, or <code>503</code> unresolved.</td>
+              </tr>
+              <tr>
+                <td><code>POST /v1/append-batch</code></td>
+                <td>JSON array <code>[...]</code> or <code>{"atomic": true|false, "events": [...]}</code>. Supports intra-batch <code>pin_latest: true</code> resolution.</td>
+                <td><code>recollect:write</code> &mdash; Commit bulk or atomic all-or-nothing multi-entity batches (returns <code>receipts</code> when atomic).</td>
+              </tr>
+              <tr>
+                <td><code>POST /v1/checkpoint</code></td>
+                <td>Optional query: <code>valid_at=MS</code>, <code>policy=reappear|suppress</code>.</td>
+                <td><code>recollect:checkpoint</code> + <code>recollect:write</code> &mdash; Save durable reconstruction checkpoint (<code>201 Created</code>).</td>
+              </tr>
+              <tr>
+                <td><code>GET /v1/checkpoints</code></td>
+                <td>Optional query: <code>stale=true</code>.</td>
+                <td><code>recollect:read</code> &mdash; List saved checkpoints on disk.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="reads-replay" class="doc-section">
+        <h2>2. Point-in-Time Reads &amp; Replay</h2>
+        <p>All read routes default to linearizable <code>ReadIndex</code> in Raft clusters and accept <code>stale=true</code> to allow local follower reads.</p>
+        <div class="table-wrap">
+          <table class="doc-table">
+            <thead>
+              <tr><th>Method &amp; Path</th><th>Query Parameters</th><th>Grant &amp; Purpose</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>GET /v1/entity</code></td>
+                <td><code>type=T&amp;key=K</code>; optional <code>known_at=L</code>, <code>valid_at=MS</code>, <code>policy=reappear|suppress</code>, <code>stale=true</code>.</td>
+                <td><code>recollect:read</code> &mdash; Fetch latest frame, or bitemporal reconstructed <code>row</code> when temporal params are supplied (<code>404</code> if absent).</td>
+              </tr>
+              <tr>
+                <td><code>GET /v1/history</code></td>
+                <td><code>type=T&amp;key=K</code>; optional <code>known_at=L</code>, <code>limit=N</code> (default 100), <code>stale=true</code>.</td>
+                <td><code>recollect:read</code> &mdash; Ordered revision history for one entity, optionally bounded by <code>known_at</code>.</td>
+              </tr>
+              <tr>
+                <td><code>GET /v1/reconstruct</code></td>
+                <td>Optional <code>known_at=L</code>, <code>valid_at=MS</code>, <code>policy=reappear|suppress</code>, <code>stale=true</code>.</td>
+                <td><code>recollect:read</code> &mdash; Full point-in-time snapshot with <code>canonical_hash</code>, <code>cache_source</code>, and <code>checkpoint_used</code>.</td>
+              </tr>
+              <tr>
+                <td><code>GET /v1/keys</code></td>
+                <td>Optional <code>type=T</code>, <code>prefix=P</code>, <code>limit=N</code> (default 100), <code>stale=true</code>.</td>
+                <td><code>recollect:read</code> &mdash; Prefix-filtered key listing with <code>latest_rev</code> and <code>latest_lsn</code>.</td>
+              </tr>
+              <tr>
+                <td><code>GET /v1/replay</code></td>
+                <td>Optional <code>after_lsn=N</code> (default 0), <code>limit=N</code> (default 1000), <code>format=ndjson</code> (or <code>follow=true</code>), <code>stale=true</code>.</td>
+                <td><code>recollect:read</code> &mdash; Ordered commit stream in JSON or NDJSON for downstream projectors and consumers.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="graph-search-vectors" class="doc-section">
+        <h2>3. Graph Walk, Secondary Index &amp; Vector Predicates</h2>
+        <div class="table-wrap">
+          <table class="doc-table">
+            <thead>
+              <tr><th>Method &amp; Path</th><th>Parameters / Body</th><th>Grant &amp; Purpose</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>GET /v1/catalog</code></td>
+                <td>Optional <code>known_at=L</code>, <code>valid_at=MS</code>, <code>policy=reappear|suppress</code>.</td>
+                <td><code>recollect:read</code> &mdash; Self-describing <code>entity_types</code>, scalar fields, <code>edge_kinds</code> triples, <code>indexed_fields</code>, and <code>vector_spaces</code>.</td>
+              </tr>
+              <tr>
+                <td><code>GET /v1/index</code></td>
+                <td>No params for stats; or <code>field=F&amp;value=V</code>, <code>q=TEXT</code>, <code>type=T</code>, <code>known_at=L</code>, <code>valid_at=MS</code>, <code>policy=...</code>, <code>include_payload=true</code>, <code>limit=N</code>.</td>
+                <td><code>recollect:read</code> &mdash; Secondary index stats, exact field lookup, or bitemporal keyword probe.</td>
+              </tr>
+              <tr>
+                <td><code>GET /v1/vectors</code></td>
+                <td>Optional <code>stale=true</code>.</td>
+                <td><code>recollect:read</code> &mdash; List off-Raft binary-quantized vector spaces (<code>model_id</code>, <code>dims</code>, <code>entry_count</code>, <code>indexed_up_to_lsn</code>).</td>
+              </tr>
+              <tr>
+                <td><code>POST /v1/vectors</code></td>
+                <td>JSON: <code>model_id</code>, <code>dims</code>, optional <code>indexed_up_to_lsn</code>, <code>entries</code> (<code>entity_type</code>, <code>key</code>, <code>rev</code>, <code>lsn</code>, <code>vector</code>, optional <code>field</code>, <code>stream</code>).</td>
+                <td><code>recollect:write</code> &mdash; Upsert embeddings into the local off-Raft vector index.</td>
+              </tr>
+              <tr>
+                <td><code>POST /v1/index/search</code></td>
+                <td>JSON: optional <code>q</code>, <code>model_id</code> + <code>vector</code>, <code>vector_field</code>, <code>entity_type</code>, <code>field</code>+<code>value</code>, <code>known_at</code>, <code>valid_at</code>, <code>policy</code>, <code>k</code>/<code>limit</code> (default 10), <code>include_payload</code>.</td>
+                <td><code>recollect:read</code> &mdash; Run <code>keyword</code>, <code>vector</code>, or <code>hybrid_rrf</code> prefiltered search over a bitemporal snapshot.</td>
+              </tr>
+              <tr>
+                <td><code>GET /v1/graph</code></td>
+                <td><code>type=T&amp;key=K</code>; optional <code>direction=out|in|both</code> (default <code>out</code>), <code>edge_kind=K1,K2</code>, <code>depth=N</code> (default 3), <code>limit=N</code>, <code>known_at</code>, <code>valid_at</code>, <code>policy</code>, <code>include_payload=true</code>.</td>
+                <td><code>recollect:read</code> &mdash; Traverse graph neighborhood and report <code>ref_observations</code> drift.</td>
+              </tr>
+              <tr>
+                <td><code>POST /v1/graph/expand</code></td>
+                <td>JSON: <code>type</code>, <code>key</code>; optional <code>direction</code> (default <code>both</code>), <code>edge_kinds</code> (array), <code>depth</code> (default 1), <code>limit</code>, <code>known_at</code>, <code>valid_at</code>, <code>policy</code>, <code>model_id</code> + <code>vector</code>, <code>vector_field</code>, <code>include_payload</code>.</td>
+                <td><code>recollect:read</code> &mdash; Iterative node expansion with optional semantic vector re-ranking and drift observations.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="health-raft-otel" class="doc-section">
+        <h2>4. Health, Integrity, Raft Control &amp; OpenTelemetry</h2>
+        <p>When <code>--admin-port</code> is configured, <code>/v1/verify</code>, <code>/v1/otel/*</code>, and <code>/v1/raft/*</code> are served exclusively on the admin listener (data listener returns <code>404</code>).</p>
+        <div class="table-wrap">
+          <table class="doc-table">
+            <thead>
+              <tr><th>Method &amp; Path</th><th>Parameters / Body</th><th>Grant &amp; Purpose</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>GET /</code></td><td>&mdash;</td><td>Public &mdash; Live Bitemporal Console HTML UI (static shell).</td></tr>
+              <tr><td><code>GET /health</code></td><td>&mdash;</td><td>Public &mdash; Liveness, lineage, stream, <code>committed_lsn</code>, <code>record_count</code>, and <code>disk_bytes</code>.</td></tr>
+              <tr><td><code>GET /ready</code></td><td>&mdash;</td><td>Public &mdash; Readiness probe (checks Raft quorum/leader availability in cluster mode).</td></tr>
+              <tr><td><code>GET /v1/verify</code></td><td>&mdash;</td><td><code>recollect:verify</code> &mdash; Verify all on-disk segments against BLAKE2B-256 digests.</td></tr>
+              <tr><td><code>GET /v1/otel/metrics</code></td><td>&mdash;</td><td><code>recollect:otel:read</code> &mdash; OpenTelemetry JSON metrics snapshot.</td></tr>
+              <tr><td><code>GET /v1/otel/traces</code></td><td>&mdash;</td><td><code>recollect:otel:read</code> &mdash; Recent OpenTelemetry trace spans.</td></tr>
+              <tr><td><code>GET /v1/raft/status</code></td><td>&mdash;</td><td><code>recollect:admin:read</code> &mdash; Role, leader, term, commit/applied index, WAL range, voters, learners, peers, and counters.</td></tr>
+              <tr><td><code>POST /v1/raft/transfer-leader</code></td><td>JSON: <code>{"target_id": N}</code>.</td><td><code>recollect:admin:operate</code> &mdash; Transfer Raft leadership to a specific voter ID.</td></tr>
+              <tr><td><code>POST /v1/raft/drain</code></td><td>Optional JSON: <code>{"timeout_ms": 0..60000}</code>.</td><td><code>recollect:admin:operate</code> &mdash; Drain in-flight work and step down before shutdown.</td></tr>
+              <tr><td><code>POST /v1/raft/snapshot</code></td><td>Empty or <code>{}</code>.</td><td><code>recollect:admin:operate</code> &mdash; Trigger Raft snapshot export and WAL compaction.</td></tr>
+              <tr><td><code>POST /v1/raft/conf-change</code></td><td>JSON: <code>action</code> (<code>add_learner|add_voter|remove_node</code>), <code>node_id</code>, optional <code>host</code>, <code>raft_port</code>.</td><td><code>recollect:admin:membership</code> &mdash; Propose cluster membership change (<code>409</code> if one is in flight).</td></tr>
+              <tr><td><code>POST /v1/raft/faults</code></td><td>JSON: <code>reset</code>, <code>blocked_peers</code>, <code>drop_pct</code>, <code>dup_pct</code>, <code>delay_ms</code>, <code>paused</code>.</td><td><code>recollect:admin:faults</code> &mdash; Inject/clear network faults (requires <code>--raft-fault-api</code>, else <code>403</code>).</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="status-codes" class="doc-section">
+        <h2>5. HTTP Status Codes</h2>
+        <div class="table-wrap">
+          <table class="doc-table">
+            <thead>
+              <tr><th>Code</th><th>Meaning</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>200 OK</code> / <code>201 Created</code></td><td>Request succeeded (<code>201</code> on <code>POST /v1/checkpoint</code>).</td></tr>
+              <tr><td><code>400 Bad Request</code></td><td>Missing or invalid query/JSON field, malformed vector/policy, or invalid <code>refs</code> combination.</td></tr>
+              <tr><td><code>401 Unauthorized</code></td><td>Missing, malformed, expired, or invalid Bearer JWT when <code>--auth-mode</code> is enabled.</td></tr>
+              <tr><td><code>403 Forbidden</code></td><td>Authenticated token lacks required grant(s), or <code>/v1/raft/faults</code> is disabled.</td></tr>
+              <tr><td><code>404 Not Found</code></td><td>Entity not found at requested time, unknown path, or admin route requested on data listener.</td></tr>
+              <tr><td><code>405 Method Not Allowed</code></td><td>Unsupported HTTP method on a valid route.</td></tr>
+              <tr><td><code>409 Conflict</code></td><td>CAS guard mismatch (<code>expected_rev</code>/<code>expected_lsn</code>), atomic batch rejection, or concurrent Raft conf-change.</td></tr>
+              <tr><td><code>503 Service Unavailable</code></td><td>Unresolved Raft write/read timeout (safe to retry with same <code>request_id</code>) or <code>--max-connections</code> backpressure.</td></tr>
             </tbody>
           </table>
         </div>
       </section>
 
       <section id="cli-flags" class="doc-section">
-        <h2><code>recollectd</code> CLI Flags</h2>
+        <h2>6. <code>recollectd</code> CLI Flags</h2>
         <div class="table-wrap">
           <table class="doc-table">
             <thead>
-              <tr><th>Flag</th><th>Description</th></tr>
+              <tr><th>Flag</th><th>Default</th><th>Description</th></tr>
             </thead>
             <tbody>
-              <tr><td><code>--dir PATH</code></td><td>Data directory for segments, WAL, and checkpoints.</td></tr>
-              <tr><td><code>--port N</code></td><td>HTTP listen port (use <code>0</code> for ephemeral port with <code>--endpoint-file</code>).</td></tr>
-              <tr><td><code>--admin-port N</code></td><td>Optional separate listener for admin and verification endpoints.</td></tr>
-              <tr><td><code>--auth-mode dev-hs256</code></td><td>Enable UF-compatible HS256 bearer grants verification (reads <code>UF_SECRET</code>).</td></tr>
-              <tr><td><code>--raft-id N</code> / <code>--raft-peers</code> / <code>--raft-lineage</code></td><td>Configure embedded <code>tikv/raft-rs</code> multi-node consensus.</td></tr>
-              <tr><td><code>--endpoint-file PATH</code></td><td>Atomically publish bound address JSON (used by UF embedded mode).</td></tr>
-              <tr><td><code>--lifeline PATH</code> / <code>--idle-shutdown-ms N</code></td><td>Unix-socket lifeline and idle grace shutdown for embedded mode.</td></tr>
+              <tr><td><code>--host ADDRESS</code> / <code>--port N</code></td><td><code>127.0.0.1</code> / <code>7420</code></td><td>HTTP data listener host and port (use <code>0</code> for ephemeral port with <code>--endpoint-file</code>).</td></tr>
+              <tr><td><code>--dir PATH</code> / <code>--stream NAME</code></td><td><code>./recollect-data</code> / <code>uf.events</code></td><td>Data directory for segments/WAL/checkpoints/vectors and logical stream identifier.</td></tr>
+              <tr><td><code>--max-bytes N</code> / <code>--max-segment-bytes N</code></td><td>Unbounded</td><td>Store capacity cap and segment rolling threshold in bytes.</td></tr>
+              <tr><td><code>--max-retry-entries N</code></td><td><code>100000</code></td><td>Max in-memory <code>request_id</code> deduplication entries (<code>0</code> = unlimited).</td></tr>
+              <tr><td><code>--max-connections N</code></td><td><code>128</code></td><td>Max concurrent HTTP connections before <code>503</code> backpressure.</td></tr>
+              <tr><td><code>--checkpoint-every N</code> / <code>--keep-checkpoints K</code></td><td><code>0</code> (off) / <code>3</code></td><td>Auto-save a durable checkpoint every <code>N</code> committed LSNs and retain the newest <code>K</code>.</td></tr>
+              <tr><td><code>--admin-host ADDRESS</code> / <code>--admin-port N</code></td><td><code>127.0.0.1</code> / off</td><td>Separate admin listener for <code>/v1/raft/*</code>, <code>/v1/otel/*</code>, and <code>/v1/verify</code>.</td></tr>
+              <tr><td><code>--auth-mode MODE</code> / <code>--auth-secret SECRET</code></td><td><code>off</code> / <code>UF_SECRET</code></td><td>Enable <code>dev-hs256</code> bearer JWT verification (secret &ge; 32 bytes).</td></tr>
+              <tr><td><code>--auth-issuer ISS</code> / <code>--auth-audience AUD</code></td><td><code>uf-local</code> / <code>recollect</code></td><td>Expected JWT <code>iss</code> and <code>aud</code> claims.</td></tr>
+              <tr><td><code>--auth-stream-grant GRANT</code></td><td>None</td><td>Optional extra grant required on all data routes.</td></tr>
+              <tr><td><code>--raft-id ID|auto</code> / <code>--raft-port N</code></td><td>off / <code>7520</code></td><td>Enable Raft consensus mode (<code>auto</code> derives node ID from Kubernetes StatefulSet <code>HOSTNAME</code> ordinal + 1).</td></tr>
+              <tr><td><code>--raft-peers LIST</code> / <code>--raft-lineage NAME</code></td><td>&mdash;</td><td>Comma-separated <code>id@host:port</code> ensemble and cluster-wide shared lineage.</td></tr>
+              <tr><td><code>--raft-compact-after N</code> / <code>--drain-ms MS</code></td><td>off / <code>1500</code></td><td>WAL compaction threshold and graceful leader step-down drain timeout on SIGTERM/SIGINT.</td></tr>
+              <tr><td><code>--raft-tick-ms</code> / <code>--raft-election-ticks</code> / <code>--raft-heartbeat-ticks</code></td><td><code>50</code> / <code>10</code> / <code>2</code></td><td>Raft logical tick, election timeout, and heartbeat interval tuning.</td></tr>
+              <tr><td><code>--raft-write-timeout-ms</code> / <code>--raft-read-timeout-ms</code></td><td><code>3000</code> / <code>2000</code></td><td>Proposal commit and linearizable <code>ReadIndex</code> timeouts in milliseconds.</td></tr>
+              <tr><td><code>--raft-fault-api</code></td><td><code>false</code></td><td>Opt-in flag enabling live fault injection at <code>POST /v1/raft/faults</code>.</td></tr>
+              <tr><td><code>--otel-endpoint URL</code> / <code>--otel-interval-ms MS</code></td><td><code>OTEL_EXPORTER_OTLP_ENDPOINT</code> / <code>5000</code></td><td>OTLP/HTTP push endpoint and export interval.</td></tr>
+              <tr><td><code>--endpoint-file PATH</code> / <code>--lifeline PATH</code> / <code>--idle-shutdown-ms MS</code></td><td>off / off / <code>5000</code></td><td>Embedded-mode bound address publication, Unix-socket lifeline, and idle grace shutdown.</td></tr>
             </tbody>
           </table>
         </div>
       </section>
-
 
       <nav class="page-pager" aria-label="Guide pagination">
         <a class="pager-link" href="kubernetes.html">
@@ -201,8 +351,12 @@
     <aside class="on-this-page" aria-label="On this page">
       <p class="toc-heading">On This Page</p>
       <ul class="toc-list">
-        <li><a class="toc-link" href="#http-api">HTTP API Endpoints</a></li>
-        <li><a class="toc-link" href="#cli-flags">recollectd CLI Flags</a></li>
+        <li><a class="toc-link" href="#writes-checkpoints">1. Writes &amp; Checkpoints</a></li>
+        <li><a class="toc-link" href="#reads-replay">2. Reads &amp; Replay</a></li>
+        <li><a class="toc-link" href="#graph-search-vectors">3. Graph &amp; Vectors</a></li>
+        <li><a class="toc-link" href="#health-raft-otel">4. Health, Raft &amp; OTel</a></li>
+        <li><a class="toc-link" href="#status-codes">5. Status Codes</a></li>
+        <li><a class="toc-link" href="#cli-flags">6. CLI Flags</a></li>
       </ul>
     </aside>
   </div>

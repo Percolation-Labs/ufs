@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Entity Graphs & Drift &mdash; UFS (Recollect) Docs</title>
-  <meta name="description" content="Link entities with server-pinned refs, traverse neighborhoods with /v1/graph, and detect upstream changes automatically.">
+  <title>Entity Graphs, Search &amp; Drift &mdash; UFS (Recollect) Docs</title>
+  <meta name="description" content="Link entities with server-pinned refs, orient with /v1/catalog, query secondary indexes and off-Raft vector predicates, and traverse neighborhoods with drift detection.">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -134,53 +134,161 @@
     <main id="main" class="main-content">
       <header class="page-head">
         <p class="page-breadcrumb">Core Guides</p>
-        <h1>Entity Graphs &amp; Drift Detection</h1>
-        <p class="page-lead">Pin typed references between entities, traverse bidirectional neighborhoods, and observe upstream drift automatically.</p>
+        <h1>Entity Graphs, Search &amp; Drift Detection</h1>
+        <p class="page-lead">Pin typed references between entities, orient with self-describing catalogs, enter the graph via keyword or vector predicates, expand neighborhoods iteratively, and observe upstream drift automatically.</p>
       </header>
 
       <section id="pinned-refs" class="doc-section">
         <h2>1. Link Entities with Pinned References</h2>
-        <p>Any event can declare typed outgoing <code>refs</code> pointing to other entities. Setting <code>"pin_latest": true</code> tells Recollect to resolve and record the target's exact current revision atomically on the server:</p>
+        <p>Any event can declare typed outgoing <code>refs</code> pointing to other entities (even across streams via <code>target_stream</code>). Either set <code>"pin_latest": true</code> so the server resolves and pins the target's exact current revision atomically, or supply an explicit positive <code>target_rev</code>:</p>
 
         <div class="code-block">
           <div class="code-header">
-            <span class="code-label"><span>Policy pinning the current revision of service/billing</span><span class="code-lang">json</span></span>
+            <span class="code-label"><span>Policy pinning service/billing and citing an explicit runbook revision</span><span class="code-lang">json</span></span>
           </div>
 <pre><code>{
+  <span class="tok-str">"request_id"</span>: <span class="tok-str">"pol-sla-1"</span>,
   <span class="tok-str">"schema"</span>: <span class="tok-str">"pol@1"</span>,
   <span class="tok-str">"author"</span>: <span class="tok-str">"ops:alice"</span>,
   <span class="tok-str">"entity_type"</span>: <span class="tok-str">"policy"</span>,
   <span class="tok-str">"key"</span>: <span class="tok-str">"sla"</span>,
-  <span class="tok-str">"payload"</span>: { <span class="tok-str">"ms"</span>: <span class="tok-num">50</span> },
+  <span class="tok-str">"payload"</span>: { <span class="tok-str">"ms"</span>: <span class="tok-num">50</span>, <span class="tok-str">"summary"</span>: <span class="tok-str">"Latency budget for billing settlement"</span> },
   <span class="tok-str">"refs"</span>: [
     {
       <span class="tok-str">"edge_kind"</span>: <span class="tok-str">"governs"</span>,
       <span class="tok-str">"target_type"</span>: <span class="tok-str">"service"</span>,
       <span class="tok-str">"target_key"</span>: <span class="tok-str">"billing"</span>,
       <span class="tok-str">"pin_latest"</span>: <span class="tok-kw">true</span>
+    },
+    {
+      <span class="tok-str">"edge_kind"</span>: <span class="tok-str">"documented_by"</span>,
+      <span class="tok-str">"target_type"</span>: <span class="tok-str">"runbook"</span>,
+      <span class="tok-str">"target_key"</span>: <span class="tok-str">"payments-oncall"</span>,
+      <span class="tok-str">"target_rev"</span>: <span class="tok-num">3</span>
     }
   ]
 }</code></pre>
         </div>
+        <p>Supplying both <code>pin_latest: true</code> and <code>target_rev</code> on the same edge is rejected with <code>400 Bad Request</code>.</p>
       </section>
 
-      <section id="walk-and-drift" class="doc-section">
-        <h2>2. Traverse the Graph &amp; Detect Drift</h2>
-        <p>Use <code>GET /v1/graph</code> to walk outgoing, incoming, or bidirectional neighborhoods up to a chosen depth. When a pinned target has moved to a newer revision or been retracted, Recollect reports it explicitly in <code>ref_observations</code>:</p>
+      <section id="orient-index" class="doc-section">
+        <h2>2. Orient &amp; Probe (<code>/v1/catalog</code>, <code>/v1/keys</code> &amp; <code>/v1/index</code>)</h2>
+        <p>AI agents and services can orient over an unfamiliar store without hardcoded schemas using three read endpoints &mdash; all accepting optional <code>known_at</code>, <code>valid_at</code>, and <code>policy</code> parameters:</p>
 
         <div class="code-block">
           <div class="code-header">
-            <span class="code-label"><span>Walk outgoing refs from policy/sla</span><span class="code-lang">sh</span></span>
+            <span class="code-label"><span>Inspect entity types, edge triples, keys, and secondary index</span><span class="code-lang">sh</span></span>
           </div>
-<pre><code>curl -sS 'http://127.0.0.1:7420/v1/graph?type=policy&amp;key=sla&amp;direction=out&amp;depth=2&amp;include_payload=true'</code></pre>
+<pre><code><span class="tok-cm"># 1. Self-describing catalog (entity_types, scalar fields, edge_kinds, indexed_fields, vector_spaces):</span>
+curl -sS 'http://127.0.0.1:7420/v1/catalog'
+
+<span class="tok-cm"># 2. Prefix-filtered key inventory:</span>
+curl -sS 'http://127.0.0.1:7420/v1/keys?type=service&amp;prefix=bill&amp;limit=50'
+
+<span class="tok-cm"># 3. Secondary index stats (no query params):</span>
+curl -sS 'http://127.0.0.1:7420/v1/index'
+
+<span class="tok-cm"># 4. Exact live field lookup:</span>
+curl -sS 'http://127.0.0.1:7420/v1/index?type=service&amp;field=owner&amp;value=payments&amp;limit=25'
+
+<span class="tok-cm"># 5. Bitemporal keyword search with optional payloads:</span>
+curl -sS 'http://127.0.0.1:7420/v1/index?q=settlement&amp;known_at=10&amp;include_payload=true&amp;limit=20'</code></pre>
         </div>
+      </section>
+
+      <section id="vector-search" class="doc-section">
+        <h2>3. Off-Raft Vector Predicates &amp; Hybrid Search (<code>/v1/vectors</code> &amp; <code>/v1/index/search</code>)</h2>
+        <p>Recollect treats vector similarity as a lightweight <strong>entry-point predicate</strong> into iterative graph walks rather than a separate vector database. Embeddings live off-Raft in 1-bit binary-quantized spaces keyed by <code>(model_id, dims)</code> and bound to each entity's <code>(entity_type, key, rev, lsn)</code>:</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Upsert embeddings and inspect vector spaces</span><span class="code-lang">sh</span></span>
+          </div>
+<pre><code><span class="tok-cm"># Upsert vectors tied to exact committed (rev, lsn) frames:</span>
+curl -sS -X POST 'http://127.0.0.1:7420/v1/vectors' \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model_id": "text-embedding-004",
+    "dims": 4,
+    "indexed_up_to_lsn": 2,
+    "entries": [
+      {
+        "entity_type": "policy",
+        "key": "sla",
+        "rev": 1,
+        "lsn": 2,
+        "field": "summary",
+        "vector": [0.82, -0.14, 0.41, 0.37]
+      }
+    ]
+  }'
+
+<span class="tok-cm"># List registered vector spaces and entry counts:</span>
+curl -sS 'http://127.0.0.1:7420/v1/vectors'</code></pre>
+        </div>
+
+        <p><code>POST /v1/index/search</code> supports three modes automatically depending on which predicates you supply: <code>keyword</code> (<code>q</code> only), <code>vector</code> (<code>vector</code> + <code>model_id</code>), or <code>hybrid_rrf</code> (both <code>q</code> and <code>vector</code> fused with Reciprocal Rank Fusion). Bitemporal prefiltering (<code>known_at</code>, <code>valid_at</code>, <code>entity_type</code>, <code>field</code>+<code>value</code>) always runs against the exact reconstructed snapshot first, and responses report <code>unindexed_tail_count</code> if newer commits have not been embedded yet:</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Keyword, vector, and hybrid RRF search with bitemporal prefiltering</span><span class="code-lang">sh</span></span>
+          </div>
+<pre><code><span class="tok-cm"># Keyword search:</span>
+curl -sS -X POST 'http://127.0.0.1:7420/v1/index/search' \
+  -H 'Content-Type: application/json' \
+  -d '{"q": "billing", "entity_type": "policy", "k": 10, "include_payload": true}'
+
+<span class="tok-cm"># Hybrid RRF (keyword + vector + exact field prefilter):</span>
+curl -sS -X POST 'http://127.0.0.1:7420/v1/index/search' \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "q": "settlement latency",
+    "model_id": "text-embedding-004",
+    "vector": [0.80, -0.10, 0.45, 0.35],
+    "vector_field": "summary",
+    "entity_type": "policy",
+    "k": 5,
+    "include_payload": true
+  }'</code></pre>
+        </div>
+      </section>
+
+      <section id="walk-and-drift" class="doc-section">
+        <h2>4. Traverse the Graph, Re-Rank Neighbors &amp; Detect Drift</h2>
+        <p>Once you have seed nodes, walk outgoing (<code>out</code>), incoming (<code>in</code>), or bidirectional (<code>both</code>) edges with <code>GET /v1/graph</code> or the richer JSON endpoint <code>POST /v1/graph/expand</code> (which defaults to <code>direction: "both"</code>, <code>depth: 1</code> and optionally re-ranks expanded neighbors against a query <code>vector</code>):</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>GET /v1/graph walk and POST /v1/graph/expand with vector re-ranking</span><span class="code-lang">sh</span></span>
+          </div>
+<pre><code><span class="tok-cm"># GET graph walk filtered by edge_kind:</span>
+curl -sS 'http://127.0.0.1:7420/v1/graph?type=policy&amp;key=sla&amp;direction=out&amp;edge_kind=governs,documented_by&amp;depth=2&amp;include_payload=true'
+
+<span class="tok-cm"># POST 1-hop bidirectional expand with edge filter and semantic re-ranking:</span>
+curl -sS -X POST 'http://127.0.0.1:7420/v1/graph/expand' \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "type": "service",
+    "key": "billing",
+    "direction": "both",
+    "edge_kinds": ["governs", "depends_on"],
+    "depth": 2,
+    "limit": 25,
+    "model_id": "text-embedding-004",
+    "vector": [0.80, -0.10, 0.45, 0.35],
+    "include_payload": true
+  }'</code></pre>
+        </div>
+
+        <p>Whenever a pinned target has moved to a newer revision or been retracted since the edge was written, both endpoints report it explicitly in <code>ref_observations</code>:</p>
         <div class="table-wrap">
           <table class="doc-table">
             <thead>
               <tr><th>Observation</th><th>Meaning</th></tr>
             </thead>
             <tbody>
-              <tr><td><code>changed</code></td><td>The target entity has a newer revision than the one pinned when this edge was written.</td></tr>
+              <tr><td><code>changed</code></td><td>The target entity has a newer revision (<code>current_rev</code>) than the one pinned (<code>cited_rev</code>) when this edge was written.</td></tr>
               <tr><td><code>retracted</code></td><td>The target entity was retracted after this edge pinned it.</td></tr>
               <tr><td><code>unavailable</code></td><td>The pinned target revision is missing or inaccessible.</td></tr>
               <tr><td><code>outside_coverage</code></td><td>The target falls outside the requested time window or retention boundary.</td></tr>
@@ -199,29 +307,10 @@
             </svg>
           </summary>
           <div class="concept-body">
-            
-<p>UFS stays strictly neutral: it tells callers <em>what</em> changed since a reference was pinned, without guessing <em>what that means</em> for your application. For example, <a href="https://percolation-labs.github.io/ufd/">UFD</a> treats drift on an agent's pinned tool schema as fail-closed (<code>ontology_drift</code>), whereas a reporting dashboard may simply display a "stale reference" badge.</p>
-
+            <p>UFS stays strictly neutral: it tells callers <em>what</em> changed since a reference was pinned, without guessing <em>what that means</em> for your application. For example, <a href="https://percolation-labs.github.io/ufd/">UFD</a> treats drift on an agent's pinned tool schema as fail-closed (<code>ontology_drift</code>), whereas a reporting dashboard may simply display a "stale reference" badge.</p>
           </div>
         </details>
       </section>
-
-      <section id="catalog-search" class="doc-section">
-        <h2>3. Orient &amp; Search (<code>/v1/catalog</code> &amp; <code>/v1/index/search</code>)</h2>
-        <p>Before walking a graph, callers and AI agents can discover entity types with <code>GET /v1/catalog</code>, list keys with <code>GET /v1/keys</code>, or search by keyword / vector similarity with <code>POST /v1/index/search</code>:</p>
-
-        <div class="code-block">
-          <div class="code-header">
-            <span class="code-label"><span>Discover types, keys, and search entries</span><span class="code-lang">sh</span></span>
-          </div>
-<pre><code>curl -sS 'http://127.0.0.1:7420/v1/catalog'
-curl -sS 'http://127.0.0.1:7420/v1/keys?type=service&amp;limit=50'
-curl -sS -X POST 'http://127.0.0.1:7420/v1/index/search' \
-  -H 'Content-Type: application/json' \
-  -d '{"query":"billing","limit":10}'</code></pre>
-        </div>
-      </section>
-
 
       <nav class="page-pager" aria-label="Guide pagination">
         <a class="pager-link" href="bitemporal.html">
@@ -239,8 +328,9 @@ curl -sS -X POST 'http://127.0.0.1:7420/v1/index/search' \
       <p class="toc-heading">On This Page</p>
       <ul class="toc-list">
         <li><a class="toc-link" href="#pinned-refs">1. Pinned References</a></li>
-        <li><a class="toc-link" href="#walk-and-drift">2. Walk & Drift</a></li>
-        <li><a class="toc-link" href="#catalog-search">3. Catalog & Search</a></li>
+        <li><a class="toc-link" href="#orient-index">2. Catalog &amp; Index</a></li>
+        <li><a class="toc-link" href="#vector-search">3. Vector &amp; Hybrid Search</a></li>
+        <li><a class="toc-link" href="#walk-and-drift">4. Expand &amp; Drift</a></li>
       </ul>
     </aside>
   </div>
