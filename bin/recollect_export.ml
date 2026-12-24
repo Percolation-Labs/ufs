@@ -60,6 +60,8 @@ let () =
     "recollect_export --dir STORE --output DIR [--format ndjson|arrow] [--backup-drill --restore-to DIR]";
   if !dir = "" || !output = "" then (prerr_endline "--dir and --output are required"; exit 2);
   if !backup_drill then run_backup_drill !dir !output !restore_to !max_segs !max_bytes
+  else if !restore_to <> None || !max_segs <> None || !max_bytes <> None then (
+    prerr_endline "--restore-to and --retention-* require --backup-drill"; exit 2)
   else
     let format =
       match !format with

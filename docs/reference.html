@@ -155,16 +155,16 @@
               <tr><td><code>POST /v1/append-batch</code></td><td>Atomic multi-event append with server-side <code>pin_latest</code> resolution.</td></tr>
               <tr><td><code>GET /v1/entity?type=T&amp;key=K</code></td><td>Fetch latest committed revision of one entity.</td></tr>
               <tr><td><code>GET /v1/history?type=T&amp;key=K</code></td><td>List all revisions of an entity in order.</td></tr>
-              <tr><td><code>GET /v1/reconstruct?known_at=L&amp;valid_at=MS</code></td><td>Reconstruct point-in-time state at <code>(known_at, valid_at)</code>.</td></tr>
+              <tr><td><code>GET /v1/reconstruct?known_at=L&amp;valid_at=MS</code></td><td>Reconstruct point-in-time state at <code>(known_at, valid_at)</code> (returns <code>410 Gone</code> if below persisted <code>min_retained_lsn</code>).</td></tr>
               <tr><td><code>GET /v1/graph?type=T&amp;key=K&amp;direction=out&amp;depth=2</code></td><td>Bidirectional graph walk with <code>ref_observations</code> drift detection.</td></tr>
               <tr><td><code>POST /v1/semantic/join</code></td><td>Bounded set-to-set semantic projection (<code>L &#x22C8;<sub>c</sub> R</code>) with mandatory <code>budget</code>, pluggable Jev/HTTP or lexical judge, and optional atomic bitemporal <code>sink</code>.</td></tr>
               <tr><td><code>POST /v1/semantic/expand</code></td><td>Bounded semi-naive semantic graph expansion across waves with optional <code>policies</code> projection, whole-path confirmation, and FIFO resumable <code>deferred</code> frontier.</td></tr>
               <tr><td><code>GET /v1/catalog</code></td><td>Summary of entity types, schemas, and counts.</td></tr>
               <tr><td><code>GET /v1/keys?type=T&amp;prefix=P&amp;limit=N</code></td><td>Prefix-filtered key listing for an entity type.</td></tr>
               <tr><td><code>POST /v1/index/search</code></td><td>Keyword or vector similarity search across indexed records.</td></tr>
-              <tr><td><code>GET /v1/replay?from_lsn=N</code></td><td>Ordered NDJSON/JSON commit stream for projectors and consumers.</td></tr>
+              <tr><td><code>GET /v1/replay?after_lsn=N&amp;limit=K</code></td><td>Ordered NDJSON/JSON commit stream after LSN <code>N</code> for projectors and consumers.</td></tr>
               <tr><td><code>GET /v1/verify</code></td><td>Verify on-disk segment checksums (BLAKE2B-256).</td></tr>
-              <tr><td><code>POST /v1/checkpoint</code></td><td>Create a reconstruction checkpoint.</td></tr>
+              <tr><td><code>POST /v1/checkpoint</code></td><td>Create a reconstruction checkpoint (returns <code>201 Created</code>).</td></tr>
             </tbody>
           </table>
         </div>
@@ -181,8 +181,11 @@
               <tr><td><code>--dir PATH</code></td><td>Data directory for segments, WAL, and checkpoints.</td></tr>
               <tr><td><code>--port N</code></td><td>HTTP listen port (use <code>0</code> for ephemeral port with <code>--endpoint-file</code>).</td></tr>
               <tr><td><code>--admin-port N</code></td><td>Optional separate listener for admin and verification endpoints.</td></tr>
-              <tr><td><code>--auth-mode dev-hs256</code></td><td>Enable UF-compatible HS256 bearer grants verification (reads <code>UF_SECRET</code>).</td></tr>
+              <tr><td><code>--auth-mode off|dev-hs256|oidc-jwks</code></td><td>Enable UF-compatible bearer grants: HS256 (<code>UF_SECRET</code>) or asymmetric OIDC <code>RS256</code> via <code>--auth-jwks-url</code>.</td></tr>
+              <tr><td><code>--auth-jwks-url</code> / <code>--auth-revocation-url</code> / <code>--auth-bind-author</code></td><td>OIDC JWKS endpoint/file with automatic <code>kid</code> rollover, fail-closed live revocation list, and <code>author == sub</code> write provenance enforcement.</td></tr>
               <tr><td><code>--raft-id N</code> / <code>--raft-peers</code> / <code>--raft-lineage</code></td><td>Configure embedded <code>tikv/raft-rs</code> multi-node consensus.</td></tr>
+              <tr><td><code>--raft-tls-ca</code> / <code>--raft-tls-cert</code> / <code>--raft-tls-key</code></td><td>Enable in-binary mutual X.509 mTLS with SPIFFE SAN (<code>lineage</code> + <code>node_id</code>) validation, ephemeral DH, and ChaCha20+HMAC-SHA256 peer framing on <code>:7520</code>.</td></tr>
+              <tr><td><code>recollect_export --backup-drill --restore-to DIR</code></td><td>Create a BLAKE2B-sealed backup bundle (segments + active tail + checkpoint), run a point-in-time restore drill preserving <code>Omitted</code> erasures, and optionally compute safe retention plans (<code>--retention-max-segments</code> / <code>--retention-max-bytes</code>).</td></tr>
               <tr><td><code>--endpoint-file PATH</code></td><td>Atomically publish bound address JSON (used by UF embedded mode).</td></tr>
               <tr><td><code>--lifeline PATH</code> / <code>--idle-shutdown-ms N</code></td><td>Unix-socket lifeline and idle grace shutdown for embedded mode.</td></tr>
               <tr><td><code>--hot-segments N</code></td><td>Opt-in 5M+ tiered storage: keep newest <code>N</code> segments hot in RAM and evict older sealed segments to disk (default: all hot for sub-1M).</td></tr>
