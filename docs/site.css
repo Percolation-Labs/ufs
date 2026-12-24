@@ -160,7 +160,7 @@ pre code {
   position: sticky;
   top: 0;
   z-index: 100;
-  height: var(--header-h);
+  height: 60px;
   background: color-mix(in srgb, var(--bg) 88%, transparent);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
@@ -172,9 +172,9 @@ pre code {
   height: 100%;
   margin: 0 auto;
   padding: 0 24px;
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: space-between;
   gap: 16px;
 }
 
@@ -183,6 +183,7 @@ pre code {
   align-items: center;
   gap: 12px;
   min-width: 0;
+  justify-self: start;
 }
 
 .mobile-menu-btn {
@@ -240,11 +241,12 @@ pre code {
 .eco-switcher {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
   padding: 3px;
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: 999px;
+  justify-self: center;
 }
 
 .eco-pill {
@@ -254,8 +256,8 @@ pre code {
   padding: 4px 12px;
   border-radius: 999px;
   font-family: var(--font-mono);
-  font-size: 0.78rem;
-  font-weight: 500;
+  font-size: 12px;
+  font-weight: 600;
   color: var(--muted);
   text-decoration: none;
   transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
@@ -280,20 +282,21 @@ pre code {
 .header-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  justify-self: end;
 }
 
 .header-link {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 36px;
-  padding: 0 12px;
+  gap: 7px;
+  height: 34px;
+  padding: 0 11px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--ink);
-  font-size: 0.84rem;
+  font-size: 13px;
   font-weight: 500;
   text-decoration: none;
   transition: border-color 150ms ease, background-color 150ms ease;
@@ -309,8 +312,10 @@ pre code {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  flex-shrink: 0;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface);
