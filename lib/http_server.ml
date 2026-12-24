@@ -49,7 +49,7 @@ let handle_request_with ?backend ?(auth = Grant_auth.off) ?(surface = Grant_auth
   Otel.with_request_headers req.headers (fun () ->
   match Grant_auth.authorize auth ~surface req with
   | Error resp -> resp
-  | Ok _ ->
+  | Ok actor ->
   let backend = Option.value backend ~default:(Http_types.local_backend store) in
   if String.starts_with ~prefix:"/v1/raft/" req.path then
     match backend.raft_admin req with
@@ -96,6 +96,8 @@ let handle_request_with ?backend ?(auth = Grant_auth.off) ?(surface = Grant_auth
       Http_vector.handle_vectors_upsert vecs ~default_stream req
   | "GET", "/v1/graph" -> guarded_read backend req (fun s -> handle_graph ~cache:(cache_for s) s req)
   | "POST", "/v1/graph/expand" -> guarded_read backend req (fun s -> Http_vector.handle_graph_expand ~cache:(cache_for s) (vectors_for s) s req)
+  | "POST", "/v1/semantic/join" -> guarded_read backend req (fun s -> Http_semantic.handle_semantic_join ~cache:(cache_for s) ?actor backend s req)
+  | "POST", "/v1/semantic/expand" -> guarded_read backend req (fun s -> Http_semantic.handle_semantic_expand ~cache:(cache_for s) ?actor backend s req)
   | "GET", "/v1/checkpoints" -> guarded_read backend req handle_checkpoints_list
   | "POST", "/v1/checkpoint" -> guarded_read backend req (fun s -> handle_checkpoint_save s req)
   | "GET", "/v1/history" -> guarded_read backend req (fun s -> handle_history s req)
@@ -105,7 +107,8 @@ let handle_request_with ?backend ?(auth = Grant_auth.off) ?(surface = Grant_auth
   | _, ("/" | "/health" | "/ready" | "/v1/otel/metrics" | "/v1/otel/traces"
        | "/v1/append" | "/v1/append-batch" | "/v1/entity"
        | "/v1/keys" | "/v1/catalog" | "/v1/index" | "/v1/index/search" | "/v1/vectors"
-       | "/v1/graph" | "/v1/graph/expand" | "/v1/checkpoints" | "/v1/checkpoint"
+       | "/v1/graph" | "/v1/graph/expand" | "/v1/semantic/join" | "/v1/semantic/expand"
+       | "/v1/checkpoints" | "/v1/checkpoint"
        | "/v1/history" | "/v1/reconstruct" | "/v1/replay" | "/v1/verify") ->
       method_not_allowed ()
   | _ -> not_found ())

@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Semantic Joins & Expansion &mdash; UFS (Recollect) Docs</title>
+  <meta name="description" content="Run bounded semantic set projections and iterated graph expansion over bitemporal UFS snapshots using a fast typed decision model (Jev) under a mandatory budget.">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;700;750&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+  <script>
+    (function () {
+      try {
+        if (localStorage.getItem('percolation-labs-theme') === 'dark') {
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="header-left">
+        <button
+          id="mobile-menu-btn"
+          class="icon-btn mobile-menu-btn"
+          type="button"
+          aria-label="Toggle navigation menu"
+          aria-controls="sidebar-toc"
+          aria-expanded="false"
+        >
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <path d="M3 5.5h14M3 10h14M3 14.5h14" stroke-linecap="round"/>
+          </svg>
+        </button>
+
+        <a class="brand" href="index.html">
+          <span class="brand-name">
+            <span class="brand-text-full">Percolation Labs</span>
+            <span class="brand-tag">UFS</span>
+          </span>
+        </a>
+      </div>
+
+      <nav class="suite-nav" aria-label="Percolation Labs documentation suite">
+        <a class="suite-pill" href="https://percolation-labs.github.io/uf/">UF</a>
+        <a class="suite-pill is-active" href="https://percolation-labs.github.io/ufs/" aria-current="page">UFS</a>
+        <a class="suite-pill" href="https://percolation-labs.github.io/ufd/">UFD</a>
+      </nav>
+
+      <div class="header-right">
+        <a
+          class="icon-btn"
+          href="https://github.com/Percolation-Labs/ufs"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="View UFS on GitHub"
+        >
+          <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" clip-rule="evenodd" d="M10 1.8a8.2 8.2 0 0 0-2.59 15.98c.41.08.56-.18.56-.4v-1.42c-2.28.5-2.76-1.1-2.76-1.1-.37-.95-.91-1.2-.91-1.2-.75-.51.06-.5.06-.5.83.06 1.26.85 1.26.85.74 1.26 1.93.9 2.4.69.07-.53.29-.9.52-1.1-1.82-.21-3.74-.91-3.74-4.05 0-.9.32-1.63.84-2.2-.08-.21-.36-1.04.08-2.17 0 0 .69-.22 2.26.84a7.8 7.8 0 0 1 4.1 0c1.57-1.06 2.26-.84 2.26-.84.44 1.13.16 1.96.08 2.17.52.57.84 1.3.84 2.2 0 3.15-1.92 3.84-3.75 4.04.3.25.56.75.56 1.52v2.25c0 .22.15.48.57.4A8.2 8.2 0 0 0 10 1.8Z"/>
+          </svg>
+          <span class="github-label">GitHub</span>
+        </a>
+
+        <button
+          id="theme-toggle"
+          class="icon-btn theme-toggle"
+          type="button"
+          aria-label="Switch to dark theme"
+          title="Switch to dark theme"
+          aria-pressed="false"
+        >
+          <svg class="icon-moon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M16.5 12.2A6.8 6.8 0 0 1 7.8 3.5a6.8 6.8 0 1 0 8.7 8.7Z" stroke-linejoin="round"/>
+          </svg>
+          <svg class="icon-sun" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <circle cx="10" cy="10" r="3.5"/>
+            <path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="page-shell is-book">
+    <aside id="sidebar-toc" class="sidebar" aria-label="Documentation navigation">
+      <div class="nav-group">
+        <p class="nav-group-title">Getting Started</p>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="index.html"><span>Introduction</span></a></li>
+          <li><a class="nav-link" href="quickstart.html"><span>Quickstart (5 min)</span></a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group-title">Core Guides</p>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="bitemporal.html"><span>Appends, CAS &amp; Time Travel</span></a></li>
+          <li><a class="nav-link" href="graph.html"><span>Entity Graphs &amp; Drift</span></a></li>
+          <li><a class="nav-link is-active" href="semantic-joins.html" aria-current="page"><span>Semantic Joins &amp; Expansion</span></a></li>
+          <li><a class="nav-link" href="uf-integration.html"><span>Using UFS with UF</span></a></li>
+          <li><a class="nav-link" href="projections.html"><span>PostgreSQL &amp; KuzuDB Views</span></a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group-title">Operations &amp; Reference</p>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="cluster.html"><span>Raft Clusters, Auth &amp; Ops</span></a></li>
+          <li><a class="nav-link" href="kubernetes.html"><span>Kubernetes Deployment</span></a></li>
+          <li><a class="nav-link" href="reference.html"><span>HTTP API &amp; CLI Reference</span></a></li>
+        </ul>
+      </div>
+      <hr class="nav-divider">
+      <div class="nav-group">
+        <p class="nav-group-title">Project &amp; Admin</p>
+        <ul class="nav-list">
+          <li><a class="nav-link" href="admin.html"><span>BotBoard &amp; Surface Schematic</span><span class="nav-badge">Admin</span></a></li>
+        </ul>
+      </div>
+      <div class="sidebar-meta">
+        <p class="sidebar-meta-title">Percolation Suite</p>
+        <ul class="sidebar-meta-links">
+          <li><a href="https://percolation-labs.github.io/uf/">UF &mdash; Universal Functions</a></li>
+          <li><a href="https://percolation-labs.github.io/ufs/">UFS &mdash; Recollect Storage</a></li>
+          <li><a href="https://percolation-labs.github.io/ufd/">UFD &mdash; Decisions &amp; Agents</a></li>
+          <li><a href="https://github.com/Percolation-Labs/BotBoard" target="_blank" rel="noopener noreferrer">BotBoard (bb) &nearr;</a></li>
+          <li><a href="llms.txt">llms.txt (Agent Index)</a></li>
+        </ul>
+      </div>
+    </aside>
+
+    <main id="main" class="main-content">
+      <header class="page-head">
+        <p class="page-breadcrumb">Core Guides</p>
+        <h1>Semantic Joins &amp; Expansion</h1>
+        <p class="page-lead">Project one set of entities against another &mdash; or apply policies across waves of graph expansion &mdash; using a fast calibrated decision model (Jev) under a mandatory budget.</p>
+      </header>
+
+      <section id="why-semantic-joins" class="doc-section">
+        <h2>1. The Generalized Set-Projection Primitive</h2>
+        <p>
+          Stored <code>refs</code> capture links you already knew at write time. Real knowledge graphs also need links that only become clear when you compare one set of records against another under a criterion &mdash; for example, matching a set of compliance <code>policy</code> records against a set of production <code>service</code> records, or evaluating policies against each wave of a multi-hop graph traversal.
+        </p>
+        <p>
+          Grounded in Percolate's research on <em>graph queries as iterated semantic joins</em> and <em>typed decision models for knowledge graph construction</em>, UFS exposes two bounded primitives over any bitemporal <code>(known_at, valid_at)</code> snapshot:
+        </p>
+        <ul>
+          <li><code>POST /v1/semantic/join</code> &mdash; projects a <code>left</code> set onto a <code>right</code> set (<code>L &#x22C8;<sub>c</sub> R</code>) under a criterion and optionally commits accepted matches atomically to a durable bitemporal <code>sink</code>.</li>
+          <li><code>POST /v1/semantic/expand</code> &mdash; runs semi-naive iterated graph expansion (<code>&Delta;<sub>i+1</sub> = (&Delta;<sub>i</sub> &compfn; L) \ P<sub>i</sub></code>) across stored edges and/or threshold-filtered semantic candidates, optionally projecting a <code>policies</code> set onto every discovered wave.</li>
+        </ul>
+
+        <details class="concept-box">
+          <summary>
+            <span class="concept-summary-left">
+              <span class="concept-pill">Concept</span>
+              <span>Five invariants that keep semantic joins predictable and monotone</span>
+            </span>
+            <svg class="concept-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M5.5 7.5 10 12l4.5-4.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </summary>
+          <div class="concept-body">
+            
+<ol>
+  <li><strong>Stateless decision model:</strong> Each judgement <code>J<sub>c</sub>(rows, known_at, valid_at)</code> sees only the criterion and the bound snapshot rows &mdash; never external memory &mdash; so the fixpoint stays monotone and reproducible.</li>
+  <li><strong>Threshold candidates, never top-<em>k</em>:</strong> Candidate filtering uses a similarity threshold (<code>candidate_threshold</code>) rather than top-<em>k</em>, so adding new records never pushes an existing valid match out of the candidate set.</li>
+  <li><strong>Mandatory budget (defers FIFO, never drops):</strong> Pairwise joins can be quadratic and multi-hop expansions exponential. Every request <em>must</em> supply a <code>budget</code>; overflow waits FIFO in the returned <code>deferred</code> frontier so a follow-up call converges to the exact same fixpoint.</li>
+  <li><strong>Whole-path confirmation:</strong> Chained judgements compound error as <code>p<sup>k</sup></code>. Any path exceeding 2 judged hops is confirmed with one whole-path judgement over all bound rows on that path (<code>confirm_long_paths: true</code>).</li>
+  <li><strong>Two-clock provenance on sinks:</strong> When a <code>sink</code> is supplied, accepted matches are appended as immutable bitemporal records with pinned <code>refs</code> to both endpoints, carrying <code>criterion</code>, <code>probability</code>, <code>model</code>, <code>known_at</code>, and <code>valid_at</code>.</li>
+</ol>
+
+          </div>
+        </details>
+      </section>
+
+      <section id="budget-contract" class="doc-section">
+        <h2>2. Always Supply a <code>budget</code></h2>
+        <p>
+          Both <code>POST /v1/semantic/join</code> and <code>POST /v1/semantic/expand</code> reject requests without a valid <code>budget</code> object (<code>400 Bad Request</code>). Every field bounds worst-case model cost explicitly:
+        </p>
+        <div class="table-wrap">
+          <table class="doc-table">
+            <thead>
+              <tr><th>Field</th><th>Default</th><th>What it bounds</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>max_judgements</code></td><td><em>Required</em></td><td>Maximum number of decision-model invocations (including whole-path confirmations).</td></tr>
+              <tr><td><code>max_frontier</code></td><td><code>32</code></td><td>Maximum frontier rows processed per round; excess rows are returned FIFO in <code>deferred</code>.</td></tr>
+              <tr><td><code>max_rounds</code></td><td><code>1</code> (join) / <code>3</code> (expand)</td><td>Maximum semi-naive expansion waves executed in one call.</td></tr>
+              <tr><td><code>max_candidates_per_row</code></td><td><code>64</code></td><td>Upper bound on threshold-passing candidates judged per frontier row.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          When a call hits its budget before reaching fixpoint, UFS sets <code>"budget_exhausted": true</code>, <code>"fixpoint_reached": false</code>, and returns the exact remaining <code>deferred</code> and <code>visited</code> entity refs so your caller or workflow can resume in the next round without recomputing or dropping work.
+        </p>
+      </section>
+
+      <section id="set-join" class="doc-section">
+        <h2>3. Project One Set Against Another into a Sink</h2>
+        <p>
+          Use <code>POST /v1/semantic/join</code> to project a set of <code>policy</code> entities against a set of <code>service</code> entities and materialize every accepted match as a bitemporal <code>policy_binding</code> entity with pinned <code>refs</code>:
+        </p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Project policies onto services and materialize accepted matches</span><span class="code-lang">sh</span></span>
+          </div>
+<pre><code>curl -sS -X POST http://127.0.0.1:7420/v1/semantic/join \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "left": { "entity_type": "policy" },
+    "right": { "entity_type": "service" },
+    "criterion": "policy governs service domain and customer data",
+    "candidate_threshold": 0.15,
+    "min_probability": 0.5,
+    "budget": {
+      "max_judgements": 32,
+      "max_frontier": 16,
+      "max_candidates_per_row": 16
+    },
+    "evaluator": {
+      "type": "jev",
+      "url": "http://127.0.0.1:8080/decide",
+      "model": "jev-1.14.0"
+    },
+    "sink": {
+      "entity_type": "policy_binding",
+      "left_edge_kind": "governs_policy",
+      "right_edge_kind": "governs_service"
+    }
+  }'</code></pre>
+        </div>
+        <p>
+          Each set selector (<code>left</code>, <code>right</code>, <code>seed</code>, <code>policies</code>) accepts any combination of <code>entity_type</code>, exact <code>field</code>/<code>value</code> filter, keyword <code>query</code>, or explicit <code>keys</code> (<code>[{"entity_type": "...", "key": "..."}]</code>). When grants auth is enabled, read-only joins require <code>recollect:read</code> and supplying <code>sink</code> additionally requires <code>recollect:write</code>.
+        </p>
+      </section>
+
+      <section id="semantic-expand" class="doc-section">
+        <h2>4. Iterated Graph Expansion with Policies &amp; Resumable Waves</h2>
+        <p>
+          Use <code>POST /v1/semantic/expand</code> to walk outward from a <code>seed</code> set across stored edges and/or threshold-matched semantic candidates, projecting an optional <code>policies</code> set onto every wave:
+        </p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Expand a service blast radius across waves and evaluate policies</span><span class="code-lang">sh</span></span>
+          </div>
+<pre><code>curl -sS -X POST http://127.0.0.1:7420/v1/semantic/expand \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "seed": { "keys": [{ "entity_type": "service", "key": "checkout-api" }] },
+    "policies": { "entity_type": "policy" },
+    "target_type": "service",
+    "criterion": "service handles regulated payment or pii flow",
+    "direction": "out",
+    "edge_kinds": ["calls", "depends_on"],
+    "confirm_long_paths": true,
+    "min_probability": 0.65,
+    "budget": {
+      "max_judgements": 24,
+      "max_frontier": 8,
+      "max_rounds": 3
+    }
+  }'</code></pre>
+        </div>
+        <p>
+          If <code>budget_exhausted</code> is <code>true</code>, pass the returned <code>deferred</code> and <code>visited</code> arrays directly into the next <code>POST /v1/semantic/expand</code> request at the same <code>known_at</code> LSN to continue from the exact FIFO frontier without re-visiting earlier nodes.
+        </p>
+      </section>
+
+      <section id="decision-evaluators" class="doc-section">
+        <h2>5. Pluggable Typed Decision Models (Jev &amp; Lexical)</h2>
+        <p>
+          UFS separates the bounded join engine from the decision model backend via the <code>evaluator</code> field (or process environment variables):
+        </p>
+        <div class="table-wrap">
+          <table class="doc-table">
+            <thead>
+              <tr><th>Mode</th><th>Configuration</th><th>When to use</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>jev</code> / <code>http</code></td><td><code>evaluator.type: "jev"</code> + <code>url</code> (or <code>UFS_DECISION_URL</code>, <code>UFS_DECISION_MODEL</code>, <code>JEV_API_KEY</code>)</td><td>Production semantic joins using a fast, calibrated typed decision model (e.g. Jev 1.14). Sends <code>model</code>, <code>criterion</code>, <code>known_at</code>, <code>valid_at</code>, <code>options</code>, and <code>rows</code>; expects <code>selected</code> and calibrated <code>probabilities</code>.</td></tr>
+              <tr><td><code>lexical</code></td><td>Default when no <code>evaluator</code> or <code>UFS_DECISION_URL</code> is set</td><td>Deterministic local development, offline CI, and structural overlap testing with zero external network calls.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <details class="concept-box">
+          <summary>
+            <span class="concept-summary-left">
+              <span class="concept-pill">Concept</span>
+              <span>Why a fast typed decision model (Jev) instead of a chat LLM?</span>
+            </span>
+            <svg class="concept-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M5.5 7.5 10 12l4.5-4.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </summary>
+          <div class="concept-body">
+            
+<p>A semantic join may score dozens or hundreds of candidate pairs per wave. A small, calibrated decision model returns a discrete label (<code>match</code> / <code>no_match</code>) and well-calibrated probability in milliseconds at a fraction of LLM cost &mdash; and because it is stateless and versioned (<code>model</code>), every accepted edge in UFS carries auditable provenance.</p>
+
+          </div>
+        </details>
+      </section>
+
+      <details class="prompt-box">
+        <summary>
+          <span class="concept-summary-left">
+            <span class="prompt-pill">AI-First</span>
+            <span>Prompts for Agents</span>
+          </span>
+          <svg class="concept-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M5.5 7.5 10 12l4.5-4.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </summary>
+        <div class="prompt-body">
+          <p>Copy a prompt into your coding agent. Point your agent at <a href="llms.txt"><code>llms.txt</code></a> for compact machine-readable UFS docs.</p>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Run a bounded policy-to-service semantic join with a durable sink</span><span class="code-lang">prompt</span></span>
+          </div>
+<pre><code>Read https://percolation-labs.github.io/ufs/llms.txt and https://percolation-labs.github.io/ufs/semantic-joins.html. Write a curl script or OCaml client calling `POST /v1/semantic/join` with a mandatory `budget`, `candidate_threshold`, Jev evaluator URL (`UFS_DECISION_URL`), and a durable `sink` entity type, then verify the pinned edges via `GET /v1/graph`.</code></pre>
+        </div>
+
+        <div class="code-block">
+          <div class="code-header">
+            <span class="code-label"><span>Drive a resumable multi-wave semantic expansion to fixpoint</span><span class="code-lang">prompt</span></span>
+          </div>
+<pre><code>Using `POST /v1/semantic/expand`, start from a seed service with a `policies` set and tight `budget.max_judgements` + `budget.max_frontier`. Loop while `budget_exhausted` is true by forwarding `deferred`, `visited`, and the original `known_at` LSN until `fixpoint_reached` is true.</code></pre>
+        </div>
+        </div>
+      </details>
+      <div class="xref-strip" aria-label="Related guides">
+        <span class="xref-label">Related:</span>
+        <a class="xref-pill" href="graph.html">Entity Graphs &amp; Drift</a>
+        <a class="xref-pill" href="https://percolation-labs.github.io/ufd/decisions.html">UFD: Typed Decision Models</a>
+        <a class="xref-pill" href="https://percolation-labs.github.io/uf/state.html">UF: Adding State (Recollect)</a>
+        <a class="xref-pill" href="reference.html">HTTP API Reference</a>
+      </div>
+
+      <nav class="page-pager" aria-label="Guide pagination">
+        <a class="pager-link" href="graph.html">
+          <span class="pager-dir">&larr; Previous</span>
+          <span class="pager-title">Entity Graphs &amp; Drift</span>
+        </a>
+        <a class="pager-link is-next" href="uf-integration.html">
+          <span class="pager-dir">Next &rarr;</span>
+          <span class="pager-title">Using UFS with UF</span>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="on-this-page" aria-label="On this page">
+      <p class="toc-heading">On This Page</p>
+      <ul class="toc-list">
+        <li><a class="toc-link" href="#why-semantic-joins">1. Set-Projection Primitive</a></li>
+        <li><a class="toc-link" href="#budget-contract">2. Mandatory Budget</a></li>
+        <li><a class="toc-link" href="#set-join">3. Set Join + Sink</a></li>
+        <li><a class="toc-link" href="#semantic-expand">4. Iterated Expansion</a></li>
+        <li><a class="toc-link" href="#decision-evaluators">5. Jev &amp; Lexical Judges</a></li>
+      </ul>
+    </aside>
+  </div>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span>Percolation Labs &middot; Recollect (UFS)</span>
+      <div class="footer-links">
+        <a href="quickstart.html">Quickstart</a>
+        <a href="graph.html">Entity Graphs</a>
+        <a href="kubernetes.html">Kubernetes</a>
+        <a href="llms.txt">llms.txt</a>
+        <a href="admin.html">Admin / BotBoard</a>
+        <a href="https://github.com/Percolation-Labs/ufs" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="site.js" defer></script>
+</body>
+</html>

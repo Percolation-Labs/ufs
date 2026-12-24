@@ -9,6 +9,7 @@
 - **Admin port in containers:** When using `--admin-port`, also pass `--admin-host 0.0.0.0` if exposed via a Kubernetes Service.
 - **KuzuDB export CLI:** `dune exec applications/kuzu/recollect_kuzu.exe -- --url http://127.0.0.1:7420 --out-dir /tmp/kuzu-slice`.
 - **PostgreSQL projector:** Defaults to dedicated schema `recollect` (`recollect.<entity_type>`, `recollect.entities`, `recollect.refs`, `recollect.feed_log`, `recollect.feed_cursor`), customizable via `--schema` / `PG_SCHEMA`.
+- **Semantic joins & expansion:** `POST /v1/semantic/join` (set projection `L ⋈_c R` with optional atomic bitemporal `sink`) and `POST /v1/semantic/expand` (semi-naive wave expansion with optional `policies`, whole-path confirmation for `> 2` judged hops, and FIFO resumable `deferred` + `visited`). **Always supply a `budget`** (`max_judgements`, `max_frontier`, `max_rounds`, `max_candidates_per_row`); missing/invalid budgets return `400`. Supports `evaluator.type: "jev"` / `"http"` (or `UFS_DECISION_URL` + `JEV_API_KEY`) and deterministic `lexical`.
 - **Helm Chart:** `helm repo add percolation-ufs https://percolation-labs.github.io/ufs/charts && helm install recollect percolation-ufs/ufs --namespace recollect --create-namespace`.
 
 ## Documentation Pages
@@ -17,6 +18,7 @@
 - [Quickstart (5 min)](https://percolation-labs.github.io/ufs/quickstart.html): Download `v0.3.0` binaries (or build from source), start `recollectd`, open the Live Console, append & query history.
 - [Appends, CAS & Time Travel](https://percolation-labs.github.io/ufs/bitemporal.html): `POST /v1/append`, `request_id` idempotency, `expected_rev` CAS, `POST /v1/append-batch` (`atomic: true`), and `GET /v1/reconstruct?known_at=&valid_at=`.
 - [Entity Graphs & Drift](https://percolation-labs.github.io/ufs/graph.html): Pinned `refs` (`pin_latest: true`), `GET /v1/graph`, `ref_observations` (`changed`/`retracted`/`unavailable`), `/v1/catalog`, `/v1/keys`, and `POST /v1/index/search`.
+- [Semantic Joins & Expansion](https://percolation-labs.github.io/ufs/semantic-joins.html): Bounded set-to-set projections (`POST /v1/semantic/join`) with durable bitemporal `sink`, iterated graph wave expansion (`POST /v1/semantic/expand`) with `policies`, mandatory `budget` FIFO deferral/resume, whole-path confirmation, and pluggable Jev decision models.
 - [Using UFS with UF](https://percolation-labs.github.io/ufs/uf-integration.html): Embedded `"recollect": "local"` lifecycle (`--port 0`, `--endpoint-file`, `--lifeline`), `Recollect.Log`, and remote UFS promotion.
 - [PostgreSQL & KuzuDB Views](https://percolation-labs.github.io/ufs/projections.html): Continuous SQL projection into `recollect.*` (`recollect_project` + `apply_feed.sh`) and KuzuDB Cypher snapshots (`recollect_kuzu.exe`).
 - [Raft Clusters, Auth & Ops](https://percolation-labs.github.io/ufs/cluster.html): Local 3-node Raft cluster, `--auth-mode dev-hs256`, `recollect_raft token`, `--admin-port`, `/v1/verify`, `/v1/checkpoint`, and OTLP telemetry.

@@ -102,6 +102,7 @@
         <ul class="nav-list">
           <li><a class="nav-link" href="bitemporal.html"><span>Appends, CAS &amp; Time Travel</span></a></li>
           <li><a class="nav-link" href="graph.html"><span>Entity Graphs &amp; Drift</span></a></li>
+          <li><a class="nav-link" href="semantic-joins.html"><span>Semantic Joins &amp; Expansion</span></a></li>
           <li><a class="nav-link" href="uf-integration.html"><span>Using UFS with UF</span></a></li>
           <li><a class="nav-link" href="projections.html"><span>PostgreSQL &amp; KuzuDB Views</span></a></li>
         </ul>
@@ -156,6 +157,8 @@
               <tr><td><code>GET /v1/history?type=T&amp;key=K</code></td><td>List all revisions of an entity in order.</td></tr>
               <tr><td><code>GET /v1/reconstruct?known_at=L&amp;valid_at=MS</code></td><td>Reconstruct point-in-time state at <code>(known_at, valid_at)</code>.</td></tr>
               <tr><td><code>GET /v1/graph?type=T&amp;key=K&amp;direction=out&amp;depth=2</code></td><td>Bidirectional graph walk with <code>ref_observations</code> drift detection.</td></tr>
+              <tr><td><code>POST /v1/semantic/join</code></td><td>Bounded set-to-set semantic projection (<code>L &#x22C8;<sub>c</sub> R</code>) with mandatory <code>budget</code>, pluggable Jev/HTTP or lexical judge, and optional atomic bitemporal <code>sink</code>.</td></tr>
+              <tr><td><code>POST /v1/semantic/expand</code></td><td>Bounded semi-naive semantic graph expansion across waves with optional <code>policies</code> projection, whole-path confirmation, and FIFO resumable <code>deferred</code> frontier.</td></tr>
               <tr><td><code>GET /v1/catalog</code></td><td>Summary of entity types, schemas, and counts.</td></tr>
               <tr><td><code>GET /v1/keys?type=T&amp;prefix=P&amp;limit=N</code></td><td>Prefix-filtered key listing for an entity type.</td></tr>
               <tr><td><code>POST /v1/index/search</code></td><td>Keyword or vector similarity search across indexed records.</td></tr>
@@ -182,6 +185,7 @@
               <tr><td><code>--raft-id N</code> / <code>--raft-peers</code> / <code>--raft-lineage</code></td><td>Configure embedded <code>tikv/raft-rs</code> multi-node consensus.</td></tr>
               <tr><td><code>--endpoint-file PATH</code></td><td>Atomically publish bound address JSON (used by UF embedded mode).</td></tr>
               <tr><td><code>--lifeline PATH</code> / <code>--idle-shutdown-ms N</code></td><td>Unix-socket lifeline and idle grace shutdown for embedded mode.</td></tr>
+              <tr><td><code>UFS_DECISION_URL</code> / <code>UFS_DECISION_MODEL</code> / <code>JEV_API_KEY</code></td><td>Optional env vars configuring the default Jev/HTTP typed decision model for <code>/v1/semantic/join</code> and <code>/v1/semantic/expand</code>.</td></tr>
             </tbody>
           </table>
         </div>

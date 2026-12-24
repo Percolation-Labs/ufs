@@ -102,6 +102,7 @@
         <ul class="nav-list">
           <li><a class="nav-link" href="bitemporal.html"><span>Appends, CAS &amp; Time Travel</span></a></li>
           <li><a class="nav-link is-active" href="graph.html" aria-current="page"><span>Entity Graphs &amp; Drift</span></a></li>
+          <li><a class="nav-link" href="semantic-joins.html"><span>Semantic Joins &amp; Expansion</span></a></li>
           <li><a class="nav-link" href="uf-integration.html"><span>Using UFS with UF</span></a></li>
           <li><a class="nav-link" href="projections.html"><span>PostgreSQL &amp; KuzuDB Views</span></a></li>
         </ul>
@@ -222,6 +223,7 @@ curl -sS -X POST 'http://127.0.0.1:7420/v1/index/search' \
   -H 'Content-Type: application/json' \
   -d '{"query":"billing","limit":10}'</code></pre>
         </div>
+        <p>Need to link records that do not yet share an explicit stored <code>ref</code>, or project a set of policies across waves of a graph? Continue to <a href="semantic-joins.html"><strong>Semantic Joins &amp; Expansion</strong></a>.</p>
       </section>
 
       <details class="prompt-box">
@@ -247,6 +249,7 @@ curl -sS -X POST 'http://127.0.0.1:7420/v1/index/search' \
       </details>
       <div class="xref-strip" aria-label="Related guides">
         <span class="xref-label">Related:</span>
+        <a class="xref-pill" href="semantic-joins.html">Semantic Joins &amp; Expansion</a>
         <a class="xref-pill" href="https://percolation-labs.github.io/ufd/agents.html">UFD: Ontology Drift Protection</a>
         <a class="xref-pill" href="https://percolation-labs.github.io/uf/state.html#graph-and-remote">UF: uf recollect graph CLI</a>
         <a class="xref-pill" href="projections.html#kuzu">KuzuDB Graph Projections</a>
@@ -257,9 +260,9 @@ curl -sS -X POST 'http://127.0.0.1:7420/v1/index/search' \
           <span class="pager-dir">&larr; Previous</span>
           <span class="pager-title">Appends, CAS &amp; Time Travel</span>
         </a>
-        <a class="pager-link is-next" href="uf-integration.html">
+        <a class="pager-link is-next" href="semantic-joins.html">
           <span class="pager-dir">Next &rarr;</span>
-          <span class="pager-title">Using UFS with UF</span>
+          <span class="pager-title">Semantic Joins &amp; Expansion</span>
         </a>
       </nav>
     </main>
