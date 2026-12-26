@@ -82,12 +82,13 @@ let print_trace (r : Semantic_ask.ask_result) =
 let print_result ~trace ~json (r : Semantic_ask.ask_result) =
   if json then Printf.printf "%s\n%!" (Http_json.json_to_string (Semantic_ask.to_json r))
   else begin
-    Printf.printf "\n%s %s\n" (bcyan "?") (bold r.question);
+    Printf.printf "\n  %s %s\n" (dim "Question:") (bold r.question);
     if r.answer <> "<KEYS_ONLY>" then (
-      let ans_s = if r.answer = "<ABSTAIN>" then bred "<ABSTAIN>" else bold r.answer in
-      Printf.printf "%s %s\n" (bgreen "›") ans_s);
+      let ans_s = if r.answer = "<ABSTAIN>" then bred "<ABSTAIN>" else bgreen r.answer in
+      Printf.printf "  %s   %s\n" (bold "Answer:") ans_s);
     let bt_tag = if r.backtracked then " " ^ magenta "[backtracked]" else "" in
-    Printf.printf "  %s  %s  %s%s\n"
+    Printf.printf "  %s   %s  %s  %s%s\n"
+      (dim "Status:")
       (status_badge r.status)
       (cert_bar r.certainty)
       (dim (Printf.sprintf "ans %.0f%% · %.0f ms" (r.answerable_prob *. 100.0) r.elapsed_ms))
@@ -97,7 +98,7 @@ let print_result ~trace ~json (r : Semantic_ask.ask_result) =
         (List.map (fun (w : Semantic_ask.witness) ->
           bcyan (w.entity_type ^ ":" ^ w.key) ^ dim (Printf.sprintf " (r%Ld@%Ld)" w.rev w.lsn)) r.witnesses)
     in
-    Printf.printf "  %s %s\n" (dim "Keys:") keys_s;
+    Printf.printf "  %s     %s\n" (dim "Keys:") keys_s;
     if r.answer <> "<KEYS_ONLY>" then
       List.iter (fun (w : Semantic_ask.witness) ->
         Printf.printf "  %s %s %s\n"
