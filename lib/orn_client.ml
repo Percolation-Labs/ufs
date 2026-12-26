@@ -37,6 +37,38 @@ let default_endpoint_file () =
   let home = Option.value (Sys.getenv_opt "HOME") ~default:"/tmp" in
   Filename.concat (Filename.concat (Filename.concat home ".cache") "ufs") "orn-engine.url"
 
+let default_model_dir () =
+  let home = Option.value (Sys.getenv_opt "HOME") ~default:"/tmp" in
+  Filename.concat (Filename.concat (Filename.concat (Filename.concat home ".cache") "ufs") "models") "orn-v2-108m-ufs-v1"
+
+let default_bundle_url =
+  "https://github.com/Percolation-Labs/oco/releases/download/ufs-model-v1/orn-v2-108m-ufs-v1-darwin-arm64.tar.gz"
+
+let rec mkdir_p dir =
+  if dir <> "" && dir <> "/" && not (Sys.file_exists dir) then (
+    mkdir_p (Filename.dirname dir);
+    try Unix.mkdir dir 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ())
+
+let pull_model ?url () =
+  let src = match url with
+    | Some u when String.trim u <> "" -> String.trim u
+    | _ -> (match Sys.getenv_opt "UFS_MODEL_URL" with Some u when String.trim u <> "" -> String.trim u | _ -> default_bundle_url)
+  in
+  let dst = default_model_dir () in
+  let models_root = Filename.dirname dst in
+  mkdir_p models_root;
+  let tmp_tgz = Filename.concat models_root (Printf.sprintf "orn-bundle-%d.tar.gz" (Unix.getpid ())) in
+  Printf.eprintf "[ufs] Downloading Apple Silicon ORN-108M semantic bundle -> %s\n%!" dst;
+  let cmd = Printf.sprintf "curl -fL --progress-bar %s -o %s && tar -C %s -xzf %s"
+    (Filename.quote src) (Filename.quote tmp_tgz) (Filename.quote models_root) (Filename.quote tmp_tgz) in
+  let rc = Sys.command cmd in
+  (try Unix.unlink tmp_tgz with _ -> ());
+  let bin = Filename.concat dst "orn_ufs_daemon" in
+  if rc = 0 && Sys.file_exists bin then (
+    (try Unix.chmod bin 0o755 with _ -> ());
+    Ok bin)
+  else Error ("failed to download/extract ORN model bundle from " ^ src)
+
 let read_trimmed_file path =
   if not (Sys.file_exists path) then None
   else
@@ -129,25 +161,20 @@ let is_warm ?url () =
   loop (candidate_urls ?url ())
 
 let find_daemon_bin ?bin () =
-  let path_dirs =
-    match Sys.getenv_opt "PATH" with
-    | None -> []
-    | Some p -> String.split_on_char ':' p |> List.map (fun d -> Filename.concat d "orn_ufs_daemon")
-  in
+  let path_dirs = match Sys.getenv_opt "PATH" with None -> [] | Some p -> String.split_on_char ':' p |> List.map (fun d -> Filename.concat d "orn_ufs_daemon") in
   let exe_dir = Filename.dirname Sys.executable_name in
+  let env_dir = match Sys.getenv_opt "UFS_MODEL_DIR" with Some d when String.trim d <> "" -> [ Filename.concat (String.trim d) "orn_ufs_daemon" ] | _ -> [] in
   let cands =
     (match bin with Some b when String.trim b <> "" -> [ String.trim b ] | _ -> [])
     @ (match Sys.getenv_opt "UFS_ORN_BIN" with Some b when String.trim b <> "" -> [ String.trim b ] | _ -> [])
-    @ [
-        Filename.concat exe_dir "orn_ufs_daemon";
-        "/opt/homebrew/bin/orn_ufs_daemon";
-        "/Users/sirsh/code/oco/_build/default/examples/orn_jev/orn_ufs_daemon.exe";
-      ]
+    @ env_dir
+    @ [ Filename.concat (default_model_dir ()) "orn_ufs_daemon"; Filename.concat exe_dir "orn_ufs_daemon"; "/opt/homebrew/bin/orn_ufs_daemon" ]
     @ path_dirs
   in
   List.find_opt (fun p -> Sys.file_exists p && not (Sys.is_directory p)) cands
 
 let spawn_daemon ~bin ~ep_file ~idle_sec =
+  mkdir_p (Filename.dirname ep_file);
   let devnull = Unix.openfile "/dev/null" [ Unix.O_RDWR ] 0o600 in
   Fun.protect ~finally:(fun () -> try Unix.close devnull with _ -> ()) (fun () ->
     let args = [| bin; "--port"; "0"; "--idle-sec"; string_of_int idle_sec; "--endpoint-file"; ep_file |] in
@@ -157,27 +184,25 @@ let ensure_ready ?url ?bin ?(idle_sec = 600) () =
   match is_warm ?url () with
   | Some ep -> Ok ep
   | None -> (
-      match find_daemon_bin ?bin () with
-      | None -> Error "orn_ufs_daemon binary not found (set UFS_ORN_BIN or build examples/orn_jev/orn_ufs_daemon.exe in oco)"
-      | Some daemon_bin ->
-          let t0 = Unix.gettimeofday () in
-          let ep_file = default_endpoint_file () in
-          (try Unix.unlink ep_file with Unix.Unix_error _ -> ());
-          spawn_daemon ~bin:daemon_bin ~ep_file ~idle_sec;
-          let deadline = t0 +. 8.0 in
-          let rec wait () =
-            if Unix.gettimeofday () > deadline then
-              Error "timed out waiting for orn_ufs_daemon to become ready"
-            else
-              match read_trimmed_file ep_file with
-              | Some u -> (
-                  let boot_ms = (Unix.gettimeofday () -. t0) *. 1000.0 in
-                  match probe_health ~cold_started:true ~boot_ms u with
-                  | Some ep -> Ok ep
-                  | None -> Thread.delay 0.05; wait ())
-              | None -> Thread.delay 0.05; wait ()
-          in
-          wait ())
+      let daemon_res =
+        match find_daemon_bin ?bin () with
+        | Some b -> Ok b
+        | None when Sys.getenv_opt "UFS_NO_AUTO_DOWNLOAD" = Some "1" ->
+            Error "orn_ufs_daemon not found (run `ufs model pull` or set UFS_ORN_BIN)"
+        | None -> pull_model ()
+      in
+      let* daemon_bin = daemon_res in
+      let t0 = Unix.gettimeofday () in
+      let ep_file = default_endpoint_file () in
+      (try Unix.unlink ep_file with Unix.Unix_error _ -> ());
+      spawn_daemon ~bin:daemon_bin ~ep_file ~idle_sec;
+      let deadline = t0 +. 10.0 in
+      let rec wait () =
+        if Unix.gettimeofday () > deadline then Error "timed out waiting for orn_ufs_daemon to become ready"
+        else match read_trimmed_file ep_file with
+        | Some u -> (match probe_health ~cold_started:true ~boot_ms:((Unix.gettimeofday () -. t0) *. 1000.0) u with Some ep -> Ok ep | None -> Thread.delay 0.05; wait ())
+        | None -> Thread.delay 0.05; wait ()
+      in wait ())
 
 let embed_batch ep texts =
   if texts = [] then Ok ([], 0.0)

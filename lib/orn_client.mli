@@ -23,6 +23,12 @@ type span_result = {
 }
 
 val default_endpoint_file : unit -> string
+val default_model_dir : unit -> string
+val default_bundle_url : string
+
+val pull_model : ?url:string -> unit -> (string, string) result
+(** Download and unpack the self-contained Apple Silicon ORN daemon + calibrated
+    weights into {!default_model_dir}, returning the installed daemon binary path. *)
 
 val is_warm : ?url:string -> unit -> endpoint option
 (** Probe whether a local ORN daemon is already warm without starting it. *)

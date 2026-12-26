@@ -250,8 +250,21 @@ let cmd_index_vectors args =
     Printf.printf "Indexed %d new RaBitQ vectors (%s, %dd) in %.2fs -> %s/vectors.rcl\n%!"
       !done_n ep.model ep.dims (Unix.gettimeofday () -. t0) !dir)
 
+let cmd_model args =
+  let url = ref None in
+  let rec parse = function
+    | [] -> () | "--url" :: u :: rest -> url := Some u; parse rest | x :: _ -> fail ("unknown flag: " ^ x)
+  in
+  match args with
+  | "pull" :: rest ->
+      parse rest;
+      (match Orn_client.pull_model ?url:!url () with
+      | Ok bin -> Printf.printf "Installed ORN-108M semantic engine -> %s\n%!" bin
+      | Error m -> fail m)
+  | _ -> fail "usage: ufs model pull [--url <tar.gz>]"
+
 let usage () =
-  Printf.printf "Usage:\n  ufs ask \"<question>\" [--trace] [--json] [--keys-only] [--hops 1|2] [--dir <store> | --url <http://...>] [--as-of YYYY-MM-DD] [--known-at <lsn>] [--type <t>]\n  ufs repl [--dir <store>] [--trace] [--keys-only] [--hops 1|2] [--type <t>]\n  ufs ingest <dir|file|nodes.tsv> [--dir <store>] [--type <t>] [--max-records N]\n  ufs index-vectors [--dir <store>]\n  ufs status [--dir <store>]\n%!"
+  Printf.printf "Usage:\n  ufs ask \"<question>\" [--trace] [--json] [--keys-only] [--hops 1|2] [--dir <store> | --url <http://...>] [--as-of YYYY-MM-DD] [--known-at <lsn>] [--type <t>]\n  ufs repl [--dir <store>] [--trace] [--keys-only] [--hops 1|2] [--type <t>]\n  ufs ingest <dir|file|nodes.tsv> [--dir <store>] [--type <t>] [--max-records N]\n  ufs index-vectors [--dir <store>]\n  ufs model pull [--url <tar.gz>]\n  ufs status [--dir <store>]\n%!"
 
 let () =
   match Array.to_list Sys.argv with
@@ -259,6 +272,7 @@ let () =
   | _ :: "repl" :: rest -> cmd_repl rest
   | _ :: "ingest" :: rest -> cmd_ingest rest
   | _ :: "index-vectors" :: rest -> cmd_index_vectors rest
+  | _ :: "model" :: rest -> cmd_model rest
   | _ :: "status" :: rest -> cmd_status rest
   | _ :: ("--help" | "-h" | "help") :: _ | [ _ ] | [] -> usage ()
   | _ :: sub :: _ -> fail ("unknown command: " ^ sub)

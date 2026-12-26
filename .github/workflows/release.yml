@@ -53,6 +53,7 @@ jobs:
         run: |
           opam exec -- dune build --profile release \
             bin/recollectd.exe \
+            bin/ufs.exe \
             applications/postgres/recollect_project.exe
 
       - name: Package release archive
@@ -61,12 +62,14 @@ jobs:
           set -euo pipefail
           mkdir -p dist/stage
           cp _build/default/bin/recollectd.exe dist/stage/recollectd
+          cp _build/default/bin/ufs.exe dist/stage/ufs
           cp _build/default/applications/postgres/recollect_project.exe dist/stage/recollect_project
-          chmod +x dist/stage/recollectd dist/stage/recollect_project
+          chmod +x dist/stage/recollectd dist/stage/ufs dist/stage/recollect_project
           ./dist/stage/recollectd --help >/dev/null
+          ./dist/stage/ufs --help >/dev/null
           ./dist/stage/recollect_project --help >/dev/null
           tar -C dist/stage -czf "dist/recollectd-${{ matrix.target }}.tar.gz" \
-            recollectd recollect_project
+            recollectd ufs recollect_project
 
       - name: Upload target archive
         uses: actions/upload-artifact@v4
