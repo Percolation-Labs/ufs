@@ -220,14 +220,54 @@ let cmd_status args =
     let vecs = Vector_index.create ~path:(Filename.concat (Filename.dirname st.segment_path) "vectors.rcl") () in
     Ufs_ui.print_status ~dir:!dir st (Vector_index.spaces vecs) (Orn_client.is_warm ()))
 
+let cmd_index_vectors args =
+  let dir = ref (default_dir ()) and orn_url = ref None in
+  let rec parse = function
+    | [] -> () | "--dir" :: d :: rest -> dir := d; parse rest | "--orn-url" :: u :: rest -> orn_url := Some u; parse rest
+    | x :: _ -> fail ("unknown flag: " ^ x)
+  in
+  parse args;
+  let ep = match Orn_client.ensure_ready ?url:!orn_url () with Ok e -> e | Error m -> fail m in
+  with_store !dir (fun store ->
+    let st = Disk_store.stats store in
+    let vecs = Vector_index.create ~path:(Filename.concat (Filename.dirname st.segment_path) "vectors.rcl") () in
+    let widx = (Snapshot_cache.get_walk (Snapshot_cache.create ~max_entries:1 ()) store
+      ~known_at:st.committed_lsn ~valid_at:Int64.max_int ~retraction_policy:Reconstruct.Reappear_earlier).walk in
+    let rows = (Walk_index.snapshot widx).rows in
+    let indexed_lsn =
+      match List.find_opt (fun (s : Vector_index.space_stats) -> s.model_id = ep.model) (Vector_index.spaces vecs) with
+      | Some s -> s.indexed_up_to_lsn | None -> 0L
+    in
+    let pending = List.filter (fun (r : Reconstruct.rel_row) -> r.lsn > indexed_lsn) rows in
+    let t0 = Unix.gettimeofday () and done_n = ref 0 in
+    let rec chunks acc cur n = function
+      | [] -> List.rev (if cur = [] then acc else List.rev cur :: acc)
+      | x :: xs when n >= 32 -> chunks (List.rev cur :: acc) [ x ] 1 xs
+      | x :: xs -> chunks acc (x :: cur) (n + 1) xs
+    in
+    List.iter (fun batch ->
+      let txts = List.map (fun r ->
+        let s = Semantic_ask.row_plain_text r in
+        if String.length s > 280 then String.sub s 0 280 else s) batch in
+      let vs = match Orn_client.embed_batch ep txts with Ok (v, _) -> v | Error m -> fail m in
+      let entries = List.map2 (fun (r : Reconstruct.rel_row) vector ->
+        { Vector_index.stream = st.stream; entity_type = r.entity_type; key = r.key;
+          rev = r.rev; lsn = r.lsn; field = "text"; vector }) batch vs in
+      let max_lsn = List.fold_left (fun m (r : Reconstruct.rel_row) -> max m r.lsn) indexed_lsn batch in
+      (match Vector_index.upsert_batch vecs ~model_id:ep.model ~dims:ep.dims ~indexed_up_to_lsn:max_lsn entries with
+      | Ok _ -> done_n := !done_n + List.length entries | Error m -> fail m)) (chunks [] [] 0 pending);
+    Printf.printf "Indexed %d new RaBitQ vectors (%s, %dd) in %.2fs -> %s/vectors.rcl\n%!"
+      !done_n ep.model ep.dims (Unix.gettimeofday () -. t0) !dir)
+
 let usage () =
-  Printf.printf "Usage:\n  ufs ask \"<question>\" [--trace] [--json] [--keys-only] [--hops 1|2] [--dir <store> | --url <http://...>] [--as-of YYYY-MM-DD] [--known-at <lsn>] [--type <t>]\n  ufs repl [--dir <store>] [--trace] [--keys-only] [--hops 1|2] [--type <t>]\n  ufs ingest <dir|file|nodes.tsv> [--dir <store>] [--type <t>] [--max-records N]\n  ufs status [--dir <store>]\n%!"
+  Printf.printf "Usage:\n  ufs ask \"<question>\" [--trace] [--json] [--keys-only] [--hops 1|2] [--dir <store> | --url <http://...>] [--as-of YYYY-MM-DD] [--known-at <lsn>] [--type <t>]\n  ufs repl [--dir <store>] [--trace] [--keys-only] [--hops 1|2] [--type <t>]\n  ufs ingest <dir|file|nodes.tsv> [--dir <store>] [--type <t>] [--max-records N]\n  ufs index-vectors [--dir <store>]\n  ufs status [--dir <store>]\n%!"
 
 let () =
   match Array.to_list Sys.argv with
   | _ :: "ask" :: rest -> cmd_ask rest
   | _ :: "repl" :: rest -> cmd_repl rest
   | _ :: "ingest" :: rest -> cmd_ingest rest
+  | _ :: "index-vectors" :: rest -> cmd_index_vectors rest
   | _ :: "status" :: rest -> cmd_status rest
   | _ :: ("--help" | "-h" | "help") :: _ | [ _ ] | [] -> usage ()
   | _ :: sub :: _ -> fail ("unknown command: " ^ sub)

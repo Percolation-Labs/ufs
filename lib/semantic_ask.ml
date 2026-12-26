@@ -24,15 +24,7 @@ type ask_result = {
   deferred_frontier : (string * string) list; hops : hop_trace list;
 }
 
-type session = {
-  widx : Walk_index.t;
-  live_rows : Reconstruct.rel_row list;
-  bm25 : Semantic_bm25.t;
-  idx_ms : float;
-  vecs_opt : Vector_index.t option;
-  known_at : int64;
-  valid_at : int64;
-}
+type session = { widx : Walk_index.t; live_rows : Reconstruct.rel_row list; bm25 : Semantic_bm25.t; idx_ms : float; vecs_opt : Vector_index.t option; known_at : int64; valid_at : int64 }
 
 let ( let* ) = Result.bind
 
@@ -154,8 +146,15 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
       | Some v, Some mid -> (match List.find_opt (fun (s : Vector_index.space_stats) -> s.model_id = mid) (Vector_index.spaces v) with Some s -> s.entry_count | None -> 0)
       | _ -> 0
     in
+    let qvec_eff =
+      match (query_vector, sess.vecs_opt, vmodel_opt) with
+      | Some _ as qv, _, _ -> qv
+      | None, Some _, Some mid when mid = ep.Orn_client.model -> (
+          match Orn_client.embed_batch ep [ trunc 280 question ] with Ok ([ v ], _) -> Some v | _ -> None)
+      | _ -> None
+    in
     let c1 = hybrid_candidates ~k:8 ~bm25:sess.bm25 ~rows:sess.live_rows ~vecs_opt:sess.vecs_opt
-        ~qvec_opt:query_vector ~vmodel_opt ~segments:[ (question, 1.0) ] () in
+        ~qvec_opt:qvec_eff ~vmodel_opt ~segments:[ (question, 1.0) ] () in
     let* s1_raw, ms1 = Orn_client.judge_candidates ep ~question (List.map (fun (r, _) -> trunc 270 (row_plain_text r)) c1) in
     let scored1 =
       List.map2 (fun ((r, via), (z, sig_p)) sp -> (r, via, z, sig_p, sp)) (List.combine c1 s1_raw) (softmax_list (List.map fst s1_raw))
@@ -180,7 +179,7 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
         let ev = trunc 230 (row_plain_text rb) in
         let edges = stored_neighbors ~widx:sess.widx ~limit:4 rb in
         let hyb = hybrid_candidates ~exclude:(rb.entity_type, rb.key) ~k:k2 ~bm25:sess.bm25 ~rows:sess.live_rows
-            ~vecs_opt:sess.vecs_opt ~qvec_opt:query_vector ~vmodel_opt ~segments:[ (question, 2.0); (ev, 1.0) ] () in
+            ~vecs_opt:sess.vecs_opt ~qvec_opt:qvec_eff ~vmodel_opt ~segments:[ (question, 2.0); (ev, 1.0) ] () in
         List.map (fun (rc, via) -> (bi, rb, zb, sigb, pb, ev, rc, via)) (merge_unique ~limit:k2 edges hyb)) branches
     in
     let* best_pair, backtracked, p1_win, cert_walk, hop2_opt, top5_rows =
@@ -223,17 +222,23 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
         let hops = match hop2_opt with Some h -> [ hop1_trace; h ] | None -> [ hop1_trace ] in
         Ok ("<KEYS_ONLY>", cert_walk, 0.0, best_pair, hops, cert_walk)
       else
-        let* sp1 = Orn_client.extract_span ep ~question ~passage:(trunc 500 (row_plain_text r0)) in
         let* sp_win, win_rows, hops_used, certainty =
           match best_pair with
-          | [ ra; rb ] ->
+          | [ ra; rb ] when cert_walk >= 0.75 ->
               let pass2 = trunc 300 (row_plain_text ra) ^ " | " ^ trunc 300 (row_plain_text rb) in
               let* sp2 = Orn_client.extract_span ep ~question ~passage:pass2 in
-              if sp1.answerable_prob >= 0.78 && sp1.span_conf >= sp2.span_conf *. 1.15 && p1_win >= 0.70 && cert_walk < 0.75 then
+              Ok (sp2, [ ra; rb ], (match hop2_opt with Some h -> [ hop1_trace; h ] | None -> [ hop1_trace ]), cert_walk)
+          | [ ra; rb ] ->
+              let* sp1 = Orn_client.extract_span ep ~question ~passage:(trunc 500 (row_plain_text r0)) in
+              let pass2 = trunc 300 (row_plain_text ra) ^ " | " ^ trunc 300 (row_plain_text rb) in
+              let* sp2 = Orn_client.extract_span ep ~question ~passage:pass2 in
+              if sp1.answerable_prob >= 0.78 && sp1.span_conf >= sp2.span_conf *. 1.15 && p1_win >= 0.70 then
                 Ok (sp1, [ r0 ], [ hop1_trace ], min 0.99 (max p0 (0.5 *. sp1.answerable_prob +. 0.5 *. p0)))
               else
                 Ok (sp2, [ ra; rb ], (match hop2_opt with Some h -> [ hop1_trace; h ] | None -> [ hop1_trace ]), cert_walk)
-          | _ -> Ok (sp1, [ r0 ], [ hop1_trace ], cert_walk)
+          | _ ->
+              let* sp1 = Orn_client.extract_span ep ~question ~passage:(trunc 500 (row_plain_text r0)) in
+              Ok (sp1, [ r0 ], [ hop1_trace ], cert_walk)
         in
         let eff_cert =
           if sp_win.answerable_prob >= 0.85 && certainty >= 0.30 then max certainty 0.45 else certainty
@@ -263,33 +268,24 @@ let ask ?url ?bin ?use_vectors ?keys_only ?max_hops ?query_vector ?vector_model_
   ask_session ?url ?bin ?keys_only ?max_hops ?query_vector ?vector_model_id sess ~question
 
 let to_json (r : ask_result) =
-  let pair_j (t, k) = JObject [ ("entity_type", JString t); ("key", JString k) ] in
-  let wit_j (w : witness) = JObject [ ("entity_type", JString w.entity_type); ("key", JString w.key); ("rev", JInt w.rev); ("lsn", JInt w.lsn); ("text", JString w.text) ] in
-  let cand_j (c : candidate_trace) = JObject [ ("entity_type", JString c.entity_type); ("key", JString c.key); ("rev", JInt c.rev); ("lsn", JInt c.lsn); ("via", JString c.via); ("logit", JFloat c.score); ("prob", JFloat c.prob); ("preview", JString c.preview) ] in
-  let hop_j (h : hop_trace) = JObject ([ ("hop", JInt (Int64.of_int h.hop)); ("elapsed_ms", JFloat h.elapsed_ms); ("selected_key", JString h.selected_key); ("selected_prob", JFloat h.selected_prob); ("candidates", JArray (List.map cand_j h.candidates)) ] @ match h.from_key with Some k -> [ ("from_key", JString k) ] | None -> []) in
+  let pj (t, k) = JObject [ ("entity_type", JString t); ("key", JString k) ] in
+  let wj (w : witness) = JObject [ ("entity_type", JString w.entity_type); ("key", JString w.key); ("rev", JInt w.rev); ("lsn", JInt w.lsn); ("text", JString w.text) ] in
+  let cj (c : candidate_trace) = JObject [ ("entity_type", JString c.entity_type); ("key", JString c.key); ("rev", JInt c.rev); ("lsn", JInt c.lsn); ("via", JString c.via); ("logit", JFloat c.score); ("prob", JFloat c.prob); ("preview", JString c.preview) ] in
+  let hj (h : hop_trace) = JObject ([ ("hop", JInt (Int64.of_int h.hop)); ("elapsed_ms", JFloat h.elapsed_ms); ("selected_key", JString h.selected_key); ("selected_prob", JFloat h.selected_prob); ("candidates", JArray (List.map cj h.candidates)) ] @ match h.from_key with Some k -> [ ("from_key", JString k) ] | None -> []) in
   JObject [
-    ("question", JString r.question); ("status", JString r.status); ("answer", JString r.answer);
-    ("certainty", JFloat r.certainty); ("answerable_prob", JFloat r.answerable_prob);
-    ("span_conf", JFloat r.span_conf); ("backtracked", JBool r.backtracked);
-    ("model", JString r.model); ("cold_started", JBool r.cold_started);
-    ("model_boot_ms", JFloat r.model_boot_ms); ("vectors_synced", JInt (Int64.of_int r.vectors_synced));
-    ("vector_sync_ms", JFloat r.vector_sync_ms); ("known_at", JInt r.known_at); ("valid_at", JInt r.valid_at);
-    ("elapsed_ms", JFloat r.elapsed_ms);
-    ("keys", JArray (List.map (fun w -> pair_j (w.entity_type, w.key)) r.witnesses));
-    ("witnesses", JArray (List.map wit_j r.witnesses)); ("top5", JArray (List.map pair_j r.top5));
-    ("deferred_frontier", JArray (List.map pair_j r.deferred_frontier)); ("hops", JArray (List.map hop_j r.hops));
+    ("question", JString r.question); ("status", JString r.status); ("answer", JString r.answer); ("certainty", JFloat r.certainty); ("answerable_prob", JFloat r.answerable_prob);
+    ("span_conf", JFloat r.span_conf); ("backtracked", JBool r.backtracked); ("model", JString r.model); ("cold_started", JBool r.cold_started); ("model_boot_ms", JFloat r.model_boot_ms);
+    ("vectors_synced", JInt (Int64.of_int r.vectors_synced)); ("vector_sync_ms", JFloat r.vector_sync_ms); ("known_at", JInt r.known_at); ("valid_at", JInt r.valid_at); ("elapsed_ms", JFloat r.elapsed_ms);
+    ("keys", JArray (List.map (fun w -> pj (w.entity_type, w.key)) r.witnesses)); ("witnesses", JArray (List.map wj r.witnesses)); ("top5", JArray (List.map pj r.top5));
+    ("deferred_frontier", JArray (List.map pj r.deferred_frontier)); ("hops", JArray (List.map hj r.hops));
   ]
 
 let of_json = function
   | JObject fs ->
       let jf k = List.assoc_opt k fs in
-      let js k d = match jf k with Some (JString s) -> s | _ -> d in
-      let jfl k d = match jf k with Some (JFloat f) -> f | Some (JInt n) -> Int64.to_float n | _ -> d in
-      let ji k d = match jf k with Some (JInt n) -> Int64.to_int n | _ -> d in
-      let ji64 k d = match jf k with Some (JInt n) -> n | _ -> d in
-      let jb k d = match jf k with Some (JBool b) -> b | _ -> d in
-      let pair = function JObject pf -> (match (List.assoc_opt "entity_type" pf, List.assoc_opt "key" pf) with Some (JString t), Some (JString k) -> Some (t, k) | _ -> None) | _ -> None in
-      let pairs k = match jf k with Some (JArray xs) -> List.filter_map pair xs | _ -> [] in
+      let js k d = match jf k with Some (JString s) -> s | _ -> d and jfl k d = match jf k with Some (JFloat f) -> f | Some (JInt n) -> Int64.to_float n | _ -> d in
+      let ji k d = match jf k with Some (JInt n) -> Int64.to_int n | _ -> d and ji64 k d = match jf k with Some (JInt n) -> n | _ -> d and jb k d = match jf k with Some (JBool b) -> b | _ -> d in
+      let pairs k = match jf k with Some (JArray xs) -> List.filter_map (function JObject pf -> (match (List.assoc_opt "entity_type" pf, List.assoc_opt "key" pf) with Some (JString t), Some (JString k) -> Some (t, k) | _ -> None) | _ -> None) xs | _ -> [] in
       let wit = function JObject wf -> let g k = List.assoc_opt k wf in Some { entity_type = (match g "entity_type" with Some (JString s) -> s | _ -> ""); key = (match g "key" with Some (JString s) -> s | _ -> ""); rev = (match g "rev" with Some (JInt n) -> n | _ -> 0L); lsn = (match g "lsn" with Some (JInt n) -> n | _ -> 0L); text = (match g "text" with Some (JString s) -> s | _ -> "") } | _ -> None in
       let cand = function JObject cf -> let g k = List.assoc_opt k cf in Some { entity_type = (match g "entity_type" with Some (JString s) -> s | _ -> ""); key = (match g "key" with Some (JString s) -> s | _ -> ""); rev = (match g "rev" with Some (JInt n) -> n | _ -> 0L); lsn = (match g "lsn" with Some (JInt n) -> n | _ -> 0L); via = (match g "via" with Some (JString s) -> s | _ -> ""); score = (match g "logit" with Some (JFloat f) -> f | _ -> 0.0); prob = (match g "prob" with Some (JFloat f) -> f | _ -> 0.0); preview = (match g "preview" with Some (JString s) -> s | _ -> "") } | _ -> None in
       let hop = function JObject hf -> let g k = List.assoc_opt k hf in Some { hop = (match g "hop" with Some (JInt n) -> Int64.to_int n | _ -> 1); from_key = (match g "from_key" with Some (JString s) -> Some s | _ -> None); elapsed_ms = (match g "elapsed_ms" with Some (JFloat f) -> f | _ -> 0.0); selected_key = (match g "selected_key" with Some (JString s) -> s | _ -> ""); selected_prob = (match g "selected_prob" with Some (JFloat f) -> f | _ -> 0.0); candidates = (match g "candidates" with Some (JArray xs) -> List.filter_map cand xs | _ -> []) } | _ -> None in
