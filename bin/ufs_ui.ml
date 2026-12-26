@@ -21,7 +21,6 @@ let red = sgr "31"
 let bred = sgr "1;31"
 let magenta = sgr "35"
 let blue = sgr "34"
-let white = sgr "1;97"
 
 let status_badge = function
   | "SUFFICIENT" -> bgreen "● SUFFICIENT"
@@ -85,7 +84,7 @@ let print_result ~trace ~json (r : Semantic_ask.ask_result) =
   else begin
     Printf.printf "\n%s %s\n" (bcyan "?") (bold r.question);
     if r.answer <> "<KEYS_ONLY>" then (
-      let ans_s = if r.answer = "<ABSTAIN>" then bred "<ABSTAIN>" else white r.answer in
+      let ans_s = if r.answer = "<ABSTAIN>" then bred "<ABSTAIN>" else bold r.answer in
       Printf.printf "%s %s\n" (bgreen "›") ans_s);
     let bt_tag = if r.backtracked then " " ^ magenta "[backtracked]" else "" in
     Printf.printf "  %s  %s  %s%s\n"
