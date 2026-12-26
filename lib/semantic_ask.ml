@@ -87,7 +87,7 @@ let hybrid_candidates ?exclude ~k ~bm25 ~rows ~vecs_opt ~qvec_opt ~vmodel_opt ~s
   in
   List.iteri (fun idx (r, _) -> add r (1.0 /. float_of_int (61 + idx)) "bm25") (Semantic_bm25.topk_weighted ?exclude ~k:(k * 2) bm25 segments);
   (match (vecs_opt, qvec_opt, vmodel_opt) with
-  | Some vecs, Some qv, Some mid -> (match Vector_index.search_rows vecs ~model_id:mid ~query_vector:qv ~k:(k * 2) rows with Ok sr -> List.iteri (fun idx (h : Vector_index.scored_row) -> add h.row (1.0 /. float_of_int (61 + idx)) "vector") sr.hits | Error _ -> ())
+  | Some vecs, Some qv, Some mid -> (match Vector_index.search_rows vecs ~model_id:mid ~query_vector:qv ~k:(max 4 k) rows with Ok sr -> List.iteri (fun idx (h : Vector_index.scored_row) -> add h.row (0.45 /. float_of_int (61 + idx)) "vector") sr.hits | Error _ -> ())
   | _ -> ());
   let sorted = Hashtbl.fold (fun _ v acc -> v :: acc) tbl [] |> List.sort (fun (a, _, _) (b, _, _) -> Float.compare b a) in
   let out = List.filteri (fun i _ -> i < k) sorted |> List.map (fun (_, r, via) -> (r, via)) in
@@ -155,7 +155,7 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
     in
     let c1 = hybrid_candidates ~k:8 ~bm25:sess.bm25 ~rows:sess.live_rows ~vecs_opt:sess.vecs_opt
         ~qvec_opt:qvec_eff ~vmodel_opt ~segments:[ (question, 1.0) ] () in
-    let* s1_raw, ms1 = Orn_client.judge_candidates ep ~question (List.map (fun (r, _) -> trunc 270 (row_plain_text r)) c1) in
+    let* s1_raw, ms1 = Orn_client.judge_candidates ep ~question (List.map (fun (r, _) -> trunc 380 (row_plain_text r)) c1) in
     let scored1 =
       List.map2 (fun ((r, via), (z, sig_p)) sp -> (r, via, z, sig_p, sp)) (List.combine c1 s1_raw) (softmax_list (List.map fst s1_raw))
       |> List.sort (fun (_, _, z1, _, _) (_, _, z2, _, _) -> Float.compare z2 z1)
@@ -166,7 +166,7 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
       candidates = List.map (fun ((r : Reconstruct.rel_row), via, z, _, sp) ->
         { entity_type = r.entity_type; key = r.key; rev = r.rev; lsn = r.lsn; via; score = z; prob = sp; preview = trunc 96 (row_plain_text r) }) scored1;
     } in
-    let use_beam2 = max_hops >= 2 && List.length scored1 >= 2 && p0 < 0.60 in
+    let use_beam2 = max_hops >= 2 && List.length scored1 >= 2 && p0 < 0.30 in
     let branches =
       if max_hops < 2 then []
       else if use_beam2 then
@@ -194,10 +194,10 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
               else
                 let ev = trunc 230 (row_plain_text rb) in
                 let* res, ms = Orn_client.judge_candidates ep ~question ~known_fact:ev
-                  (List.map (fun (_, _, _, _, _, _, rc, _) -> trunc 250 (row_plain_text rc)) items) in
+                  (List.map (fun (_, _, _, _, _, _, rc, _) -> trunc 340 (row_plain_text rc)) items) in
                 let ps = softmax_list (List.map fst res) in
                 let joined = List.map2 (fun (_, _, _, _, _, _, rc, via) ((z2, sig2), p2) ->
-                  (bi, rb, zb, sigb, pb, rc, via, z2, sig2, p2, 0.55 *. zb +. 0.45 *. z2)) items (List.combine res ps) in
+                  (bi, rb, zb, sigb, pb, rc, via, z2, sig2, p2, 0.65 *. zb +. 0.35 *. z2)) items (List.combine res ps) in
                 eval_br (List.rev_append joined acc) (ms_tot +. ms) rest
         in
         let* scored2, ms2 = eval_br [] 0.0 branches in
@@ -207,7 +207,7 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
         let dedup2 = List.filter (fun (_, _, _, _, _, (r : Reconstruct.rel_row), _, _, _, _, _) ->
           let id = (r.entity_type, r.key) in
           if Hashtbl.mem seen2 id then false else (Hashtbl.add seen2 id (); true)) sorted2 in
-        let bi, rb, _, sigb, pb, rc, _, _, sigc, pc, _ = List.hd dedup2 in
+        let bi, rb, _, sigb, pb, rc, _, zc, sigc, pc, _ = List.hd dedup2 in
         let cert = min 0.99 (max 0.01 (sqrt (pb *. pc) *. 0.65 +. 0.5 *. (sigb +. sigc) *. 0.35)) in
         let h2 = {
           hop = 2; from_key = Some rb.key; elapsed_ms = ms2; selected_key = rc.key; selected_prob = pc;
@@ -215,7 +215,11 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
             { entity_type = r.entity_type; key = r.key; rev = r.rev; lsn = r.lsn; via; score = z; prob = p; preview = trunc 96 (row_plain_text r) });
         } in
         let top5 = merge_unique ~limit:5 [ (rb, ""); (rc, "") ] (List.map (fun (_, _, _, _, _, r, _, _, _, _, _) -> (r, "")) dedup2) |> List.map fst in
-        Ok ([ rb; rc ], bi > 0, pb, cert, Some h2, top5)
+        if zc < 0.0 then
+          (* Hop-2 found no genuinely relevant bridge -> stay cleanly on Hop-1 winner *)
+          Ok ([ r0 ], false, p0, min 0.99 (0.65 *. p0 +. 0.35 *. sig0), Some h2, merge_unique ~limit:5 [ (r0, "") ] (List.map (fun (r, _, _, _, _) -> (r, "")) scored1) |> List.map fst)
+        else
+          Ok ([ rb; rc ], bi > 0, pb, cert, Some h2, top5)
     in
     let* answer, answerable_prob, span_conf, win_rows, hops_used, certainty =
       if keys_only then
@@ -232,7 +236,9 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
               let* sp1 = Orn_client.extract_span ep ~question ~passage:(trunc 500 (row_plain_text r0)) in
               let pass2 = trunc 300 (row_plain_text ra) ^ " | " ^ trunc 300 (row_plain_text rb) in
               let* sp2 = Orn_client.extract_span ep ~question ~passage:pass2 in
-              if sp1.answerable_prob >= 0.78 && sp1.span_conf >= sp2.span_conf *. 1.15 && p1_win >= 0.70 then
+              if (sp1.answerable_prob >= 0.78 && sp1.span_conf >= sp2.span_conf *. 1.10 && p1_win >= 0.60)
+                 || (sp1.answerable_prob >= 0.80 && cert_walk < 0.65)
+              then
                 Ok (sp1, [ r0 ], [ hop1_trace ], min 0.99 (max p0 (0.5 *. sp1.answerable_prob +. 0.5 *. p0)))
               else
                 Ok (sp2, [ ra; rb ], (match hop2_opt with Some h -> [ hop1_trace; h ] | None -> [ hop1_trace ]), cert_walk)
@@ -241,12 +247,10 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
               Ok (sp1, [ r0 ], [ hop1_trace ], cert_walk)
         in
         let eff_cert =
-          if sp_win.answerable_prob >= 0.85 && certainty >= 0.30 then max certainty 0.45 else certainty
-        in
-        let ans =
-          if eff_cert >= 0.42 && sp_win.span <> "" && sp_win.answerable_prob >= 0.35 then clean_span sp_win.span
-          else "<ABSTAIN>"
-        in
+          if sp_win.answerable_prob >= 0.85 && certainty >= 0.30 then max certainty 0.45
+          else if List.length win_rows = 1 && sp_win.answerable_prob >= 0.55 && p0 >= 0.30 then max certainty 0.43
+          else certainty in
+        let ans = if eff_cert >= 0.42 && sp_win.span <> "" && sp_win.answerable_prob >= 0.35 then clean_span sp_win.span else "<ABSTAIN>" in
         Ok (ans, sp_win.answerable_prob, sp_win.span_conf, win_rows, hops_used, eff_cert)
     in
     let status = if certainty >= 0.65 then "SUFFICIENT" else if certainty >= 0.42 then "EXPAND_FRONTIER" else "INCOMPLETE" in
