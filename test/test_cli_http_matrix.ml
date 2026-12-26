@@ -114,7 +114,7 @@ let test_http_matrix () =
             ("/v1/index", [ "GET" ]); ("/v1/index/search", [ "POST" ]);
             ("/v1/vectors", [ "GET"; "POST" ]); ("/v1/graph", [ "GET" ]);
             ("/v1/graph/expand", [ "POST" ]); ("/v1/semantic/join", [ "POST" ]);
-            ("/v1/semantic/expand", [ "POST" ]); ("/v1/checkpoints", [ "GET" ]);
+            ("/v1/semantic/expand", [ "POST" ]); ("/v1/ask", [ "POST" ]); ("/v1/checkpoints", [ "GET" ]);
             ("/v1/checkpoint", [ "POST" ]); ("/v1/history", [ "GET" ]);
             ("/v1/reconstruct", [ "GET" ]); ("/v1/replay", [ "GET" ]); ("/v1/verify", [ "GET" ]);
           ] in

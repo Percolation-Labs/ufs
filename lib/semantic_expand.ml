@@ -25,17 +25,16 @@ type expand_request = {
 
 let ( let* ) = Result.bind
 
-let run_expand widx (req : expand_request) =
+let run_expand ?vectors ?query_vector ?vector_model_id widx (req : expand_request) =
   let* budget = validate_budget req.budget in
   let snap = Walk_index.snapshot widx in
   let use_sem_pool = (not req.use_stored_edges) || Option.is_some req.candidate_threshold in
   let threshold = Option.value req.candidate_threshold ~default:0.0 in
   let ti_opt = if use_sem_pool && threshold > 0.0 then Some (Walk_index.text_index widx) else None in
-  let fallback_pool =
-    if use_sem_pool && Option.is_none ti_opt then
-      match req.target_type with Some t -> Walk_index.rows_of_type widx t | None -> snap.rows
-    else []
+  let target_rows =
+    match req.target_type with Some t -> Walk_index.rows_of_type widx t | None -> snap.rows
   in
+  let fallback_pool = if use_sem_pool && Option.is_none ti_opt then target_rows else [] in
   let lookup_ref (rf : entity_ref) = Walk_index.find_row widx ~entity_type:rf.entity_type ~key:rf.key in
   let select_fast (spec : set_spec) =
     if spec.keys <> [] && Option.is_none spec.field && Option.is_none spec.query then
@@ -86,6 +85,19 @@ let run_expand widx (req : expand_request) =
           Hashtbl.replace seen id ();
           out := (nb, 1.0, "stored_edge") :: !out))
       (stored_neighbors r);
+    (match (vectors, query_vector, vector_model_id) with
+    | Some vecs, Some qv, Some mid -> (
+        match Vector_index.search_rows vecs ~model_id:mid ~query_vector:qv ~k:budget.max_candidates_per_row target_rows with
+        | Ok sr ->
+            List.iter
+              (fun (h : Vector_index.scored_row) ->
+                let id = id_of_row h.row in
+                if id <> id_of_row r && not (Hashtbl.mem visited_tbl id || Hashtbl.mem seen id) then (
+                  Hashtbl.replace seen id ();
+                  out := (h.row, h.score, "vector_predicate") :: !out))
+              sr.hits
+        | Error _ -> ())
+    | _ -> ());
     if use_sem_pool then
       (match ti_opt with
       | Some ti ->

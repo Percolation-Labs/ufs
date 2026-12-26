@@ -101,6 +101,9 @@ let parse_judge j =
           | Some "jev" ->
               let url = match jstr_opt "url" ev with Some u -> u | None -> Option.value (Sys.getenv_opt "UFS_DECISION_URL") ~default:Semantic_judge.default_jev_url in
               Ok (Semantic_judge.Jev { url; model; min_probability = min_prob; timeout_s; batch_size; auth_header = env_auth () })
+          | Some "orn" ->
+              let* ep = Orn_client.ensure_ready ?url:(jstr_opt "url" ev) () in
+              Ok (Semantic_judge.Http { url = ep.url ^ "/v1/judge"; model = ep.model; min_probability = min_prob; timeout_s; batch_size; auth_header = None })
           | Some "http" -> (
               match (match jstr_opt "url" ev with Some _ as u -> u | None -> Sys.getenv_opt "UFS_DECISION_URL") with
               | None -> Error "evaluator.type='http' requires 'url' or UFS_DECISION_URL"

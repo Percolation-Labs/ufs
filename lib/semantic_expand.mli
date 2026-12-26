@@ -25,4 +25,10 @@ type expand_request = {
   include_payload : bool;
 }
 
-val run_expand : Walk_index.t -> expand_request -> (Semantic_join.run_result, string) result
+val run_expand :
+  ?vectors:Vector_index.t ->
+  ?query_vector:float array ->
+  ?vector_model_id:string ->
+  Walk_index.t ->
+  expand_request ->
+  (Semantic_join.run_result, string) result

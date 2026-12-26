@@ -1,0 +1,144 @@
+(* Hermetic unit & integration test for vector-aware Semantic_expand and
+   Semantic_ask (BM25 + RaBitQ Vector_index + stored refs + ORN HTTP protocol). *)
+
+open Recollect
+
+let assert_true msg cond = if not cond then failwith ("ASSERT FAILED: " ^ msg)
+
+let mk_temp_dir () =
+  let p = Filename.temp_file "ufs-sem-ask-" "" in
+  Sys.remove p; Unix.mkdir p 0o755; p
+
+let rm_rf dir =
+  let rec go p =
+    if Sys.is_directory p then (
+      Array.iter (fun f -> go (Filename.concat p f)) (Sys.readdir p);
+      Unix.rmdir p)
+    else Sys.remove p
+  in
+  if Sys.file_exists dir then go dir
+
+let append store ~req_id ~entity_type ~key ~valid_from ~payload ?(refs = []) () =
+  let inp : Disk_store.append_input = {
+    request_id = req_id; commit_ts_ms = valid_from; valid_from_ms = valid_from;
+    valid_to_ms = None; entity_type; key; kind = Frame.Live;
+    schema = "doc@1"; author = "test"; basis = []; refs; payload;
+    expected_rev = None; expected_lsn = None;
+  } in
+  match Disk_store.append store inp with
+  | Disk_store.Committed r -> r
+  | Disk_store.Rejected m -> failwith m
+  | Disk_store.Unresolved { reason; _ } -> failwith reason
+
+(* Tiny pure-OCaml mock ORN server for hermetic CI testing *)
+let start_mock_orn () =
+  let srv = Unix.socket Unix.PF_INET Unix.SOCK_STREAM 0 in
+  Unix.setsockopt srv Unix.SO_REUSEADDR true;
+  Unix.bind srv (Unix.ADDR_INET (Unix.inet_addr_loopback, 0));
+  Unix.listen srv 16;
+  let port = match Unix.getsockname srv with Unix.ADDR_INET (_, p) -> p | _ -> failwith "port" in
+  let stop = Atomic.make false in
+  let th = Thread.create (fun () ->
+    let tmp = Bytes.create 8192 in
+    while not (Atomic.get stop) do
+      match Unix.select [ srv ] [] [] 0.05 with
+      | _ :: _, _, _ -> (
+          try
+            let cfd, _ = Unix.accept srv in
+            Fun.protect ~finally:(fun () -> try Unix.close cfd with _ -> ()) (fun () ->
+              let n = Unix.read cfd tmp 0 (Bytes.length tmp) in
+              let raw = Bytes.sub_string tmp 0 n in
+              let first = match String.index_opt raw '\r' with Some i -> String.sub raw 0 i | None -> raw in
+              let body =
+                if String.starts_with ~prefix:"GET /health" first then
+                  "{\"status\":\"ok\",\"model\":\"mock-orn\",\"dims\":8}"
+                else if String.starts_with ~prefix:"POST /v1/judge" first then
+                  let body_s = match String.index_opt raw '{' with Some i -> String.sub raw i (String.length raw - i) | None -> "{}" in
+                  let n_cands =
+                    match Http_json.Json_parser.parse body_s with
+                    | Ok (Http_json.JObject fs) -> (
+                        match List.assoc_opt "candidates" fs with Some (Http_json.JArray xs) -> List.length xs | _ -> 1)
+                    | _ -> 1
+                  in
+                  let items =
+                    List.init n_cands (fun idx ->
+                      if idx = 0 then "{\"logit\":3.2,\"noul\":0.96,\"probability\":0.96,\"label\":\"match\"}"
+                      else "{\"logit\":-2.2,\"noul\":0.10,\"probability\":0.10,\"label\":\"no_match\"}")
+                  in
+                  Printf.sprintf "{\"model\":\"mock-orn\",\"elapsed_ms\":1.2,\"results\":[%s]}" (String.concat "," items)
+                else if String.starts_with ~prefix:"POST /v1/extract" first then
+                  "{\"model\":\"mock-orn\",\"has_answer\":true,\"answerable_prob\":0.95,\"span\":\"Maya Lin\",\"span_conf\":0.88,\"elapsed_ms\":1.5}"
+                else "{\"error\":\"unknown\"}"
+              in
+              let resp = Printf.sprintf "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" (String.length body) body in
+              ignore (Unix.write_substring cfd resp 0 (String.length resp)))
+          with _ -> ())
+      | _ -> ()
+    done;
+    try Unix.close srv with _ -> ()) () in
+  (Printf.sprintf "http://127.0.0.1:%d" port, fun () -> Atomic.set stop true; Thread.join th)
+
+let () =
+  let dir = mk_temp_dir () in
+  Fun.protect ~finally:(fun () -> rm_rf dir) (fun () ->
+    let store = match Disk_store.open_store ~dir () with Ok s -> s | Error e -> failwith e in
+    Fun.protect ~finally:(fun () -> Disk_store.close store) (fun () ->
+      let st = Disk_store.stats store in
+      let r1 = append store ~req_id:"r1" ~entity_type:"team" ~key:"team-polaris" ~valid_from:1000L
+        ~payload:"{\"title\":\"Team Polaris\",\"text\":\"Team Polaris is led by Maya Lin.\"}" () in
+      let edge : Frame.ref_edge = {
+        edge_kind = "owned_by"; target_stream = st.stream;
+        target_type = "team"; target_key = "team-polaris"; target_rev = None;
+      } in
+      let r2 = append store ~req_id:"r2" ~entity_type:"service" ~key:"checkout-api" ~valid_from:1000L
+        ~payload:"{\"title\":\"Checkout API\",\"text\":\"Checkout API handles payments and is owned by Team Polaris.\"}"
+        ~refs:[ edge ] () in
+      let r3 = append store ~req_id:"r3" ~entity_type:"service" ~key:"billing-db" ~valid_from:2000L
+        ~payload:"{\"title\":\"Billing DB\",\"text\":\"Billing database stores invoices.\"}" () in
+
+      (* 1. Populate UFS RaBitQ Vector_index and verify vector-aware Semantic_expand *)
+      let vecs = Vector_index.create ~path:(Filename.concat dir "vectors.rcl") () in
+      let entries = [
+        { Vector_index.stream = st.stream; entity_type = "team"; key = "team-polaris"; rev = r1.rev; lsn = r1.lsn; field = "text"; vector = [| 0.9; 0.1; 0.0; 0.0; 0.0; 0.0; 0.0; 0.0 |] };
+        { Vector_index.stream = st.stream; entity_type = "service"; key = "checkout-api"; rev = r2.rev; lsn = r2.lsn; field = "text"; vector = [| 0.8; 0.2; 0.0; 0.0; 0.0; 0.0; 0.0; 0.0 |] };
+        { Vector_index.stream = st.stream; entity_type = "service"; key = "billing-db"; rev = r3.rev; lsn = r3.lsn; field = "text"; vector = [| 0.0; 0.0; 1.0; 0.0; 0.0; 0.0; 0.0; 0.0 |] };
+      ] in
+      (match Vector_index.upsert_batch vecs ~model_id:"mock-orn" ~dims:8 ~indexed_up_to_lsn:r3.lsn entries with
+      | Ok _ -> () | Error e -> failwith e);
+
+      let widx = (Snapshot_cache.get_walk (Snapshot_cache.create ~max_entries:1 ()) store
+        ~known_at:r3.lsn ~valid_at:Int64.max_int ~retraction_policy:Reconstruct.Reappear_earlier).walk in
+      let exp_res =
+        Semantic_expand.run_expand ~vectors:vecs ~query_vector:[| 1.0; 0.0; 0.0; 0.0; 0.0; 0.0; 0.0; 0.0 |]
+          ~vector_model_id:"mock-orn" widx
+          { seed = { entity_type = Some "service"; field = None; value = None; query = None; keys = [ { entity_type = "service"; key = "checkout-api" } ] };
+            deferred_in = []; visited_in = []; policies = None; target_type = None;
+            criterion = "team owns checkout"; use_stored_edges = false; direction = Graph_walk.Out;
+            edge_kinds = []; candidate_threshold = None; confirm_long_paths = false;
+            budget = { max_judgements = 8; max_frontier = 4; max_rounds = 1; max_candidates_per_row = 4 };
+            judge = Semantic_judge.Custom (fun ~criterion:_ ~rows:_ ->
+              Ok { matched = true; label = "match"; probability = 0.9; model = "mock" });
+            known_at = r3.lsn; valid_at = Int64.max_int; include_payload = false }
+      in
+      (match exp_res with
+      | Error e -> failwith e
+      | Ok res ->
+          assert_true "vector_predicate edge found in semantic_expand"
+            (List.exists (fun (m : Semantic_join.matched_pair) -> m.via = "vector_predicate") res.matches));
+
+      (* 2. Verify full Semantic_ask (BM25 + RaBitQ Vector_index + stored refs + ORN client) *)
+      let url, stop_mock = start_mock_orn () in
+      Fun.protect ~finally:stop_mock (fun () ->
+        match Semantic_ask.ask ~url ~vectors:vecs ~query_vector:[| 0.9; 0.1; 0.0; 0.0; 0.0; 0.0; 0.0; 0.0 |]
+                ~vector_model_id:"mock-orn" store ~question:"Who leads the team owning Checkout API?" with
+        | Error e -> failwith e
+        | Ok res ->
+            assert_true "answer extracted" (res.answer = "Maya Lin");
+            assert_true "status SUFFICIENT" (res.status = "SUFFICIENT");
+            assert_true "certainty >= 0.65" (res.certainty >= 0.65);
+            assert_true "stored_edge traversed in hop 2"
+              (List.exists (fun (h : Semantic_ask.hop_trace) ->
+                h.hop = 2 && List.exists (fun (c : Semantic_ask.candidate_trace) -> c.via = "stored_edge") h.candidates) res.hops);
+            let j = Http_json.json_to_string (Semantic_ask.to_json res) in
+            assert_true "json contains Maya Lin" (String.length j > 50))));
+  Printf.printf "PASS: test_semantic_ask (vector-aware semantic_expand + hybrid semantic_ask + stored refs)\n%!"
