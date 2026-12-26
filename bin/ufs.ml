@@ -55,20 +55,7 @@ let ingest_tsv store ~entity_type ~max_records path =
   !n
 
 let split_markdown_sections ~base_key raw =
-  let sections = ref [] and cur_title = ref base_key and cur_buf = Buffer.create 256 and idx = ref 0 in
-  let flush () =
-    let body = String.trim (Buffer.contents cur_buf) in
-    Buffer.clear cur_buf;
-    if String.length body >= 30 then (incr idx; sections := (Printf.sprintf "%s#%d" base_key !idx, !cur_title, body) :: !sections)
-  in
-  List.iter (fun l ->
-    let t = String.trim l in
-    if String.starts_with ~prefix:"#" t then (
-      flush ();
-      let h = String.trim (String.map (function '#' -> ' ' | c -> c) t) in
-      cur_title := if h = "" then base_key else base_key ^ " — " ^ h)
-    else (Buffer.add_string cur_buf l; Buffer.add_char cur_buf '\n')) (String.split_on_char '\n' raw);
-  flush (); List.rev !sections
+  Semantic_bm25.split_markdown_chunks ~base_key ~max_c:760 ~overlap:120 raw
 
 let rec collect_text_files acc path =
   if not (Sys.file_exists path) then acc
@@ -90,18 +77,16 @@ let ingest_path store ~entity_type ~max_records path =
       if !n < max_records then
         let rel = if String.starts_with ~prefix:root_prefix f then String.sub f (String.length root_prefix) (String.length f - String.length root_prefix) else Filename.basename f in
         let secs = split_markdown_sections ~base_key:rel (In_channel.with_open_bin f In_channel.input_all) in
-        let doc_key = "file:" ^ rel in
-        if secs <> [] then (
-          let (_, first_t, first_b) = List.hd secs in
-          let preview = if String.length first_b > 280 then String.sub first_b 0 280 else first_b in
-          append_record store ~entity_type ~key:doc_key ~title:rel ~text:(first_t ^ ": " ^ preview) ();
-          incr n;
-          List.iter (fun (sk, stitle, sbody) ->
-            if !n < max_records then (
-              let text = if String.length sbody > 600 then String.sub sbody 0 600 else sbody in
-              let ref_edge : Frame.ref_edge = { edge_kind = "part_of"; target_stream = (Disk_store.stats store).stream; target_type = entity_type; target_key = doc_key; target_rev = None } in
-              append_record store ~entity_type ~key:sk ~title:stitle ~text ~refs:[ ref_edge ] ();
-              incr n)) secs)) files;
+        let stream = (Disk_store.stats store).stream in
+        let prev_key = ref None in
+        List.iter (fun (sk, stitle, sbody) ->
+          if !n < max_records then (
+            let refs = match !prev_key with
+              | None -> []
+              | Some pk -> [ { Frame.edge_kind = "next_section"; target_stream = stream; target_type = entity_type; target_key = pk; target_rev = None } ]
+            in
+            append_record store ~entity_type ~key:sk ~title:stitle ~text:sbody ~refs ();
+            prev_key := Some sk; incr n)) secs) files;
     !n
 
 let with_store dir f =
@@ -245,17 +230,23 @@ let cmd_index_vectors args =
       | x :: xs when n >= 32 -> chunks (List.rev cur :: acc) [ x ] 1 xs
       | x :: xs -> chunks acc (x :: cur) (n + 1) xs
     in
+    let total_p = List.length pending and batch_i = ref 0 in
     List.iter (fun batch ->
-      let txts = List.map (fun r ->
-        let s = Semantic_ask.row_plain_text r in
-        if String.length s > 280 then String.sub s 0 280 else s) batch in
+      incr batch_i;
+      let txts = List.map (fun r -> Semantic_bm25.utf8_trunc 280 (Semantic_ask.row_plain_text r)) batch in
       let vs = match Orn_client.embed_batch ep txts with Ok (v, _) -> v | Error m -> fail m in
       let entries = List.map2 (fun (r : Reconstruct.rel_row) vector ->
         { Vector_index.stream = st.stream; entity_type = r.entity_type; key = r.key;
           rev = r.rev; lsn = r.lsn; field = "text"; vector }) batch vs in
       let max_lsn = List.fold_left (fun m (r : Reconstruct.rel_row) -> max m r.lsn) indexed_lsn batch in
       (match Vector_index.upsert_batch vecs ~model_id:ep.model ~dims:ep.dims ~indexed_up_to_lsn:max_lsn entries with
-      | Ok _ -> done_n := !done_n + List.length entries | Error m -> fail m)) (chunks [] [] 0 pending);
+      | Ok _ ->
+          done_n := !done_n + List.length entries;
+          if !batch_i mod 10 = 0 || !done_n = total_p then
+            let dt = max 0.01 (Unix.gettimeofday () -. t0) in
+            Printf.eprintf "\r[index-vectors] %d / %d (%d%%) · %.0f rec/s%!" !done_n total_p (100 * !done_n / max 1 total_p) (float_of_int !done_n /. dt)
+      | Error m -> fail m)) (chunks [] [] 0 pending);
+    if total_p > 0 then Printf.eprintf "\n%!";
     Printf.printf "Indexed %d new RaBitQ vectors (%s, %dd) in %.2fs -> %s/vectors.rcl\n%!"
       !done_n ep.model ep.dims (Unix.gettimeofday () -. t0) !dir)
 

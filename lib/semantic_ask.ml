@@ -28,12 +28,8 @@ type session = { widx : Walk_index.t; live_rows : Reconstruct.rel_row list; bm25
 
 let ( let* ) = Result.bind
 
-let normalize_ws s =
-  let b = Buffer.create (String.length s) and sp = ref true in
-  String.iter (function ' ' | '\t' | '\n' | '\r' -> if not !sp then (Buffer.add_char b ' '; sp := true) | c -> Buffer.add_char b c; sp := false) s;
-  String.trim (Buffer.contents b)
-
-let trunc n s = let s = normalize_ws s in if String.length s <= n then s else String.sub s 0 n
+let normalize_ws = Semantic_bm25.normalize_ws
+let trunc = Semantic_bm25.utf8_trunc
 
 let rec collect_json buf = function
   | JString s -> Buffer.add_char buf ' '; Buffer.add_string buf s
@@ -58,7 +54,7 @@ let row_plain_text (r : Reconstruct.rel_row) =
       | _ -> Buffer.add_string b r.key; Buffer.add_string b ": "; collect_json b (JObject fs))
   | Ok j -> Buffer.add_string b r.key; Buffer.add_string b ": "; collect_json b j
   | Error _ -> Buffer.add_string b r.key; Buffer.add_string b ": "; Buffer.add_string b r.payload);
-  normalize_ws (Buffer.contents b)
+  Semantic_bm25.clean_prose (Buffer.contents b)
 
 let clean_span raw =
   let s = normalize_ws raw in
@@ -75,35 +71,34 @@ let softmax_list = function
       let es = List.map (fun v -> Stdlib.exp (v -. mx)) xs in
       let s = max 1e-12 (List.fold_left ( +. ) 0.0 es) in
       List.map (fun e -> e /. s) es
-
-let hybrid_candidates ?exclude ~k ~bm25 ~rows ~vecs_opt ~qvec_opt ~vmodel_opt ~segments () =
+let merge_unique ~limit xs ys =
+  let seen = Hashtbl.create 16 and out = ref [] in
+  let push (r, via) = let id = (r.Reconstruct.entity_type, r.key) in if List.length !out < limit && not (Hashtbl.mem seen id) then (Hashtbl.add seen id (); out := (r, via) :: !out) in
+  List.iter push xs; List.iter push ys; List.rev !out
+let hybrid_candidates ?exclude ?(vec_reserve = 1) ~k ~bm25_hits ~rows ~vecs_opt ~qvec_opt ~vmodel_opt () =
   let tbl : (string * string, float * Reconstruct.rel_row * string) Hashtbl.t = Hashtbl.create 32 in
   let add r add_sc tag =
     let id = (r.Reconstruct.entity_type, r.key) in
-    if exclude <> Some id then
-      match Hashtbl.find_opt tbl id with
-      | None -> Hashtbl.replace tbl id (add_sc, r, tag)
-      | Some (sc, _, prev) -> Hashtbl.replace tbl id (sc +. add_sc, r, (if prev = tag then tag else "hybrid"))
+    if exclude <> Some id then match Hashtbl.find_opt tbl id with None -> Hashtbl.replace tbl id (add_sc, r, tag) | Some (sc, _, prev) -> Hashtbl.replace tbl id (sc +. add_sc, r, (if prev = tag then tag else "hybrid"))
   in
-  List.iteri (fun idx (r, _) -> add r (1.0 /. float_of_int (61 + idx)) "bm25") (Semantic_bm25.topk_weighted ?exclude ~k:(k * 2) bm25 segments);
-  (match (vecs_opt, qvec_opt, vmodel_opt) with
-  | Some vecs, Some qv, Some mid -> (match Vector_index.search_rows vecs ~model_id:mid ~query_vector:qv ~k:(max 4 k) rows with Ok sr -> List.iteri (fun idx (h : Vector_index.scored_row) -> add h.row (0.45 /. float_of_int (61 + idx)) "vector") sr.hits | Error _ -> ())
-  | _ -> ());
-  let sorted = Hashtbl.fold (fun _ v acc -> v :: acc) tbl [] |> List.sort (fun (a, _, _) (b, _, _) -> Float.compare b a) in
-  let out = List.filteri (fun i _ -> i < k) sorted |> List.map (fun (_, r, via) -> (r, via)) in
-  if out <> [] then out
-  else List.filter (fun (r : Reconstruct.rel_row) -> exclude <> Some (r.entity_type, r.key)) rows |> List.filteri (fun i _ -> i < k) |> List.map (fun r -> (r, "scan"))
+  List.iteri (fun idx (r, _) -> add r (1.0 /. float_of_int (61 + idx)) "bm25") bm25_hits;
+  let vec_hits = match (vecs_opt, qvec_opt, vmodel_opt) with
+    | Some vecs, Some qv, Some mid -> (match Vector_index.search_rows vecs ~model_id:mid ~query_vector:qv ~k:(max 6 k) rows with Ok sr -> List.filter (fun (h : Vector_index.scored_row) -> exclude <> Some (h.row.entity_type, h.row.key)) sr.hits | Error _ -> [])
+    | _ -> []
+  in
+  List.iteri (fun idx (h : Vector_index.scored_row) -> add h.row (0.65 /. float_of_int (61 + idx)) "vector") vec_hits;
+  let ranked = Hashtbl.fold (fun _ v acc -> v :: acc) tbl [] |> List.sort (fun (a, _, _) (b, _, _) -> Float.compare b a) |> List.map (fun (_, r, via) -> (r, via)) in
+  let vr = if vec_hits <> [] && k >= 4 then min vec_reserve 2 else 0 in
+  let head = List.filteri (fun i _ -> i < k - vr) ranked in
+  let vec_only = List.map (fun (h : Vector_index.scored_row) -> (h.row, "vector")) vec_hits in
+  let out = merge_unique ~limit:k (merge_unique ~limit:k head (List.filteri (fun i _ -> i < vr) (List.filter (fun ((r : Reconstruct.rel_row), _) -> not (List.exists (fun ((hr : Reconstruct.rel_row), _) -> (hr.entity_type, hr.key) = (r.entity_type, r.key)) head)) vec_only))) ranked in
+  if out <> [] then out else List.filter (fun (r : Reconstruct.rel_row) -> exclude <> Some (r.entity_type, r.key)) rows |> List.filteri (fun i _ -> i < k) |> List.map (fun r -> (r, "scan"))
 
 let stored_neighbors ~widx ~limit (r : Reconstruct.rel_row) =
   let exp = Walk_index.expand ~direction:Graph_walk.Both ~limit ~include_payload:false widx ~start_type:r.entity_type ~start_key:r.key ~max_depth:1 in
   List.filter_map (fun (ns : Graph_walk.node_summary) ->
     if ns.entity_type = r.entity_type && ns.key = r.key then None
     else Option.map (fun nb -> (nb, "stored_edge")) (Walk_index.find_row widx ~entity_type:ns.entity_type ~key:ns.key)) exp.nodes
-
-let merge_unique ~limit xs ys =
-  let seen = Hashtbl.create 16 and out = ref [] in
-  let push (r, via) = let id = (r.Reconstruct.entity_type, r.key) in if List.length !out < limit && not (Hashtbl.mem seen id) then (Hashtbl.add seen id (); out := (r, via) :: !out) in
-  List.iter push xs; List.iter push ys; List.rev !out
 
 let create_session ?cache ?(use_vectors = true) ?known_at ?valid_at ?entity_type ?vectors store =
   let st = Disk_store.stats store in
@@ -153,8 +148,9 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
           match Orn_client.embed_batch ep [ trunc 280 question ] with Ok ([ v ], _) -> Some v | _ -> None)
       | _ -> None
     in
-    let c1 = hybrid_candidates ~k:8 ~bm25:sess.bm25 ~rows:sess.live_rows ~vecs_opt:sess.vecs_opt
-        ~qvec_opt:qvec_eff ~vmodel_opt ~segments:[ (question, 1.0) ] () in
+    let bm1 = Semantic_bm25.topk ~k:16 sess.bm25 question in
+    let c1 = hybrid_candidates ~k:8 ~bm25_hits:bm1 ~rows:sess.live_rows ~vecs_opt:sess.vecs_opt
+        ~qvec_opt:qvec_eff ~vmodel_opt () in
     let* s1_raw, ms1 = Orn_client.judge_candidates ep ~question (List.map (fun (r, _) -> trunc 380 (row_plain_text r)) c1) in
     let scored1 =
       List.map2 (fun ((r, via), (z, sig_p)) sp -> (r, via, z, sig_p, sp)) (List.combine c1 s1_raw) (softmax_list (List.map fst s1_raw))
@@ -176,11 +172,13 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
     in
     let hop2_work =
       List.concat_map (fun (bi, rb, zb, sigb, pb, k2) ->
-        let ev = trunc 230 (row_plain_text rb) in
-        let edges = stored_neighbors ~widx:sess.widx ~limit:4 rb in
-        let hyb = hybrid_candidates ~exclude:(rb.entity_type, rb.key) ~k:k2 ~bm25:sess.bm25 ~rows:sess.live_rows
-            ~vecs_opt:sess.vecs_opt ~qvec_opt:qvec_eff ~vmodel_opt ~segments:[ (question, 2.0); (ev, 1.0) ] () in
-        List.map (fun (rc, via) -> (bi, rb, zb, sigb, pb, ev, rc, via)) (merge_unique ~limit:k2 edges hyb)) branches
+        let raw_b = row_plain_text rb in
+        let ev_prompt = trunc 340 raw_b and ev_full = trunc 900 raw_b in
+        let edges = stored_neighbors ~widx:sess.widx ~limit:2 rb in
+        let bm2 = Semantic_bm25.topk_bridge ~exclude:(rb.entity_type, rb.key) ~k:(k2 * 2) sess.bm25 ~question ~bridge_text:ev_full in
+        let qv2 = match (sess.vecs_opt, vmodel_opt) with Some _, Some mid when mid = ep.Orn_client.model -> (match Orn_client.embed_batch ep [ trunc 280 (question ^ " " ^ ev_prompt) ] with Ok ([ v ], _) -> Some v | _ -> qvec_eff) | _ -> qvec_eff in
+        let hyb = hybrid_candidates ~exclude:(rb.entity_type, rb.key) ~vec_reserve:0 ~k:k2 ~bm25_hits:bm2 ~rows:sess.live_rows ~vecs_opt:sess.vecs_opt ~qvec_opt:qv2 ~vmodel_opt () in
+        List.map (fun (rc, via) -> (bi, rb, zb, sigb, pb, ev_prompt, rc, via)) (merge_unique ~limit:k2 edges hyb)) branches
     in
     let* best_pair, backtracked, p1_win, cert_walk, hop2_opt, top5_rows =
       if hop2_work = [] then
@@ -192,9 +190,9 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
               let items = List.filter (fun (b, _, _, _, _, _, _, _) -> b = bi) hop2_work in
               if items = [] then eval_br acc ms_tot rest
               else
-                let ev = trunc 230 (row_plain_text rb) in
+                let ev = trunc 340 (row_plain_text rb) in
                 let* res, ms = Orn_client.judge_candidates ep ~question ~known_fact:ev
-                  (List.map (fun (_, _, _, _, _, _, rc, _) -> trunc 340 (row_plain_text rc)) items) in
+                  (List.map (fun (_, _, _, _, _, _, rc, _) -> trunc 360 (row_plain_text rc)) items) in
                 let ps = softmax_list (List.map fst res) in
                 let joined = List.map2 (fun (_, _, _, _, _, _, rc, via) ((z2, sig2), p2) ->
                   (bi, rb, zb, sigb, pb, rc, via, z2, sig2, p2, 0.65 *. zb +. 0.35 *. z2)) items (List.combine res ps) in
@@ -215,7 +213,7 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
             { entity_type = r.entity_type; key = r.key; rev = r.rev; lsn = r.lsn; via; score = z; prob = p; preview = trunc 96 (row_plain_text r) });
         } in
         let top5 = merge_unique ~limit:5 [ (rb, ""); (rc, "") ] (List.map (fun (_, _, _, _, _, r, _, _, _, _, _) -> (r, "")) dedup2) |> List.map fst in
-        if zc < 0.0 then
+        if zc < -0.35 then
           (* Hop-2 found no genuinely relevant bridge -> stay cleanly on Hop-1 winner *)
           Ok ([ r0 ], false, p0, min 0.99 (0.65 *. p0 +. 0.35 *. sig0), Some h2, merge_unique ~limit:5 [ (r0, "") ] (List.map (fun (r, _, _, _, _) -> (r, "")) scored1) |> List.map fst)
         else
