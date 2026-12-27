@@ -1,86 +1,76 @@
-<p align="center"><img src="docs/logo.svg" alt="Recollect logo" width="72"></p>
+<p align="center">
+  <img src="docs/logo.svg" alt="Recollect logo" width="72">
+</p>
 
-# Recollect (UFS)
+<h1 align="center">Recollect (UFS)</h1>
 
-**Universal Function Storage** is a general-purpose bitemporal record engine. It
-keeps an append-only, durable record of typed assertions and answers two
-questions about any of them: what was recorded as of a given log position
+<p align="center">
+  <strong>Universal Function Storage</strong> — a pure-OCaml bitemporal record engine with Raft consensus, typed graph drift, and local Apple Silicon semantic graph reasoning.
+</p>
+
+<p align="center">
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#1-semantic-search--graph-reasoning-ufs-ask"><code>ufs ask</code></a> ·
+  <a href="#2-standalone-server--live-console">Live Console</a> ·
+  <a href="#architecture--boundary">Architecture</a> ·
+  <a href="#what-ships-today">What Ships Today</a> ·
+  <a href="#design--documentation">Docs</a>
+</p>
+
+---
+
+Recollect keeps an append-only, durable log of typed assertions and answers two
+questions about any record: what was recorded as of a given log position
 (`known_at`), and what was asserted to hold at a given valid time (`valid_at`).
-Each record names the schema that interprets it and the author that asserted it.
+Every record carries the schema that interprets it, the author that asserted it,
+and optional pinned references to other records.
 
-## What ships today
-
-- **Durable bitemporal log**: CRC-protected append-only segments, crash
-  recovery, retry idempotency (`request_id`), point-in-time reconstruction at
-  `(known_at, valid_at)`, and BLAKE2B-256 disk verification (`/v1/verify`).
-- **Conditional CAS & atomic batches**: per-event `expected_rev` /
-  `expected_lsn` checks and all-or-nothing `POST /v1/append-batch`
-  (`"atomic": true`) with `"pin_latest": true` server-side reference pinning
-  (including intra-batch targets).
-- **Bitemporal graph & drift observations**: `GET /v1/graph` bidirectional
-  neighborhood traversal with `ref_observations` (`changed`, `retracted`,
-  `unavailable`, `outside_coverage`), plus `/v1/catalog` and `/v1/index`.
-- **Raft consensus (`raft-rs-ffi`)**: embedded `tikv/raft-rs` replication
-  (`--raft-id`, `--raft-peers`, `--raft-lineage`), linearizable reads, graceful
-  leader drain, and automatic checkpoints.
-- **Embedded UF mode**: ephemeral `--port 0`, atomic `--endpoint-file`, and
-  Unix-socket `--lifeline` with idle grace shutdown (`--idle-shutdown-ms`).
-- **Local semantic graph reasoning (`ufs ask`)**: pure-OCaml multi-hop graph
-  walker with RaBitQ + BM25 hybrid entry, cavity-guided backtracking, diamond
-  evidence merging, and bitemporal time-travel (`--as-of`, `--known-at`). On
-  Apple Silicon, auto-downloads the self-contained **108 MB** Q8_0 `ORN-108M`
-  Metal 3 sidecar (`~0.3–0.5 s` cold boot, `~396 MB` RAM, auto-idle shutdown).
-- **Live Bitemporal Console**: built-in web UI served on `GET /`, with optional
-  `--auth-mode dev-hs256` grants auth and `--admin-port` separation.
-
-## 60-second quickstart
+## Quickstart
 
 ### Install
 
-**Prebuilt binaries (fastest — zero runtime dependencies):**
+Download prebuilt `ufs`, `recollectd`, and `recollect_project` binaries with
+zero runtime dependencies:
 
 ```sh
-# Apple Silicon macOS (installs recollectd, ufs, recollect_project into ./bin or /usr/local/bin)
+# Apple Silicon macOS
 curl -fsSL https://github.com/Percolation-Labs/ufs/releases/latest/download/recollectd-darwin-arm64.tar.gz | tar -xz
 
 # Linux x86_64
 curl -fsSL https://github.com/Percolation-Labs/ufs/releases/latest/download/recollectd-linux-x86_64.tar.gz | tar -xz
 ```
 
-Move `ufs`, `recollectd`, and `recollect_project` onto your `PATH` (for example
-`mv ufs recollectd recollect_project /usr/local/bin/`), install via Homebrew
-(`brew install --HEAD ./Formula/recollectd.rb`), or build from source with
-OCaml 5.4+, Dune 3.20+, Rust (`cargo`/`rustc`), and `protoc`:
+Move the binaries onto your `PATH` (for example `mv ufs recollectd recollect_project /usr/local/bin/`).
+
+<details>
+<summary>Alternative: Homebrew or build from source</summary>
 
 ```sh
+# Homebrew (HEAD)
+brew install --HEAD ./Formula/recollectd.rb
+
+# From source (OCaml 5.4+, Dune 3.20+, Rust, protoc; ~45s cold Cargo build, ~1–2s incremental)
 dune build --profile release bin/recollectd.exe bin/ufs.exe applications/postgres/recollect_project.exe
 ```
 
-*(The first `dune build` compiles `raft-rs-ffi` via Cargo, ~45s on a cold cache;
-incremental builds take ~1–2s.)*
+</details>
 
-### 1. Try semantic search & multi-hop graph reasoning (`ufs ask`)
+### 1. Semantic search & graph reasoning (`ufs ask`)
 
-Ingest any folder of Markdown/text docs (or a BotBoard repo), index RaBitQ
-vectors, and ask natural-language questions right away. On Apple Silicon, the
-first `ufs ask` automatically downloads the **108 MB** Q8_0 `ORN-108M` Metal 3
-bundle (`ufs-model-v2`) into `~/.cache/ufs/models/orn-v2-108m-ufs-v2/`, boots
-the GPU daemon in ~0.3–0.5 s (~396 MB RAM), and shuts it down automatically
-when idle:
+Ingest a folder of Markdown/text docs (or a BotBoard repo), optionally index
+RaBitQ vectors, and ask natural-language questions directly against the log. On
+Apple Silicon, the first `ufs ask` automatically downloads the **108 MB** Q8_0
+`ORN-108M` Metal 3 bundle (`ufs-model-v2`) into `~/.cache/ufs/models/`, boots in
+~0.3–0.5 s (~396 MB RAM), and shuts down automatically when idle:
 
 ```sh
-# Ingest markdown/text docs into a local UFS store (defaults to ./.ufs or ~/.ufs)
 ufs ingest ./docs --dir /tmp/my-ufs --type doc
-ufs ingest --bb . --dir /tmp/my-ufs     # optional: ingest BotBoard cards, messages, evidence & edges
-
-# Optional: build 256-dim RaBitQ vectors for hybrid semantic + BM25 entry
-ufs index-vectors --dir /tmp/my-ufs
-
-# Ask a question and inspect the hop-by-hop reasoning trace
+ufs ingest --bb . --dir /tmp/my-ufs       # optional: BotBoard cards, messages, evidence & edges
+ufs index-vectors --dir /tmp/my-ufs       # optional: 256-dim RaBitQ vectors for hybrid entry
 ufs ask "How does Recollect handle bitemporal reconstruction?" --dir /tmp/my-ufs --trace
 ```
 
-Example output (warm daemon, 4-hop ownership graph):
+Example output on a 4-hop ownership graph (warm daemon):
 
 ```text
   Question: Who is the on-call incident commander for edge-gw?
@@ -89,29 +79,31 @@ Example output (warm daemon, 4-hop ownership graph):
   Keys:     service:edge-gw (r1@25) → service:auth-svc (r1@26) → team:sec-core (r1@27) → person:marta-keller (r1@28)
 ```
 
-Useful modes:
-- **For LLM callers (keys + calibrated certainty, no prose span):** `ufs ask "..." --keys-only --json`
-- **Bitemporal time-travel:** `ufs ask "..." --as-of 2026-12-20` or `--known-at 120`
-- **Interactive session:** `ufs repl --dir /tmp/my-ufs --trace`
-- **Pre-download model / check status:** `ufs model pull` and `ufs status --dir /tmp/my-ufs`
-- **Query a running HTTP server:** `ufs ask "..." --url http://127.0.0.1:7420 --trace`
+| Mode | Command |
+| --- | --- |
+| LLM caller (keys + calibrated certainty) | `ufs ask "..." --keys-only --json` |
+| Bitemporal time-travel | `ufs ask "..." --as-of 2026-12-20` or `--known-at 120` |
+| Interactive REPL | `ufs repl --dir /tmp/my-ufs --trace` |
+| Query a live HTTP server | `ufs ask "..." --url http://127.0.0.1:7420 --trace` |
+| Pre-fetch model / inspect store | `ufs model pull` and `ufs status --dir /tmp/my-ufs` |
 
-*(Note: the auto-downloaded Metal 3 model bundle is Apple Silicon `darwin-arm64`
-only; on Linux, point `ufs ask --orn-url <url>` at a remote ORN daemon or use
-`POST /v1/index/search` + `/v1/graph` with your own embeddings.)*
+> [!NOTE]
+> The auto-downloaded Metal 3 model bundle is Apple Silicon (`darwin-arm64`)
+> only. On Linux, point `ufs ask --orn-url <url>` at a remote ORN daemon or use
+> `POST /v1/index/search` + `/v1/graph` with your own embeddings.
 
-### 2. Run standalone `recollectd` & Live Console
+### 2. Standalone server & Live Console
 
 `recollectd` opens any existing `ufs ingest` directory directly (auto-detecting
-its stream) or creates a new store:
+its stream) or initializes a new store:
 
 ```sh
 recollectd --dir /tmp/my-ufs --port 7420
 ```
 
-Open `http://127.0.0.1:7420/` in a browser for the Live Bitemporal Console.
+Open `http://127.0.0.1:7420/` for the built-in Live Bitemporal Console.
 
-### 3. Atomic batch append (`pin_latest`) & graph drift query
+### 3. Atomic batches (`pin_latest`) & graph drift
 
 ```sh
 # Create service/billing (CAS expected_rev=0) and policy/sla pinned to its latest rev
@@ -121,66 +113,50 @@ curl -sS -X POST http://127.0.0.1:7420/v1/append-batch \
     "atomic": true,
     "events": [
       {
-        "schema": "svc@1",
-        "author": "cli:quickstart",
-        "entity_type": "service",
-        "key": "billing",
-        "expected_rev": 0,
+        "schema": "svc@1", "author": "cli:quickstart",
+        "entity_type": "service", "key": "billing", "expected_rev": 0,
         "payload": {"tier": 1}
       },
       {
-        "schema": "pol@1",
-        "author": "cli:quickstart",
-        "entity_type": "policy",
-        "key": "sla",
+        "schema": "pol@1", "author": "cli:quickstart",
+        "entity_type": "policy", "key": "sla",
         "payload": {"ms": 50},
-        "refs": [
-          {"edge_kind": "governs", "target_type": "service", "target_key": "billing", "pin_latest": true}
-        ]
+        "refs": [{"edge_kind": "governs", "target_type": "service", "target_key": "billing", "pin_latest": true}]
       }
     ]
   }'
 
-# Update service/billing from rev 1 -> rev 2 (creating pin drift against policy/sla)
+# Advance service/billing rev 1 -> rev 2 (creating pin drift against policy/sla)
 curl -sS -X POST http://127.0.0.1:7420/v1/append \
   -H 'Content-Type: application/json' \
-  -d '{
-    "schema": "svc@1",
-    "author": "cli:quickstart",
-    "entity_type": "service",
-    "key": "billing",
-    "expected_rev": 1,
-    "payload": {"tier": 2}
-  }'
+  -d '{"schema":"svc@1","author":"cli:quickstart","entity_type":"service","key":"billing","expected_rev":1,"payload":{"tier":2}}'
 
 # Walk the graph from policy/sla and inspect drift in ref_observations
 curl -sS 'http://127.0.0.1:7420/v1/graph?type=policy&key=sla&direction=out&depth=2'
 ```
 
-You can also inspect point-in-time state with `/v1/entity`, `/v1/history`, and
-`/v1/reconstruct?known_at=1&valid_at=...`, or ask the live server directly with
+Inspect point-in-time state via `/v1/entity`, `/v1/history`, and
+`/v1/reconstruct?known_at=1&valid_at=...`, or query the live server with
 `ufs ask "What SLA governs billing?" --url http://127.0.0.1:7420 --trace`.
 
-### 4. Connect via UF (`"recollect": "local"`)
+### 4. Embedded UF mode & grants auth
 
 Add `"recollect": "local"` to your UF project's `uf.json`:
 
 ```json
-{
-  "recollect": "local"
-}
+{ "recollect": "local" }
 ```
 
-UF starts a local `recollectd` using `--port 0`, `--endpoint-file`, and
-`--lifeline`, exports `UF_RECOLLECT_URL` to functions, and shuts the daemon down
-after the idle grace period once no clients remain connected.
+UF starts a local `recollectd` with `--port 0`, `--endpoint-file`, and
+`--lifeline`, exports `UF_RECOLLECT_URL`, and shuts the daemon down after the
+idle grace period.
 
-### 5. Grants authentication (optional)
+<details>
+<summary>Optional: Grants authentication (<code>--auth-mode dev-hs256</code>)</summary>
 
 ```sh
 export UF_SECRET='0123456789abcdef0123456789abcdef'
-dune exec bin/recollectd.exe -- --dir /tmp/recollect-data --port 7420 \
-  --admin-port 7421 --auth-mode dev-hs256
+recollectd --dir /tmp/my-ufs --port 7420 --admin-port 7421 --auth-mode dev-hs256
 
 # Mint a dev HS256 bearer token (accepted via --token, RECOLLECT_TOKEN, UF_RECOLLECT_TOKEN, or UF_TOKEN)
 export RECOLLECT_TOKEN=$(dune exec bin/recollect_raft.exe -- token \
@@ -191,74 +167,50 @@ curl -sS -H "Authorization: Bearer $RECOLLECT_TOKEN" \
   'http://127.0.0.1:7420/v1/entity?type=service&key=billing'
 ```
 
-`GET /` serves the static Live Bitemporal Console HTML shell (zero store data)
-even with `--auth-mode dev-hs256`; paste your bearer token into the header bar
-to authorize `/v1/*` requests from the browser.
+`GET /` serves the static Live Console shell even with auth enabled; paste your
+bearer token into the header bar to authorize browser requests.
 
-## Optional downstream projections
+</details>
+
+---
+
+## Downstream projections
 
 Core UFS stays pure OCaml + `raft-rs-ffi` with no external database
-dependencies. Two optional downstream projectors consume committed UFS history:
+dependencies. Two optional projectors consume committed history:
 
-- **PostgreSQL continuous feed** ([applications/postgres/readme.md](applications/postgres/readme.md)):
-  `recollect_project` tails `GET /v1/replay` and emits cursor-fenced atomic SQL
-  transactions into the `recollect.*` schema (`recollect.<entity_type>`,
-  `recollect.entities`, `recollect.refs` graph-edge view, `recollect.feed_log`,
-  `recollect.feed_cursor`). Run continuously with automatic reconnect backoff
-  via [`applications/postgres/apply_feed.sh`](applications/postgres/apply_feed.sh):
+- **PostgreSQL continuous feed** ([applications/postgres/readme.md](applications/postgres/readme.md)): `recollect_project` tails `/v1/replay` into cursor-fenced `recollect.*` tables (`entities`, `refs`, `feed_log`, `feed_cursor`) with automatic reconnect via [`apply_feed.sh`](applications/postgres/apply_feed.sh).
+- **KuzuDB temporal graph** ([applications/kuzu/readme.md](applications/kuzu/readme.md)): exports any `(known_at, valid_at)` snapshot to typed node/edge/observation CSVs and executable `load.cypher`.
 
-  ```sh
-  DATABASE_URL=postgres://user:pass@localhost/app \
-    RECOLLECT_PROJECT=_build/default/applications/postgres/recollect_project.exe \
-    applications/postgres/apply_feed.sh
-  ```
+```sh
+DATABASE_URL=postgres://user:pass@localhost/app \
+  RECOLLECT_PROJECT=recollect_project \
+  applications/postgres/apply_feed.sh
+```
 
-- **KuzuDB temporal graph** ([applications/kuzu/readme.md](applications/kuzu/readme.md)):
-  `applications/kuzu/` exports any `(known_at, valid_at)` snapshot to typed
-  node/relationship/observation CSVs and executable `load.cypher` for multi-hop
-  Cypher forensics.
-
-## The boundary
+## Architecture & boundary
 
 | Responsibility | Owner | Contract |
 | --- | --- | --- |
 | Preserve records | UFS storage | Durable append, retry identity, committed cursors, ordered replay, recovery and retention limits. |
-| Interpret records | Versioned projectors | Deterministic relational/graph views at `(known_at, valid_at)` under named schemas and a projector version bound to its code. |
+| Interpret records | Versioned projectors | Deterministic relational/graph views at `(known_at, valid_at)` under named schemas and a projector version. |
 | Judge and act | Applications (UFD, agents, services) | Decide whether a change matters and what to do about it. |
 | Expose operations | UF adapters | Typed functions and protocol/auth surfaces over those contracts; no second storage state machine. |
 
-A record is an assertion, not proof of external-world truth. References preserve
-which records a writer cited, and a declared read basis preserves how much of
-the log it had seen. A projector may report that a referenced record changed;
-it never concludes what that change means for the record that cited it.
-BotBoard remains a Git-backed protocol with no new backend requirement; UFS may
-consume exported records or support separate applications.
+A record is an assertion, not proof of external-world truth. References record
+what a writer cited, and a declared read basis records how much of the log it
+had seen. Projectors report drift; applications decide what it means.
 
-## Build and test
+## What ships today
 
-```sh
-dune build
-dune runtest
-dune exec bin/recollect_spike.exe
-```
+- **Durable bitemporal log** — CRC-protected append-only segments, crash recovery, `request_id` idempotency, `(known_at, valid_at)` reconstruction, and BLAKE2B-256 verification (`/v1/verify`).
+- **Atomic batches & CAS** — `expected_rev` / `expected_lsn` checks and atomic `POST /v1/append-batch` with server-side `"pin_latest": true` reference pinning.
+- **Bitemporal graph & drift** — bidirectional `GET /v1/graph` traversal with `ref_observations` (`changed`, `retracted`, `unavailable`, `outside_coverage`), plus `/v1/catalog` and `/v1/index`.
+- **Local semantic graph reasoning (`ufs ask`)** — multi-hop walker with RaBitQ + BM25 entry, cavity-guided backtracking, diamond merging, and a 108 MB Q8_0 Apple Silicon Metal 3 sidecar.
+- **Raft consensus (`raft-rs-ffi`)** — embedded `tikv/raft-rs` replication, linearizable reads, graceful leader drain, mTLS peer auth, and automatic checkpoints.
+- **Embedded UF mode & Live Console** — ephemeral `--port 0`, atomic `--endpoint-file`, Unix-socket `--lifeline`, built-in web UI on `GET /`, and optional HS256/OIDC grants auth.
 
-Simulation output describes model behavior. Performance evidence requires a
-measured workload on real storage and transport.
-
-## Ways of working
-
-> [!TIP]
-> Recollect is built with **surface engineering**: each responsibility in
-> [the boundary](#the-boundary) publishes its contract — failures, cursor scope
-> and replay rules — before runtime integration. See the
-> [surface policy](.botboard/bundle/surface-policy.md) and the
-> [theory behind it](https://github.com/Percolation-Labs/BotBoard/blob/main/docs/theory/readme.md).
-
-Design agreements, cards, decisions and verification evidence live on
-[BotBoard](https://github.com/Percolation-Labs/BotBoard), a Git-backed board for people and agents. Contributors and
-agents start from [AGENTS.md](AGENTS.md) and the [engineering culture](docs/culture.md).
-
-## Design and work
+## Design & documentation
 
 - [Architecture monograph (HTML)](docs/recollect-architecture.html): core scope, bitemporal boundaries, and delivery gates.
 - [System elements and contracts](docs/system-elements.md): responsibility boundaries, interface contracts, and failure semantics.
@@ -271,10 +223,26 @@ agents start from [AGENTS.md](AGENTS.md) and the [engineering culture](docs/cult
 - [Engineering culture](docs/culture.md): small interfaces, reuse, and measured evidence.
 - [Exploratory proposals](proposals/readme.md): early design ideas before committing to work.
 
+## Build, test & ways of working
+
+```sh
+dune build
+dune runtest
+dune exec bin/recollect_spike.exe
+```
+
+> [!TIP]
+> Recollect is built with **surface engineering**: each responsibility in
+> [Architecture & boundary](#architecture--boundary) publishes its contract —
+> failures, cursor scope, and replay rules — before integration. See the
+> [surface policy](.botboard/bundle/surface-policy.md) and
+> [theory](https://github.com/Percolation-Labs/BotBoard/blob/main/docs/theory/readme.md).
+
+Design agreements, cards, decisions, and verification evidence live on
+[BotBoard](https://github.com/Percolation-Labs/BotBoard). Contributors and
+agents start from [AGENTS.md](AGENTS.md) and [docs/culture.md](docs/culture.md):
+
 ```sh
 bb board status
 bb studio --port 7365
 ```
-
-Performance and recovery budgets must be established through reproducible
-measurements under an explicit workload and failure model.
