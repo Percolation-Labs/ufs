@@ -174,7 +174,7 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
       List.concat_map (fun (bi, rb, zb, sigb, pb, k2) ->
         let raw_b = row_plain_text rb in
         let ev_prompt = trunc 340 raw_b and ev_full = trunc 900 raw_b in
-        let edges = stored_neighbors ~widx:sess.widx ~limit:2 rb in
+        let edges = stored_neighbors ~widx:sess.widx ~limit:4 rb in
         let bm2 = Semantic_bm25.topk_bridge ~exclude:(rb.entity_type, rb.key) ~k:(k2 * 2) sess.bm25 ~question ~bridge_text:ev_full in
         let qv2 = match (sess.vecs_opt, vmodel_opt) with Some _, Some mid when mid = ep.Orn_client.model -> (match Orn_client.embed_batch ep [ trunc 280 (question ^ " " ^ ev_prompt) ] with Ok ([ v ], _) -> Some v | _ -> qvec_eff) | _ -> qvec_eff in
         let hyb = hybrid_candidates ~exclude:(rb.entity_type, rb.key) ~vec_reserve:0 ~k:k2 ~bm25_hits:bm2 ~rows:sess.live_rows ~vecs_opt:sess.vecs_opt ~qvec_opt:qv2 ~vmodel_opt () in
