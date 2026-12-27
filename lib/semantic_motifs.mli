@@ -21,6 +21,7 @@ val merge_unique :
   (Reconstruct.rel_row * string) list
 
 val stored_neighbors :
+  ?question:string ->
   widx:Walk_index.t ->
   limit:int ->
   Reconstruct.rel_row ->

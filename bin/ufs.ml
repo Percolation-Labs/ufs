@@ -193,19 +193,30 @@ let cmd_repl args =
 
 let cmd_ingest args =
   let dir = ref (default_dir ()) and entity_type = ref "doc" and max_records = ref 10000 in
-  let bb_mode = ref false and bb_branch = ref "botboard" and paths = ref [] in
+  let bb_mode = ref false and repo_mode = ref false and include_bb = ref true and with_vectors = ref true in
+  let git_commits = ref 40 and bb_branch = ref "botboard" and paths = ref [] in
   let rec parse = function
     | [] -> () | "--dir" :: d :: rest -> dir := d; parse rest | "--type" :: t :: rest -> entity_type := t; parse rest
     | "--max-records" :: n :: rest -> let v = parse_int "--max-records" n in if v <= 0 then fail "--max-records must be positive" else (max_records := v; parse rest)
     | "--bb" :: rest -> bb_mode := true; parse rest
+    | "--repo" :: rest -> repo_mode := true; parse rest
+    | "--no-bb" :: rest -> include_bb := false; parse rest
+    | "--no-vectors" :: rest -> with_vectors := false; parse rest
+    | "--git-commits" :: n :: rest -> git_commits := max 0 (parse_int "--git-commits" n); parse rest
     | "--branch" :: b :: rest -> bb_branch := b; parse rest
+    | "--color" :: rest -> Ufs_ui.color_enabled := true; parse rest
+    | "--no-color" :: rest -> Ufs_ui.color_enabled := false; parse rest
     | x :: _ when String.starts_with ~prefix:"-" x -> fail ("unknown flag: " ^ x) | x :: rest -> paths := x :: !paths; parse rest
   in
   parse args;
   let paths = List.rev !paths in
-  if paths = [] then fail "usage: ufs ingest <dir|file|nodes.tsv> [--bb [--branch botboard]] [--dir <path>] [--type <entity_type>]";
+  if paths = [] then fail "usage: ufs ingest <dir|file|nodes.tsv> [--repo | --bb [--branch botboard]] [--dir <path>] [--type <entity_type>]";
   with_store !dir (fun store ->
-    if !bb_mode then
+    if !repo_mode then
+      List.iter (fun repo ->
+        Ufs_repo_cmd.run_repo_ingest ~dir:!dir ~include_bb:!include_bb ~bb_branch:!bb_branch
+          ~git_commits:!git_commits ~with_vectors:!with_vectors ~max_records:!max_records store ~repo) paths
+    else if !bb_mode then
       List.iter (fun repo ->
         match Bb_ingest.ingest_repo ~branch:!bb_branch store ~repo with
         | Error msg -> fail msg
@@ -276,6 +287,7 @@ let cmd_model = function
 
 let () =
   match Array.to_list Sys.argv with
+  | _ :: "graph" :: rest -> Ufs_repo_cmd.cmd_graph ~default_dir rest
   | _ :: "ask" :: rest -> cmd_ask rest
   | _ :: "repl" :: rest -> cmd_repl rest
   | _ :: "ingest" :: rest -> cmd_ingest rest

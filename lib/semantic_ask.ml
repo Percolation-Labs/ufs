@@ -3,14 +3,8 @@
 
 open Semantic_motifs
 
-type candidate_trace = Semantic_ask_json.candidate_trace = {
-  entity_type : string; key : string; rev : int64; lsn : int64;
-  via : string; score : float; prob : float; preview : string;
-}
-type hop_trace = Semantic_ask_json.hop_trace = {
-  hop : int; from_key : string option; elapsed_ms : float;
-  candidates : candidate_trace list; selected_key : string; selected_prob : float;
-}
+type candidate_trace = Semantic_ask_json.candidate_trace = { entity_type : string; key : string; rev : int64; lsn : int64; via : string; score : float; prob : float; preview : string }
+type hop_trace = Semantic_ask_json.hop_trace = { hop : int; from_key : string option; elapsed_ms : float; candidates : candidate_trace list; selected_key : string; selected_prob : float }
 type witness = Semantic_ask_json.witness = { entity_type : string; key : string; rev : int64; lsn : int64; text : string }
 type ask_result = Semantic_ask_json.ask_result = {
   question : string; status : string; answer : string; answerable_prob : float;
@@ -104,13 +98,14 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 6) ?query_vector ?ve
         { entity_type = r.entity_type; key = r.key; rev = r.rev; lsn = r.lsn; via; score = z; prob = sp; preview = trunc 96 (row_plain_text r) }) scored1;
     } in
     let top5_h1 = List.filteri (fun i _ -> i < 5) (List.map (fun (r, _, _, _, _) -> r) scored1) in
-    let r0_edges = stored_neighbors ~widx:sess.widx ~limit:6 r0 in
+    let r0_edges = stored_neighbors ~question ~widx:sess.widx ~limit:6 r0 in
     let r0_has_oblig = List.exists (fun (_, via, _) -> is_motif_via via) r0_edges in
     let r0_has_graph = List.exists (fun (_, via, _) -> via <> "next_section") r0_edges in
     let cav1 = maybe_cavity ep ~question ~evidence:(trunc 440 (row_plain_text r0)) in
     let multi_key_q = List.length (List.filter (fun ((r : Reconstruct.rel_row), _, _, _, _) -> key_in_question ~question r.key) scored1) >= 2 in
     let early_stop_h1 =
-      if (r0_has_oblig || r0_has_graph || multi_key_q) && max_hops >= 2 then None
+      let high_conf_h1 = match cav1 with Some c -> c.state = "SUFFICIENT" && c.p_sufficient >= 0.85 && z0 >= 0.0 | None -> false in
+      if (r0_has_oblig || multi_key_q || (r0_has_graph && not high_conf_h1)) && max_hops >= 2 then None
       else
         match cav1 with
         | Some c when c.state = "SUFFICIENT" && c.p_sufficient >= 0.60 && z0 >= 0.0 ->
@@ -136,7 +131,7 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 6) ?query_vector ?ve
         let cav = maybe_cavity ep ~question ~evidence:ev in
         let base_c = max a.ab_sig (if prior_wits' <> [] then max cert_cal a.ab_p else a.ab_p) in
         let cert' = cal_with_cavity ~dispute:has_dispute base_c cav in
-        let next_edges = stored_neighbors ~widx:sess.widx ~limit:6 a.ab_cand
+        let next_edges = stored_neighbors ~question ~widx:sess.widx ~limit:6 a.ab_cand
           |> List.filter (fun ((r : Reconstruct.rel_row), _, _) -> not (List.mem (r.entity_type, r.key) visited')) in
         let suff_t' = if next_edges <> [] then 0.90 else 0.72 in
         let cav_suff' = match cav with Some c -> c.state = "SUFFICIENT" && c.p_sufficient >= suff_t' && c.p_absent <= 0.25 | None -> false in
@@ -153,7 +148,7 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 6) ?query_vector ?ve
       let work =
         List.concat_map (fun (bi, (rb : Reconstruct.rel_row), zb, sigb, pb, k_hop) ->
           let raw_b = row_plain_text rb in
-          let edges_t = stored_neighbors ~widx:sess.widx ~limit:6 rb
+          let edges_t = stored_neighbors ~question ~widx:sess.widx ~limit:6 rb
             |> List.filter (fun ((nr : Reconstruct.rel_row), _, _) -> not (List.mem (nr.entity_type, nr.key) visited)) in
           let ek_map = Hashtbl.create 8 in
           List.iter (fun ((nr : Reconstruct.rel_row), _, eko) -> Option.iter (fun ek -> Hashtbl.replace ek_map (nr.entity_type, nr.key) ek) eko) edges_t;
@@ -201,7 +196,7 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 6) ?query_vector ?ve
               if hop < max_hops && (zc < -0.35 || is_unlinked) then
                 List.find_opt (fun (_, b, _, _, _, (r : Reconstruct.rel_row), v, _, z, _, _, _) ->
                   b.Reconstruct.key = rb.key && v = "stored_edge"
-                  && (z >= 0.0 || stored_neighbors ~widx:sess.widx ~limit:3 r |> List.exists (fun ((nr : Reconstruct.rel_row), _, _) -> nr.key <> rb.key && not (List.mem (nr.entity_type, nr.key) visited)))) dedup
+                  && (z >= 0.0 || stored_neighbors ~question ~widx:sess.widx ~limit:3 r |> List.exists (fun ((nr : Reconstruct.rel_row), _, _) -> nr.key <> rb.key && not (List.mem (nr.entity_type, nr.key) visited)))) dedup
               else None
             in
             let bi, rb, sigb, pb, rc, via_c, eko_c, zc, sigc, pc, forced_motif =
@@ -215,9 +210,13 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 6) ?query_vector ?ve
               candidates = List.filteri (fun i _ -> i < 8) dedup |> List.map (fun (_, _, _, _, _, (r : Reconstruct.rel_row), via, _, z, _, p, _) ->
                 { entity_type = r.entity_type; key = r.key; rev = r.rev; lsn = r.lsn; via; score = z; prob = p; preview = trunc 96 (row_plain_text r) });
             } in
+            let has_contradiction = List.exists (fun (_, b, _, _, _, _, v, _, _, _, _, _) ->
+              b.Reconstruct.key = rb.key && (v = "motif:refutes" || v = "motif:contradicts")) dedup in
             let extra_obligs =
               List.filter_map (fun (_, b, _, _, _, (r : Reconstruct.rel_row), v, _, _, _, _, _) ->
-                if b.Reconstruct.key = rb.key && r.key <> rc.key && is_motif_via v then Some (r, v) else None) dedup |> List.filteri (fun i _ -> i < 2)
+                if b.Reconstruct.key = rb.key && r.key <> rc.key && is_motif_via v
+                   && (v <> "motif:verifies" || has_contradiction || (rb.entity_type <> "test" && r.entity_type <> "test"))
+                then Some (r, v) else None) dedup |> List.filteri (fun i _ -> i < 2)
             in
             let dispute_now = has_dispute || (let vs = via_c :: List.map snd extra_obligs in List.exists (( = ) "motif:verifies") vs && List.exists (fun v -> v = "motif:refutes" || v = "motif:contradicts") vs) in
             let accept = forced_motif || zc >= -0.35 || (via_c = "stored_edge" && pc >= 0.35 && zc >= -3.8) in
@@ -253,8 +252,8 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 6) ?query_vector ?ve
               let cav = maybe_cavity ep ~question ~evidence:ev_chain in
               let cert_raw = if hop = 2 then min 0.99 (max 0.01 (sqrt (pb *. pc) *. 0.65 +. 0.5 *. (sigb +. sigc) *. 0.35)) else min 0.99 (max cur_cert (0.5 *. cur_cert +. 0.5 *. max sigc pc)) in
               let cert_cal = cal_with_cavity ~dispute:dispute_now cert_raw cav in
-              let next_edges = stored_neighbors ~widx:sess.widx ~limit:6 rc |> List.filter (fun ((r : Reconstruct.rel_row), _, _) -> not (List.mem (r.entity_type, r.key) visited')) in
-              let rc_has_oblig = List.exists (fun (_, v, _) -> is_motif_via v) next_edges in
+              let next_edges = stored_neighbors ~question ~widx:sess.widx ~limit:6 rc |> List.filter (fun ((r : Reconstruct.rel_row), _, _) -> not (List.mem (r.entity_type, r.key) visited')) in
+              let rc_has_oblig = List.exists (fun ((r : Reconstruct.rel_row), v, _) -> is_motif_via v && (v <> "motif:verifies" || r.entity_type <> "test")) next_edges in
               let suff_t = if next_edges <> [] then 0.90 else 0.72 in
               let cav_suff = match cav with Some c -> c.state = "SUFFICIENT" && c.p_sufficient >= suff_t && c.p_absent <= 0.25 | None -> false in
               let cav_abs = match cav with Some c -> c.state = "ABSENT" && c.p_absent >= 0.75 | None -> cert_cal < 0.40 in

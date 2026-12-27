@@ -106,7 +106,15 @@ let ingest_repo ?(branch = "botboard") store ~repo =
           let sample_fs = List.filteri (fun i _ -> i < 12) files in
           let title = Printf.sprintf "Module %s (%s)" mname pid in
           let text = Printf.sprintf "Owns %d files%s: %s." (List.length files) topic (String.concat ", " sample_fs) in
-          append ~ctr:n_mod ~entity_type:"bb_module" ~key ~title ~text ~author:"botboard" ~refs:[]
+          let file_refs =
+            List.filter_map (fun f ->
+              let found =
+                List.find_opt (fun et -> Option.is_some (Disk_store.get_key store ~entity_type:et ~key:f))
+                  [ "contract"; "code"; "test"; "doc" ]
+              in
+              Option.map (fun et -> mk_ref ~stream ~kind:"owns" ~target_type:et ~target_key:f) found) files
+          in
+          append ~ctr:n_mod ~entity_type:"bb_module" ~key ~title ~text ~author:"botboard" ~refs:file_refs
         ) mfs
     | _ -> Ok ()
   ) (jlist "projects" root) in

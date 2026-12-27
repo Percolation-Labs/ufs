@@ -82,24 +82,76 @@ let merge_unique ~limit xs ys =
   in
   List.iter push xs; List.iter push ys; List.rev !out
 
-let stored_neighbors ~widx ~limit (r : Reconstruct.rel_row) =
-  let exp = Walk_index.expand ~direction:Graph_walk.Both ~limit ~include_payload:false widx ~start_type:r.entity_type ~start_key:r.key ~max_depth:1 in
-  let seen = Hashtbl.create 8 in
-  List.filter_map (fun (e : Reconstruct.graph_edge) ->
-    let nt, nk, dir_label =
-      if e.src_type = r.entity_type && e.src_key = r.key then (e.dst_type, e.dst_key, e.edge_kind)
-      else if e.dst_type = r.entity_type && e.dst_key = r.key then (e.src_type, e.src_key, e.edge_kind)
-      else ("", "", "")
-    in
-    if nk = "" || (nt = r.entity_type && nk = r.key) || Hashtbl.mem seen (nt, nk) then None
-    else (
-      Hashtbl.add seen (nt, nk) ();
-      let via =
-        if is_obligation_edge e.edge_kind then "motif:" ^ e.edge_kind
-        else if e.edge_kind = "next_section" then "next_section"
-        else "stored_edge"
+let tokenize_lower s =
+  let buf = Buffer.create 32 and out = ref [] in
+  let flush () =
+    if Buffer.length buf >= 3 then out := Buffer.contents buf :: !out;
+    Buffer.clear buf
+  in
+  String.iter (fun c ->
+    let lc = Char.lowercase_ascii c in
+    if (lc >= 'a' && lc <= 'z') || (lc >= '0' && lc <= '9') then Buffer.add_char buf lc
+    else flush ()) s;
+  flush ();
+  !out
+
+let stored_neighbors ?question ~widx ~limit (r : Reconstruct.rel_row) =
+  let raw_limit = max 96 (limit * 8) in
+  let exp = Walk_index.expand ~direction:Graph_walk.Both ~limit:raw_limit ~include_payload:false widx ~start_type:r.entity_type ~start_key:r.key ~max_depth:1 in
+  let seen = Hashtbl.create 16 in
+  let all =
+    List.filter_map (fun (e : Reconstruct.graph_edge) ->
+      let nt, nk, dir_label =
+        if e.src_type = r.entity_type && e.src_key = r.key then (e.dst_type, e.dst_key, e.edge_kind)
+        else if e.dst_type = r.entity_type && e.dst_key = r.key then (e.src_type, e.src_key, e.edge_kind)
+        else ("", "", "")
       in
-      Option.map (fun nb -> (nb, via, Some dir_label)) (Walk_index.find_row widx ~entity_type:nt ~key:nk))) exp.edges
+      if nk = "" || (nt = r.entity_type && nk = r.key) || Hashtbl.mem seen (nt, nk) then None
+      else (
+        Hashtbl.add seen (nt, nk) ();
+        let via =
+          if is_obligation_edge e.edge_kind then "motif:" ^ e.edge_kind
+          else if e.edge_kind = "next_section" then "next_section"
+          else "stored_edge"
+        in
+        Option.map (fun nb -> (nb, via, Some dir_label)) (Walk_index.find_row widx ~entity_type:nt ~key:nk))) exp.edges
+  in
+  let ranked =
+    match question with
+    | None -> all
+    | Some q ->
+        let qtoks = tokenize_lower q in
+        if qtoks = [] || List.length all <= limit then all
+        else
+          let sums = Walk_index.summarize_rows ~include_payload:false widx (List.map (fun (nb, _, _) -> nb) all) in
+          let deg_tbl = Hashtbl.create 32 in
+          List.iter (fun (ns : Graph_walk.node_summary) -> Hashtbl.replace deg_tbl (ns.entity_type, ns.key) ns.in_degree) sums;
+          let score_nb (nb, via, eko) =
+            let oblig_bonus =
+              if is_motif_via via then 100
+              else if eko = Some "implements" then 24
+              else if via = "next_section" then -2
+              else 0
+            in
+            let hay = String.lowercase_ascii (nb.Reconstruct.key ^ " " ^ row_plain_text nb) in
+            let hits = List.fold_left (fun acc tok ->
+              if String.length tok >= 3 then
+                let n = String.length hay and tl = String.length tok in
+                let rec has i = if i + tl > n then false else if String.sub hay i tl = tok then true else has (i + 1) in
+                if has 0 then acc + 1 else acc
+              else acc) 0 qtoks
+            in
+            let key_hit = key_in_question ~question:q nb.key in
+            let in_deg = Option.value ~default:0 (Hashtbl.find_opt deg_tbl (nb.entity_type, nb.key)) in
+            (* Dampen ubiquitous utility hubs (e.g. http_json, fault, common) unless named in question *)
+            let hub_penalty = if key_hit || is_motif_via via then 0 else if in_deg >= 35 then -14 else if in_deg >= 20 then -8 else 0 in
+            oblig_bonus + (hits * 5) + (if key_hit then 24 else 0) + hub_penalty
+          in
+          List.map (fun x -> (score_nb x, x)) all
+          |> List.sort (fun (a, _) (b, _) -> compare b a)
+          |> List.map snd
+  in
+  List.filteri (fun i _ -> i < limit) ranked
 
 let human_edge s = String.map (function '_' | '-' -> ' ' | c -> c) s
 

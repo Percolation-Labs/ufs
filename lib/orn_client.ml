@@ -27,10 +27,10 @@ let default_endpoint_file () =
 
 let default_model_dir () =
   let home = Option.value (Sys.getenv_opt "HOME") ~default:"/tmp" in
-  Filename.concat (Filename.concat (Filename.concat (Filename.concat home ".cache") "ufs") "models") "orn-v2-108m-ufs-v2"
+  Filename.concat (Filename.concat (Filename.concat (Filename.concat home ".cache") "ufs") "models") "orn-v2-108m-ufs-v3"
 
 let default_bundle_url =
-  "https://github.com/Percolation-Labs/ufs/releases/download/ufs-model-v2/orn-v2-108m-ufs-v2-darwin-arm64.tar.gz"
+  "https://github.com/Percolation-Labs/ufs/releases/download/ufs-model-v3/orn-v2-108m-ufs-v3-darwin-arm64.tar.gz"
 
 let rec mkdir_p dir =
   if dir <> "" && dir <> "/" && not (Sys.file_exists dir) then (

@@ -60,14 +60,16 @@ dune build --profile release bin/recollectd.exe bin/ufs.exe applications/postgre
 Ingest a folder of Markdown/text docs (or a BotBoard repo), optionally index
 RaBitQ vectors, and ask natural-language questions directly against the log. On
 Apple Silicon, the first `ufs ask` automatically downloads the **108 MB** Q8_0
-`ORN-108M` Metal 3 bundle (`ufs-model-v2`) into `~/.cache/ufs/models/`, boots in
+`ORN-108M` Metal 3 bundle (`ufs-model-v3`) into `~/.cache/ufs/models/`, boots in
 ~0.3–0.5 s (~396 MB RAM), and shuts down automatically when idle:
 
 ```sh
 ufs ingest ./docs --dir /tmp/my-ufs --type doc
+ufs ingest --repo . --dir /tmp/my-ufs     # full repository graph (code, contracts, tests, docs, git & BB + RaBitQ)
 ufs ingest --bb . --dir /tmp/my-ufs       # optional: BotBoard cards, messages, evidence & edges
 ufs index-vectors --dir /tmp/my-ufs       # optional: 256-dim RaBitQ vectors for hybrid entry
 ufs ask "How does Recollect handle bitemporal reconstruction?" --dir /tmp/my-ufs --trace
+ufs graph map --dir /tmp/my-ufs           # instant CSR map, plus `find`, `show --symbol`, `walk`, `brief`
 ```
 
 Example output on a 4-hop ownership graph (warm daemon):

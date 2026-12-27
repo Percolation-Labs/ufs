@@ -191,6 +191,11 @@
   ../docs/llms.txt))
 
 (test
+ (name test_repo_explore)
+ (modules test_repo_explore)
+ (libraries recollect unix))
+
+(test
  (name test_source_limits)
  (modules test_source_limits)
  (deps

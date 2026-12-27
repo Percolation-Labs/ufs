@@ -130,4 +130,4 @@ let print_repl_banner ~dir ~records ~lsn =
 let print_repl_prompt () = Printf.printf "\n%s %!" (bcyan "ufs ›")
 
 let print_usage () =
-  Printf.printf "Usage:\n  ufs ask \"<question>\" [--trace] [--json] [--keys-only] [--hops N] [--dir <store> | --url <http://...>] [--as-of YYYY-MM-DD] [--known-at <lsn>] [--type <t>]\n  ufs repl [--dir <store>] [--trace] [--keys-only] [--hops N] [--type <t>]\n  ufs ingest <dir|file|nodes.tsv> [--bb [--branch botboard]] [--dir <store>] [--type <t>] [--max-records N]\n  ufs index-vectors [--dir <store>]\n  ufs model pull [--url <tar.gz>]\n  ufs status [--dir <store>]\n%!"
+  Printf.printf "Usage:\n  ufs ask \"<question>\" [--trace] [--json] [--keys-only] [--hops N] [--dir <store> | --url <http://...>] [--as-of YYYY-MM-DD] [--known-at <lsn>] [--type <t>]\n  ufs repl [--dir <store>] [--trace] [--keys-only] [--hops N] [--type <t>]\n  ufs graph <map|find|show|walk|brief> [options]\n  ufs ingest <dir|file|nodes.tsv> [--repo | --bb [--branch botboard]] [--no-vectors] [--dir <store>] [--type <t>] [--max-records N]\n  ufs index-vectors [--dir <store>]\n  ufs model pull [--url <tar.gz>]\n  ufs status [--dir <store>]\n%!"

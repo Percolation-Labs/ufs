@@ -1,6 +1,6 @@
 (executable
  (name ufs)
- (modules ufs_ui ufs)
+ (modules ufs_ui ufs_repo_ui ufs_repo_cmd ufs)
  (libraries recollect unix threads))
 
 (executables
