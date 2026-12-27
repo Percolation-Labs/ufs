@@ -8,6 +8,7 @@
 
 val is_obligation_edge : string -> bool
 val is_motif_via : string -> bool
+val human_edge : string -> string
 val row_plain_text : Reconstruct.rel_row -> string
 val clean_span : string -> string
 val softmax_list : float list -> float list
@@ -22,10 +23,11 @@ val stored_neighbors :
   widx:Walk_index.t ->
   limit:int ->
   Reconstruct.rel_row ->
-  (Reconstruct.rel_row * string) list
+  (Reconstruct.rel_row * string * string option) list
 
 val edge_prompt_text :
   anchor_key:string ->
+  ?edge_kind:string ->
   Reconstruct.rel_row ->
   string ->
   string

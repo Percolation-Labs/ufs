@@ -70,10 +70,10 @@ let stored_neighbors ~widx ~limit (r : Reconstruct.rel_row) =
   let exp = Walk_index.expand ~direction:Graph_walk.Both ~limit ~include_payload:false widx ~start_type:r.entity_type ~start_key:r.key ~max_depth:1 in
   let seen = Hashtbl.create 8 in
   List.filter_map (fun (e : Reconstruct.graph_edge) ->
-    let nt, nk =
-      if e.src_type = r.entity_type && e.src_key = r.key then (e.dst_type, e.dst_key)
-      else if e.dst_type = r.entity_type && e.dst_key = r.key then (e.src_type, e.src_key)
-      else ("", "")
+    let nt, nk, dir_label =
+      if e.src_type = r.entity_type && e.src_key = r.key then (e.dst_type, e.dst_key, e.edge_kind)
+      else if e.dst_type = r.entity_type && e.dst_key = r.key then (e.src_type, e.src_key, e.edge_kind)
+      else ("", "", "")
     in
     if nk = "" || (nt = r.entity_type && nk = r.key) || Hashtbl.mem seen (nt, nk) then None
     else (
@@ -83,15 +83,21 @@ let stored_neighbors ~widx ~limit (r : Reconstruct.rel_row) =
         else if e.edge_kind = "next_section" then "next_section"
         else "stored_edge"
       in
-      Option.map (fun nb -> (nb, via)) (Walk_index.find_row widx ~entity_type:nt ~key:nk))) exp.edges
+      Option.map (fun nb -> (nb, via, Some dir_label)) (Walk_index.find_row widx ~entity_type:nt ~key:nk))) exp.edges
 
-let edge_prompt_text ~anchor_key (rc : Reconstruct.rel_row) via =
+let human_edge s = String.map (function '_' | '-' -> ' ' | c -> c) s
+
+let edge_prompt_text ~anchor_key ?edge_kind (rc : Reconstruct.rel_row) via =
   let body = row_plain_text rc in
-  if is_motif_via via then
-    let ek = String.sub via 6 (String.length via - 6) in
-    Printf.sprintf "[%s %s] %s" ek anchor_key body
-  else if via = "stored_edge" then Printf.sprintf "[linked to %s] %s" anchor_key body
-  else body
+  match edge_kind with
+  | Some ek when ek <> "" && ek <> "next_section" ->
+      Printf.sprintf "Relation: %s %s %s. %s" anchor_key (human_edge ek) rc.key body
+  | _ ->
+      if is_motif_via via then
+        let ek = String.sub via 6 (String.length via - 6) in
+        Printf.sprintf "Relation: %s %s %s. %s" anchor_key (human_edge ek) rc.key body
+      else if via = "stored_edge" then Printf.sprintf "Related to %s: %s" anchor_key body
+      else body
 
 let hybrid_candidates ?exclude ?(vec_reserve = 1) ~k ~bm25_hits ~rows ~vecs_opt ~qvec_opt ~vmodel_opt () =
   let tbl : (string * string, float * Reconstruct.rel_row * string) Hashtbl.t = Hashtbl.create 32 in

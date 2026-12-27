@@ -11,6 +11,11 @@ val clean_prose : string -> string
 val split_markdown_chunks : base_key:string -> max_c:int -> overlap:int -> string -> (string * string * string) list
 
 val create : (Reconstruct.rel_row -> string) -> Reconstruct.rel_row array -> t
+
+val create_cached : cache_path:string -> fingerprint:string -> (Reconstruct.rel_row -> string) -> Reconstruct.rel_row array -> t
+(** Load a BLAKE256-verified persisted BM25 index if [cache_path] matches
+    [fingerprint] and row count, otherwise build and atomically persist it. *)
+
 val topk : ?exclude:(string * string) -> k:int -> t -> string -> (Reconstruct.rel_row * float) list
 
 val topk_weighted :

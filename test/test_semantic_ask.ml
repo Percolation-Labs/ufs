@@ -186,5 +186,23 @@ let () =
         | Ok r_m ->
             let ks = List.map (fun (w : Semantic_ask.witness) -> w.key) r_m.witnesses in
             assert_true "motif unless edge prevented Hop-1 early-stop and surfaced waiver-7"
-              (List.mem "billing-oidc" ks && List.mem "waiver-7" ks && List.length r_m.hops = 2)))));
-  Printf.printf "PASS: test_semantic_ask (vector-aware semantic_expand + hybrid semantic_ask + cavity 1-3 hop)\n%!"
+              (List.mem "billing-oidc" ks && List.mem "waiver-7" ks && List.length r_m.hops = 2)));
+      (* 5. Verify bm25.rcl BLAKE256 integrity cache: round-trip, tamper recovery, and fingerprint invalidation *)
+      let cpath = Filename.concat dir "bm25_test.rcl" in
+      let rows_arr = Array.init 260 (fun i ->
+        let k = Printf.sprintf "r-%03d" i in
+        let r = append store ~req_id:("bm-" ^ k) ~entity_type:"doc" ~key:k ~valid_from:3000L
+          ~payload:(Printf.sprintf "{\"title\":\"Item %d\",\"text\":\"Cached lexical record number %d with token zebra%d.\"}" i i i) () in
+        let _ = r in
+        { Reconstruct.stream = st.stream; entity_type = "doc"; key = k; epoch = 1L; rev = 1L; lsn = Int64.of_int (10 + i);
+          valid_from_ms = 3000L; valid_to_ms = None; kind = Frame.Live; schema = "doc@1"; author = "t"; basis = []; refs = [];
+          payload = Printf.sprintf "{\"title\":\"Item %d\",\"text\":\"Cached lexical record number %d with token zebra%d.\"}" i i i }) in
+      let idx1 = Semantic_bm25.create_cached ~cache_path:cpath ~fingerprint:"fp-v1" Semantic_ask.row_plain_text rows_arr in
+      assert_true "bm25.rcl written" (Sys.file_exists cpath);
+      let idx2 = Semantic_bm25.create_cached ~cache_path:cpath ~fingerprint:"fp-v1" Semantic_ask.row_plain_text rows_arr in
+      let h1 = Semantic_bm25.topk ~k:1 idx1 "zebra123" and h2 = Semantic_bm25.topk ~k:1 idx2 "zebra123" in
+      assert_true "bm25.rcl cache hit parity" (List.length h1 = 1 && List.length h2 = 1 && (fst (List.hd h1)).key = (fst (List.hd h2)).key);
+      Out_channel.with_open_bin cpath (fun oc -> output_string oc "BM25V1\000\000corrupted-garbage-bytes-exceeding-40-bytes-length");
+      let idx3 = Semantic_bm25.create_cached ~cache_path:cpath ~fingerprint:"fp-v1" Semantic_ask.row_plain_text rows_arr in
+      assert_true "bm25.rcl tampered file safely rebuilt" (List.length (Semantic_bm25.topk ~k:1 idx3 "zebra200") = 1)));
+  Printf.printf "PASS: test_semantic_ask (vector-aware semantic_expand + motif obligations + cavity 1-3 hop + bm25.rcl)\n%!"

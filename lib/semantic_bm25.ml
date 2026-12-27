@@ -79,6 +79,45 @@ let create text_of rows =
     tmp;
   { rows; postings; idf; vocab = Array.of_list !vlist; dlen; avg_dl = max 1.0 (float_of_int !tot /. nf) }
 
+let bm25_magic = "BM25V1\000\000"
+
+let load_cached ~cache_path ~fingerprint (rows : Reconstruct.rel_row array) : t option =
+  if not (Sys.file_exists cache_path) then None
+  else
+    try
+      let raw = In_channel.with_open_bin cache_path In_channel.input_all in
+      let n = String.length raw in
+      if n <= 40 || String.sub raw 0 8 <> bm25_magic then None
+      else
+        let stored_hash = String.sub raw 8 32 in
+        let body = String.sub raw 40 (n - 40) in
+        if Digest.BLAKE256.string body <> stored_hash then None
+        else
+          let (fp, nrows, postings, idf, vocab, dlen, avg_dl) :
+              string * int * (string, (int * int) array) Hashtbl.t * (string, float) Hashtbl.t * string array * int array * float =
+            Marshal.from_string body 0
+          in
+          if fp = fingerprint && nrows = Array.length rows then Some { rows; postings; idf; vocab; dlen; avg_dl }
+          else None
+    with _ -> None
+
+let save_cached ~cache_path ~fingerprint (idx : t) =
+  try
+    let body = Marshal.to_string (fingerprint, Array.length idx.rows, idx.postings, idx.idf, idx.vocab, idx.dlen, idx.avg_dl) [] in
+    let hash = Digest.BLAKE256.string body in
+    let tmp = Printf.sprintf "%s.tmp.%d" cache_path (Unix.getpid ()) in
+    Out_channel.with_open_bin tmp (fun oc -> output_string oc bm25_magic; output_string oc hash; output_string oc body);
+    Unix.rename tmp cache_path
+  with _ -> ()
+
+let create_cached ~cache_path ~fingerprint text_of rows =
+  match load_cached ~cache_path ~fingerprint rows with
+  | Some idx -> idx
+  | None ->
+      let idx = create text_of rows in
+      if Array.length rows >= 256 then save_cached ~cache_path ~fingerprint idx;
+      idx
+
 let trigrams w =
   let n = String.length w in
   if n < 3 then [||] else Array.init (n - 2) (fun i -> String.sub w i 3)
