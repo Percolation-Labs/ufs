@@ -147,19 +147,22 @@ let format_chain_evidence ~root steps =
           ^ trunc 210 (edge_prompt_text ~anchor_key:ak_last ?edge_kind:ek_last r_last v_last))
 
 let format_merged_evidence ~prior_wits ~root steps =
-  let cur = format_chain_evidence ~root steps in
-  match prior_wits with
-  | [] -> cur
-  | _ ->
-      let trunc = Semantic_bm25.utf8_trunc in
-      let prior_s =
-        prior_wits
-        |> List.filter (fun (r : Reconstruct.rel_row) -> r.key <> root.Reconstruct.key)
-        |> List.filteri (fun i _ -> i < 2)
-        |> List.map (fun r -> trunc 100 (row_plain_text r))
-        |> String.concat " | "
-      in
-      if prior_s = "" then cur else trunc 205 prior_s ^ " | " ^ trunc 210 cur
+  let trunc = Semantic_bm25.utf8_trunc in
+  let prior_leaves =
+    prior_wits
+    |> List.filter (fun (r : Reconstruct.rel_row) -> r.key <> root.Reconstruct.key)
+    |> List.filteri (fun i _ -> i < 2)
+  in
+  if prior_leaves = [] then format_chain_evidence ~root steps
+  else
+    let prior_s = String.concat " | " (List.map (fun r -> trunc 130 (row_plain_text r)) prior_leaves) in
+    let tail_s =
+      match List.rev steps with
+      | (ak, ek, rl, via) :: _ -> trunc 150 (edge_prompt_text ~anchor_key:ak ?edge_kind:ek rl via)
+      | [] -> ""
+    in
+    if tail_s = "" then trunc 130 (row_plain_text root) ^ " | " ^ prior_s
+    else trunc 110 (row_plain_text root) ^ " | " ^ prior_s ^ " | " ^ tail_s
 
 let cal_with_cavity ~dispute base_c cav =
   let v = match cav with

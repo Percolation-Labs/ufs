@@ -36,9 +36,11 @@ let cert_bar pct =
 
 let via_badge = function
   | "stored_edge" -> magenta "[stored_edge]"
+  | "backtrack" -> magenta "[backtrack]  "
   | "hybrid" -> bcyan "[hybrid]     "
   | "vector" -> blue "[vector]     "
   | "bm25" -> cyan "[bm25]       "
+  | v when String.starts_with ~prefix:"motif:" v -> byellow (Printf.sprintf "[%-11s]" v)
   | v -> dim (Printf.sprintf "[%-11s]" v)
 
 let print_trace (r : Semantic_ask.ask_result) =
