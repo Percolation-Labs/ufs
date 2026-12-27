@@ -276,15 +276,20 @@ let analyze ~path ~content =
     routes = dedup_take ~limit:10 (List.rev !routes); errors = dedup_take ~limit:8 (List.rev !errors);
     deps = dedup_take ~limit:18 deps_clean; test_cases = dedup_take ~limit:12 (List.rev !tests) }
 
+let human_lang = function
+  | "ocaml" | "ocaml-sig" -> "OCaml" | "python" -> "Python" | "typescript" -> "TypeScript"
+  | "javascript" -> "JavaScript" | "rust" -> "Rust" | "go" -> "Go" | "sql" -> "SQL" | "shell" -> "Shell" | s -> s
+
 let format_concise_text ?contract_purpose ?(is_example = false) ~rel_path ~is_contract ~is_test (s : file_summary) =
   let role = if is_example then "example file" else if is_contract then "interface contract" else if is_test then "test suite" else "source module" in
   let verb = if is_example then "demonstrates" else "implements" in
+  let lang_lbl = human_lang s.lang in
   let eff_purpose = if s.purpose <> "" then s.purpose else Option.value ~default:"" contract_purpose in
   let head =
     if eff_purpose <> "" then
-      Printf.sprintf "The %s %s (module %s) %s %s" role rel_path s.module_name verb eff_purpose
+      Printf.sprintf "The %s %s %s (module %s) %s %s" lang_lbl role rel_path s.module_name verb eff_purpose
     else
-      Printf.sprintf "The %s %s (module %s, %d lines) lives in %s." role rel_path s.module_name s.line_count (Filename.dirname rel_path)
+      Printf.sprintf "The %s %s %s (module %s, %d lines) lives in %s." lang_lbl role rel_path s.module_name s.line_count (Filename.dirname rel_path)
   in
   let parts = ref [ head ] in
   if (not is_example) && s.routes <> [] then parts := ("It exposes " ^ String.concat ", " s.routes ^ ".") :: !parts;
