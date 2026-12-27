@@ -186,7 +186,21 @@ let () =
         | Ok r_m ->
             let ks = List.map (fun (w : Semantic_ask.witness) -> w.key) r_m.witnesses in
             assert_true "motif unless edge prevented Hop-1 early-stop and surfaced waiver-7"
-              (List.mem "billing-oidc" ks && List.mem "waiver-7" ks && List.length r_m.hops = 2)));
+              (List.mem "billing-oidc" ks && List.mem "waiver-7" ks && List.length r_m.hops = 2));
+        (* 4b. Verify Disputed Warrant (Claim with BOTH verifies & refutes): surfaces BOTH & caps status at EXPAND_FRONTIER *)
+        ignore (append store ~req_id:"m-disp" ~entity_type:"claim" ~key:"rdma-claim" ~valid_from:2100L
+          ~payload:"{\"title\":\"RDMA Zero-Drop Claim\",\"text\":\"RDMA fabric achieves zero packet drops.\"}" ());
+        let mk_w kind = { Frame.edge_kind = kind; target_stream = st.stream; target_type = "claim"; target_key = "rdma-claim"; target_rev = None } in
+        ignore (append store ~req_id:"m-ver" ~entity_type:"evidence" ~key:"lab-ok" ~valid_from:2100L
+          ~payload:"{\"title\":\"Lab Bench\",\"text\":\"Synthetic bench saw zero drops.\"}" ~refs:[ mk_w "verifies" ] ());
+        ignore (append store ~req_id:"m-ref" ~entity_type:"evidence" ~key:"prod-drop" ~valid_from:2100L
+          ~payload:"{\"title\":\"Prod Incident\",\"text\":\"Live cluster dropped 1.8% tail packets.\"}" ~refs:[ mk_w "refutes" ] ());
+        (match Semantic_ask.ask ~url ~keys_only:true ~max_hops:2 store ~question:"Does RDMA Zero-Drop Claim really have zero drops?" with
+        | Error e -> failwith e
+        | Ok r_d ->
+            let ks = List.map (fun (w : Semantic_ask.witness) -> w.key) r_d.witnesses in
+            assert_true "disputed warrant surfaces BOTH verifies & refutes and caps SUFFICIENT"
+              (List.mem "rdma-claim" ks && List.mem "lab-ok" ks && List.mem "prod-drop" ks && r_d.status = "EXPAND_FRONTIER")));
       (* 5. Verify bm25.rcl BLAKE256 integrity cache: round-trip, tamper recovery, and fingerprint invalidation *)
       let cpath = Filename.concat dir "bm25_test.rcl" in
       let rows_arr = Array.init 260 (fun i ->
