@@ -177,19 +177,31 @@ let cmd_repl args =
     loop ())
 
 let cmd_ingest args =
-  let dir = ref (default_dir ()) and entity_type = ref "doc" and max_records = ref 10000 and paths = ref [] in
+  let dir = ref (default_dir ()) and entity_type = ref "doc" and max_records = ref 10000 in
+  let bb_mode = ref false and bb_branch = ref "botboard" and paths = ref [] in
   let rec parse = function
     | [] -> () | "--dir" :: d :: rest -> dir := d; parse rest | "--type" :: t :: rest -> entity_type := t; parse rest
     | "--max-records" :: n :: rest -> max_records := int_of_string n; parse rest
+    | "--bb" :: rest -> bb_mode := true; parse rest
+    | "--branch" :: b :: rest -> bb_branch := b; parse rest
     | x :: _ when String.starts_with ~prefix:"-" x -> fail ("unknown flag: " ^ x) | x :: rest -> paths := x :: !paths; parse rest
   in
   parse args;
   let paths = List.rev !paths in
-  if paths = [] then fail "usage: ufs ingest <dir|file|nodes.tsv> [--dir <path>] [--type <entity_type>]";
+  if paths = [] then fail "usage: ufs ingest <dir|file|nodes.tsv> [--bb [--branch botboard]] [--dir <path>] [--type <entity_type>]";
   with_store !dir (fun store ->
-    let tot = List.fold_left (fun acc p -> acc + ingest_path store ~entity_type:!entity_type ~max_records:(!max_records - acc) p) 0 paths in
-    let st = Disk_store.stats store in
-    Printf.printf "Ingested %d records into %s (committed_lsn=%Ld, total_records=%d)\n%!" tot !dir st.committed_lsn st.record_count)
+    if !bb_mode then
+      List.iter (fun repo ->
+        match Bb_ingest.ingest_repo ~branch:!bb_branch store ~repo with
+        | Error msg -> fail msg
+        | Ok s ->
+            let st = Disk_store.stats store in
+            Printf.printf "Ingested BotBoard history from %s (%d records: %d modules, %d agents, %d cards, %d evidence, %d messages) -> %s (lsn=%Ld)\n%!"
+              repo s.total s.modules s.agents s.cards s.evidence s.messages !dir st.committed_lsn) paths
+    else
+      let tot = List.fold_left (fun acc p -> acc + ingest_path store ~entity_type:!entity_type ~max_records:(!max_records - acc) p) 0 paths in
+      let st = Disk_store.stats store in
+      Printf.printf "Ingested %d records into %s (committed_lsn=%Ld, total_records=%d)\n%!" tot !dir st.committed_lsn st.record_count)
 
 let cmd_status args =
   let dir = ref (default_dir ()) in
@@ -264,7 +276,7 @@ let cmd_model args =
   | _ -> fail "usage: ufs model pull [--url <tar.gz>]"
 
 let usage () =
-  Printf.printf "Usage:\n  ufs ask \"<question>\" [--trace] [--json] [--keys-only] [--hops 1|2] [--dir <store> | --url <http://...>] [--as-of YYYY-MM-DD] [--known-at <lsn>] [--type <t>]\n  ufs repl [--dir <store>] [--trace] [--keys-only] [--hops 1|2] [--type <t>]\n  ufs ingest <dir|file|nodes.tsv> [--dir <store>] [--type <t>] [--max-records N]\n  ufs index-vectors [--dir <store>]\n  ufs model pull [--url <tar.gz>]\n  ufs status [--dir <store>]\n%!"
+  Printf.printf "Usage:\n  ufs ask \"<question>\" [--trace] [--json] [--keys-only] [--hops 1|2] [--dir <store> | --url <http://...>] [--as-of YYYY-MM-DD] [--known-at <lsn>] [--type <t>]\n  ufs repl [--dir <store>] [--trace] [--keys-only] [--hops 1|2] [--type <t>]\n  ufs ingest <dir|file|nodes.tsv> [--bb [--branch botboard]] [--dir <store>] [--type <t>] [--max-records N]\n  ufs index-vectors [--dir <store>]\n  ufs model pull [--url <tar.gz>]\n  ufs status [--dir <store>]\n%!"
 
 let () =
   match Array.to_list Sys.argv with

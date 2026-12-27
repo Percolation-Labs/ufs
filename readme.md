@@ -32,13 +32,13 @@ Each record names the schema that interprets it and the author that asserted it.
 
 ### Install or build
 
-Download prebuilt `recollectd` + `recollect_project` binaries from GitHub
+Download prebuilt `recollectd`, `ufs`, and `recollect_project` binaries from GitHub
 Releases, install via Homebrew (`brew install --HEAD ./Formula/recollectd.rb`),
 or build from source with OCaml 5.4+, Dune 3.20+, Rust (`cargo`/`rustc`), and
 `protoc`:
 
 ```sh
-dune build --profile release bin/recollectd.exe applications/postgres/recollect_project.exe
+dune build --profile release bin/recollectd.exe bin/ufs.exe applications/postgres/recollect_project.exe
 ```
 
 *(The first `dune build` compiles `raft-rs-ffi` via Cargo, ~45s on a cold cache;
@@ -101,7 +101,21 @@ curl -sS 'http://127.0.0.1:7420/v1/graph?type=policy&key=sla&direction=out&depth
 You can also inspect point-in-time state with `/v1/entity`, `/v1/history`, and
 `/v1/reconstruct?known_at=1&valid_at=...`.
 
-### 3. Connect via UF (`"recollect": "local"`)
+### 3. Semantic search via iterated traversal (`ufs ask`)
+
+Ingest any directory of docs or records, index RaBitQ vectors, and ask natural-language
+questions. On Apple Silicon, the first `ufs ask` (or `ufs model pull`) lazily downloads
+the self-contained pure-OCaml + Metal 3 `ORN-108M` decision engine into `~/.cache/ufs/models/`
+and shuts it down automatically when idle:
+
+```sh
+ufs ingest ./docs --type doc
+ufs ingest --bb .               # optional: ingest BotBoard cards, messages, evidence & module edges
+ufs index-vectors
+ufs ask "How does Recollect handle bitemporal reconstruction?" --keys-only --trace
+```
+
+### 4. Connect via UF (`"recollect": "local"`)
 
 Add `"recollect": "local"` to your UF project's `uf.json`:
 
@@ -115,7 +129,7 @@ UF starts a local `recollectd` using `--port 0`, `--endpoint-file`, and
 `--lifeline`, exports `UF_RECOLLECT_URL` to functions, and shuts the daemon down
 after the idle grace period once no clients remain connected.
 
-### 4. Grants authentication (optional)
+### 5. Grants authentication (optional)
 
 ```sh
 export UF_SECRET='0123456789abcdef0123456789abcdef'

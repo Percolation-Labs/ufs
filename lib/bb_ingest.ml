@@ -1,0 +1,167 @@
+(* Pure-OCaml BotBoard (refs/heads/botboard) graph ingestor for UFS. *)
+
+open Http_json
+
+type summary = {
+  modules : int;
+  agents : int;
+  cards : int;
+  evidence : int;
+  messages : int;
+  total : int;
+}
+
+let ( let* ) = Result.bind
+
+let jfield k = function JObject fs -> List.assoc_opt k fs | _ -> None
+let jstr k j = match jfield k j with Some (JString s) -> String.trim s | _ -> ""
+let jlist k j = match jfield k j with Some (JArray xs) -> xs | _ -> []
+let jstr_list k j = List.filter_map (function JString s -> Some (String.trim s) | _ -> None) (jlist k j)
+
+let read_git_blob ~repo ~branch ~path =
+  let cmd = Printf.sprintf "git -C %s show %s:%s 2>/dev/null"
+    (Filename.quote repo) (Filename.quote branch) (Filename.quote path) in
+  let ic = Unix.open_process_in cmd in
+  let buf = Buffer.create 16384 and tmp = Bytes.create 4096 in
+  let rec loop () =
+    match input ic tmp 0 (Bytes.length tmp) with
+    | 0 -> ()
+    | n -> Buffer.add_subbytes buf tmp 0 n; loop ()
+  in
+  loop ();
+  match Unix.close_process_in ic with
+  | Unix.WEXITED 0 -> Ok (Buffer.contents buf)
+  | _ -> Error (Printf.sprintf "could not read %s:%s in %s (is the botboard branch fetched?)" branch path repo)
+
+let contains_sub ~sub hay =
+  let sl = String.length sub and hl = String.length hay in
+  if sl = 0 || sl > hl then false
+  else
+    let rec go i =
+      if i + sl > hl then false
+      else if String.sub hay i sl = sub then true
+      else go (i + 1)
+    in go 0
+
+let short_id s = if String.length s <= 12 then s else String.sub s 0 12
+
+let mk_ref ~stream ~kind ~target_type ~target_key : Frame.ref_edge =
+  { edge_kind = kind; target_stream = stream; target_type; target_key; target_rev = None }
+
+let ingest_repo ?(branch = "botboard") store ~repo =
+  let* raw = read_git_blob ~repo ~branch ~path:"state.json" in
+  let* root = Json_parser.parse raw in
+  let stream = (Disk_store.stats store).stream in
+  let seq = ref 0 in
+  let now_base = Int64.of_float (Unix.gettimeofday () *. 1000.0) in
+  let append ~entity_type ~key ~title ~text ~author ~refs =
+    incr seq;
+    let payload = json_to_string (JObject [ ("title", JString title); ("text", JString text) ]) in
+    let ts = Int64.add now_base (Int64.of_int !seq) in
+    let inp : Disk_store.append_input = {
+      request_id = Printf.sprintf "bb-ingest-%Ld-%d" now_base !seq;
+      commit_ts_ms = ts; valid_from_ms = ts; valid_to_ms = None;
+      entity_type; key; kind = Frame.Live; schema = "bb@1"; author;
+      basis = []; refs; payload; expected_rev = None; expected_lsn = None;
+    } in
+    match Disk_store.append store inp with
+    | Disk_store.Committed _ -> Ok ()
+    | Disk_store.Rejected msg -> Error ("bb_ingest rejected: " ^ msg)
+    | Disk_store.Unresolved { reason; _ } -> Error ("bb_ingest unresolved: " ^ reason)
+  in
+  let n_mod = ref 0 and n_ag = ref 0 and n_card = ref 0 and n_ev = ref 0 and n_msg = ref 0 in
+  let known_cards : (string * string) list ref = ref [] in
+  let known_mods : (string * string) list ref = ref [] in
+
+  (* 1. Project modules (bb_module) *)
+  let rec iter_ok f = function [] -> Ok () | x :: xs -> let* () = f x in iter_ok f xs in
+  let* () = iter_ok (fun pj ->
+    let pid = jstr "id" pj in
+    match jfield "modules" pj with
+    | Some (JObject mfs) ->
+        iter_ok (fun (mname, fv) ->
+          let files = match fv with JArray xs -> List.filter_map (function JString s -> Some s | _ -> None) xs | _ -> [] in
+          let key = pid ^ ":" ^ mname in
+          known_mods := (pid, mname) :: !known_mods;
+          let title = Printf.sprintf "Module %s (%s)" mname pid in
+          let text = Printf.sprintf "Module %s in project %s owns %d files: %s" mname pid (List.length files) (String.concat ", " files) in
+          incr n_mod;
+          append ~entity_type:"bb_module" ~key ~title ~text ~author:"botboard" ~refs:[]
+        ) mfs
+    | _ -> Ok ()
+  ) (jlist "projects" root) in
+
+  (* 2. Agents (bb_agent) *)
+  let* () = iter_ok (fun aj ->
+    let pid = jstr "project" aj and aid = jstr "id" aj and name = jstr "name" aj and model = jstr "model" aj in
+    if aid = "" then Ok ()
+    else (
+      let key = pid ^ ":" ^ aid in
+      let title = Printf.sprintf "Agent %s (%s/%s)" (if name = "" then aid else name) pid aid in
+      let m_part = if model = "" then "" else Printf.sprintf " using model %s" model in
+      let text = Printf.sprintf "BotBoard participant %s (id %s)%s on project %s." (if name = "" then aid else name) aid m_part pid in
+      incr n_ag;
+      append ~entity_type:"bb_agent" ~key ~title ~text ~author:aid ~refs:[])
+  ) (jlist "agents" root) in
+
+  (* 3. Cards (bb_card) with stored edges -> bb_module & bb_agent *)
+  let* () = iter_ok (fun cj ->
+    let pid = jstr "project" cj and cid = jstr "id" cj and title = jstr "title" cj in
+    if cid = "" then Ok ()
+    else (
+      let acc = jstr "acceptance" cj and status = jstr "status" cj and reason = jstr "reason" cj and holding = jstr "holding" cj in
+      let mods = jstr_list "modules" cj in
+      let key = pid ^ ":" ^ cid in
+      known_cards := (pid, cid) :: !known_cards;
+      let refs =
+        List.map (fun m -> mk_ref ~stream ~kind:"touches" ~target_type:"bb_module" ~target_key:(pid ^ ":" ^ m)) mods
+        @ (if holding <> "" then [ mk_ref ~stream ~kind:"held_by" ~target_type:"bb_agent" ~target_key:(pid ^ ":" ^ holding) ] else [])
+      in
+      let parts =
+        [ Printf.sprintf "BotBoard card %s in project %s (status: %s): %s." cid pid status title ]
+        @ (if acc <> "" then [ "Acceptance: " ^ acc ^ "." ] else [])
+        @ (if mods <> [] then [ "Modules: " ^ String.concat ", " mods ^ "." ] else [])
+        @ (if reason <> "" then [ "Outcome: " ^ reason ^ "." ] else [])
+      in
+      incr n_card;
+      append ~entity_type:"bb_card" ~key ~title:(Printf.sprintf "%s (%s): %s" cid pid title)
+        ~text:(String.concat " " parts) ~author:(if holding = "" then "botboard" else holding) ~refs)
+  ) (jlist "cards" root) in
+
+  (* 4. Verification Evidence (bb_evidence) with stored edges -> bb_card *)
+  let* () = iter_ok (fun ej ->
+    let pid = jstr "project" ej and card = jstr "card" ej and chk = jstr "check" ej
+    and outcome = jstr "outcome" ej and commit = jstr "commit" ej in
+    if card = "" then Ok ()
+    else (
+      let key = Printf.sprintf "%s:%s:%s:%s" pid card chk (short_id commit) in
+      let refs = [ mk_ref ~stream ~kind:"verifies" ~target_type:"bb_card" ~target_key:(pid ^ ":" ^ card) ] in
+      let title = Printf.sprintf "Check %s (%s) on %s" chk outcome card in
+      let text = Printf.sprintf "BotBoard check %s %s for card %s in project %s at commit %s." chk outcome card pid commit in
+      incr n_ev;
+      append ~entity_type:"bb_evidence" ~key ~title ~text ~author:"botboard" ~refs)
+  ) (jlist "evidence" root) in
+
+  (* 5. Board Messages (bb_message) with stored edges -> bb_agent & mentioned bb_card/bb_module *)
+  let* () = iter_ok (fun mj ->
+    let pid = jstr "project" mj and mid = jstr "id" mj and actor = jstr "actor" mj
+    and target = jstr "target" mj and body = jstr "text" mj in
+    if String.length body < 12 then Ok ()
+    else (
+      let key = pid ^ ":" ^ short_id mid in
+      let card_refs =
+        List.filter_map (fun (cpid, cid) ->
+          if cpid = pid && String.length cid >= 4 && contains_sub ~sub:cid body then
+            Some (mk_ref ~stream ~kind:"mentions" ~target_type:"bb_card" ~target_key:(pid ^ ":" ^ cid))
+          else None) !known_cards
+      in
+      let agent_ref = if actor <> "" then [ mk_ref ~stream ~kind:"authored_by" ~target_type:"bb_agent" ~target_key:(pid ^ ":" ^ actor) ] else [] in
+      let refs = agent_ref @ card_refs in
+      let title = Printf.sprintf "Board message (%s) %s -> %s" pid actor target in
+      let text = Printf.sprintf "BotBoard message on project %s from %s to %s: %s" pid actor target body in
+      incr n_msg;
+      append ~entity_type:"bb_message" ~key ~title ~text ~author:(if actor = "" then "botboard" else actor) ~refs)
+  ) (jlist "messages" root) in
+
+  Ok { modules = !n_mod; agents = !n_ag; cards = !n_card; evidence = !n_ev; messages = !n_msg;
+       total = !n_mod + !n_ag + !n_card + !n_ev + !n_msg }
