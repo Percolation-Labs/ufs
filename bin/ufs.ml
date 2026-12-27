@@ -148,7 +148,7 @@ let cmd_ask args =
   in
   parse args;
   let question = String.trim (String.concat " " (List.rev !q_parts)) in
-  if question = "" then fail "usage: ufs ask \"<question>\" [--trace] [--json] [--keys-only] [--hops 1|2] [--dir <path> | --url <http://...>]";
+  if question = "" then fail "usage: ufs ask \"<question>\" [--trace] [--json] [--keys-only] [--hops 1..16] [--dir <path> | --url <http://...>]";
   let res =
     match !remote_url with
     | Some base_url ->

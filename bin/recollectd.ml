@@ -165,7 +165,7 @@ let start ~dir ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~drain
       let lineage = match raft_lineage with Some l when String.trim l <> "" -> l | _ -> fail "--raft-id requires --raft-lineage" in
       let peer_sec = build_peer_sec ~ca:raft_tls_ca ~cert:raft_tls_cert ~key:raft_tls_key ~lineage ~node_id in
       match
-        Raft_node.start ~node_id ~lineage ~stream ~dir ~host ~raft_port ~peers:raft_peers
+        Raft_node.start ~node_id ~lineage ~stream:(Option.value stream ~default:"uf.events") ~dir ~host ~raft_port ~peers:raft_peers
           ?max_bytes ?max_segment_bytes ?max_retry_entries ?max_hot_segments
           ?compact_after:raft_compact_after ~fault_api_enabled:raft_fault_api
           ?tick_ms:raft_tick_ms ?election_ticks:raft_election_ticks
@@ -189,7 +189,7 @@ let start ~dir ~host ~port ~admin_host ~admin_port ~auth ~max_connections ~drain
             (Raft_node.store node) (Some (Raft_node.backend node))
             (fun () -> Checkpoint_auto.stop ckpt_auto; Raft_node.stop node))
   | None -> (
-      match Disk_store.open_store ~dir ?max_bytes ?max_segment_bytes ?max_retry_entries ?max_hot_segments ~stream () with
+      match Disk_store.open_store ~dir ?max_bytes ?max_segment_bytes ?max_retry_entries ?max_hot_segments ?stream:(match stream with Some _ -> stream | None when Sys.file_exists (Filename.concat dir "meta.rcl") -> None | None -> Some "uf.events") () with
       | Error e -> fail e
       | Ok store ->
           let store_mu = Mutex.create () in
@@ -219,7 +219,7 @@ let () =
   let auth_mode = ref "off" and auth_secret = ref None and auth_jwks_url = ref None in
   let auth_revocation_url = ref None and auth_bind_author = ref false in
   let auth_issuer = ref "uf-local" and auth_audience = ref "recollect" and auth_stream_grant = ref None in
-  let stream = ref "uf.events" and max_connections = ref 128 and drain_ms = ref 1500 in
+  let stream = ref None and max_connections = ref 128 and drain_ms = ref 1500 in
   let checkpoint_every = ref 0 and keep_checkpoints = ref 3 in
   let max_bytes = ref None and max_segment_bytes = ref None and max_retry_entries = ref (Some 100_000) in
   let max_hot_segments = ref None and incremental_index = ref false in
@@ -252,7 +252,7 @@ let () =
       ("--drain-ms", Arg.Set_int drain_ms, "MS Graceful Raft drain and leader step-down timeout on shutdown (default: 1500)");
       ("--checkpoint-every", Arg.Set_int checkpoint_every, "N Auto-save a durable checkpoint every N committed LSNs, 0=off (default: 0)");
       ("--keep-checkpoints", Arg.Set_int keep_checkpoints, "K Number of newest checkpoints to retain when pruning (default: 3)");
-      ("--stream", Arg.Set_string stream, "NAME Stream identifier (default: uf.events)");
+      ("--stream", Arg.String (fun s -> stream := Some s), "NAME Stream identifier (default: existing or uf.events)");
       ("--max-bytes", Arg.Int (fun n -> max_bytes := Some n), "BYTES Store capacity");
       ("--max-segment-bytes", Arg.Int (fun n -> max_segment_bytes := Some n), "BYTES Segment rolling threshold");
       ("--max-retry-entries", Arg.Int (fun n -> max_retry_entries := if n <= 0 then None else Some n), "N Max in-memory retry_table entries, 0=unlimited (default: 100000)");

@@ -199,9 +199,9 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 6) ?query_vector ?ve
             let bridge_opt =
               let is_unlinked = via_c <> "stored_edge" && not (is_motif_via via_c) in
               if hop < max_hops && (zc < -0.35 || is_unlinked) then
-                List.find_opt (fun (_, b, _, _, _, (r : Reconstruct.rel_row), v, _, _, _, _, _) ->
+                List.find_opt (fun (_, b, _, _, _, (r : Reconstruct.rel_row), v, _, z, _, _, _) ->
                   b.Reconstruct.key = rb.key && v = "stored_edge"
-                  && stored_neighbors ~widx:sess.widx ~limit:3 r |> List.exists (fun ((nr : Reconstruct.rel_row), _, _) -> nr.key <> rb.key && not (List.mem (nr.entity_type, nr.key) visited))) dedup
+                  && (z >= 0.0 || stored_neighbors ~widx:sess.widx ~limit:3 r |> List.exists (fun ((nr : Reconstruct.rel_row), _, _) -> nr.key <> rb.key && not (List.mem (nr.entity_type, nr.key) visited)))) dedup
               else None
             in
             let bi, rb, sigb, pb, rc, via_c, eko_c, zc, sigc, pc, forced_motif =

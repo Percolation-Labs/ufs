@@ -25,17 +25,32 @@ Each record names the schema that interprets it and the author that asserted it.
   leader drain, and automatic checkpoints.
 - **Embedded UF mode**: ephemeral `--port 0`, atomic `--endpoint-file`, and
   Unix-socket `--lifeline` with idle grace shutdown (`--idle-shutdown-ms`).
+- **Local semantic graph reasoning (`ufs ask`)**: pure-OCaml multi-hop graph
+  walker with RaBitQ + BM25 hybrid entry, cavity-guided backtracking, diamond
+  evidence merging, and bitemporal time-travel (`--as-of`, `--known-at`). On
+  Apple Silicon, auto-downloads the self-contained **108 MB** Q8_0 `ORN-108M`
+  Metal 3 sidecar (`~0.3–0.5 s` cold boot, `~396 MB` RAM, auto-idle shutdown).
 - **Live Bitemporal Console**: built-in web UI served on `GET /`, with optional
   `--auth-mode dev-hs256` grants auth and `--admin-port` separation.
 
 ## 60-second quickstart
 
-### Install or build
+### Install
 
-Download prebuilt `recollectd`, `ufs`, and `recollect_project` binaries from GitHub
-Releases, install via Homebrew (`brew install --HEAD ./Formula/recollectd.rb`),
-or build from source with OCaml 5.4+, Dune 3.20+, Rust (`cargo`/`rustc`), and
-`protoc`:
+**Prebuilt binaries (fastest — zero runtime dependencies):**
+
+```sh
+# Apple Silicon macOS (installs recollectd, ufs, recollect_project into ./bin or /usr/local/bin)
+curl -fsSL https://github.com/Percolation-Labs/ufs/releases/latest/download/recollectd-darwin-arm64.tar.gz | tar -xz
+
+# Linux x86_64
+curl -fsSL https://github.com/Percolation-Labs/ufs/releases/latest/download/recollectd-linux-x86_64.tar.gz | tar -xz
+```
+
+Move `ufs`, `recollectd`, and `recollect_project` onto your `PATH` (for example
+`mv ufs recollectd recollect_project /usr/local/bin/`), install via Homebrew
+(`brew install --HEAD ./Formula/recollectd.rb`), or build from source with
+OCaml 5.4+, Dune 3.20+, Rust (`cargo`/`rustc`), and `protoc`:
 
 ```sh
 dune build --profile release bin/recollectd.exe bin/ufs.exe applications/postgres/recollect_project.exe
@@ -44,15 +59,59 @@ dune build --profile release bin/recollectd.exe bin/ufs.exe applications/postgre
 *(The first `dune build` compiles `raft-rs-ffi` via Cargo, ~45s on a cold cache;
 incremental builds take ~1–2s.)*
 
-### 1. Run standalone `recollectd`
+### 1. Try semantic search & multi-hop graph reasoning (`ufs ask`)
+
+Ingest any folder of Markdown/text docs (or a BotBoard repo), index RaBitQ
+vectors, and ask natural-language questions right away. On Apple Silicon, the
+first `ufs ask` automatically downloads the **108 MB** Q8_0 `ORN-108M` Metal 3
+bundle (`ufs-model-v2`) into `~/.cache/ufs/models/orn-v2-108m-ufs-v2/`, boots
+the GPU daemon in ~0.3–0.5 s (~396 MB RAM), and shuts it down automatically
+when idle:
 
 ```sh
-dune exec bin/recollectd.exe -- --dir /tmp/recollect-data --port 7420
+# Ingest markdown/text docs into a local UFS store (defaults to ./.ufs or ~/.ufs)
+ufs ingest ./docs --dir /tmp/my-ufs --type doc
+ufs ingest --bb . --dir /tmp/my-ufs     # optional: ingest BotBoard cards, messages, evidence & edges
+
+# Optional: build 256-dim RaBitQ vectors for hybrid semantic + BM25 entry
+ufs index-vectors --dir /tmp/my-ufs
+
+# Ask a question and inspect the hop-by-hop reasoning trace
+ufs ask "How does Recollect handle bitemporal reconstruction?" --dir /tmp/my-ufs --trace
+```
+
+Example output (warm daemon, 4-hop ownership graph):
+
+```text
+  Question: Who is the on-call incident commander for edge-gw?
+  Answer:   Marta Keller
+  Status:   ● SUFFICIENT  ██████████ 97.0%  ans 100% · 412 ms
+  Keys:     service:edge-gw (r1@25) → service:auth-svc (r1@26) → team:sec-core (r1@27) → person:marta-keller (r1@28)
+```
+
+Useful modes:
+- **For LLM callers (keys + calibrated certainty, no prose span):** `ufs ask "..." --keys-only --json`
+- **Bitemporal time-travel:** `ufs ask "..." --as-of 2026-12-20` or `--known-at 120`
+- **Interactive session:** `ufs repl --dir /tmp/my-ufs --trace`
+- **Pre-download model / check status:** `ufs model pull` and `ufs status --dir /tmp/my-ufs`
+- **Query a running HTTP server:** `ufs ask "..." --url http://127.0.0.1:7420 --trace`
+
+*(Note: the auto-downloaded Metal 3 model bundle is Apple Silicon `darwin-arm64`
+only; on Linux, point `ufs ask --orn-url <url>` at a remote ORN daemon or use
+`POST /v1/index/search` + `/v1/graph` with your own embeddings.)*
+
+### 2. Run standalone `recollectd` & Live Console
+
+`recollectd` opens any existing `ufs ingest` directory directly (auto-detecting
+its stream) or creates a new store:
+
+```sh
+recollectd --dir /tmp/my-ufs --port 7420
 ```
 
 Open `http://127.0.0.1:7420/` in a browser for the Live Bitemporal Console.
 
-### 2. Atomic batch append (`pin_latest`) & graph drift query
+### 3. Atomic batch append (`pin_latest`) & graph drift query
 
 ```sh
 # Create service/billing (CAS expected_rev=0) and policy/sla pinned to its latest rev
@@ -99,21 +158,8 @@ curl -sS 'http://127.0.0.1:7420/v1/graph?type=policy&key=sla&direction=out&depth
 ```
 
 You can also inspect point-in-time state with `/v1/entity`, `/v1/history`, and
-`/v1/reconstruct?known_at=1&valid_at=...`.
-
-### 3. Semantic search via iterated traversal (`ufs ask`)
-
-Ingest any directory of docs or records, index RaBitQ vectors, and ask natural-language
-questions. On Apple Silicon, the first `ufs ask` (or `ufs model pull`) lazily downloads
-the self-contained pure-OCaml + Metal 3 `ORN-108M` decision engine into `~/.cache/ufs/models/`
-and shuts it down automatically when idle:
-
-```sh
-ufs ingest ./docs --type doc
-ufs ingest --bb .               # optional: ingest BotBoard cards, messages, evidence & module edges
-ufs index-vectors
-ufs ask "How does Recollect handle bitemporal reconstruction?" --keys-only --trace
-```
+`/v1/reconstruct?known_at=1&valid_at=...`, or ask the live server directly with
+`ufs ask "What SLA governs billing?" --url http://127.0.0.1:7420 --trace`.
 
 ### 4. Connect via UF (`"recollect": "local"`)
 
