@@ -170,5 +170,21 @@ let () =
         (match Semantic_ask.ask ~url ~keys_only:true ~max_hops:3 store ~question:"Who leads the team owning Checkout API?" with
         | Error e -> failwith e
         | Ok r_h3 ->
-            assert_true "adaptive 3-hop expanded when cavity remained open" (List.length r_h3.hops = 3 && List.length r_h3.witnesses = 3)))));
+            assert_true "adaptive 3-hop expanded when cavity remained open" (List.length r_h3.hops = 3 && List.length r_h3.witnesses = 3));
+        (* 4. Verify Structural Motif Obligation: `unless` edge blocks premature Hop-1 early-stop & surfaces waiver *)
+        ignore (append store ~req_id:"m-ex" ~entity_type:"exception" ~key:"waiver-7" ~valid_from:2000L
+          ~payload:"{\"title\":\"Loopback Waiver\",\"text\":\"Internal sidecar mesh uses mTLS client certs.\"}" ());
+        let unless_edge : Frame.ref_edge = {
+          edge_kind = "unless"; target_stream = st.stream;
+          target_type = "exception"; target_key = "waiver-7"; target_rev = None;
+        } in
+        ignore (append store ~req_id:"m-rule" ~entity_type:"policy" ~key:"billing-oidc" ~valid_from:2000L
+          ~payload:"{\"title\":\"Billing OIDC Rule\",\"text\":\"Billing endpoints enforce OIDC tokens.\"}"
+          ~refs:[ unless_edge ] ());
+        (match Semantic_ask.ask ~url ~keys_only:true ~max_hops:2 store ~question:"What is the Billing OIDC Rule?" with
+        | Error e -> failwith e
+        | Ok r_m ->
+            let ks = List.map (fun (w : Semantic_ask.witness) -> w.key) r_m.witnesses in
+            assert_true "motif unless edge prevented Hop-1 early-stop and surfaced waiver-7"
+              (List.mem "billing-oidc" ks && List.mem "waiver-7" ks && List.length r_m.hops = 2)))));
   Printf.printf "PASS: test_semantic_ask (vector-aware semantic_expand + hybrid semantic_ask + cavity 1-3 hop)\n%!"
