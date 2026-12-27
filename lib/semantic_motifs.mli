@@ -38,7 +38,28 @@ val format_chain_evidence :
   (string * string option * Reconstruct.rel_row * string) list ->
   string
 
+val format_merged_evidence :
+  prior_wits:Reconstruct.rel_row list ->
+  root:Reconstruct.rel_row ->
+  (string * string option * Reconstruct.rel_row * string) list ->
+  string
+
 val cal_with_cavity : dispute:bool -> float -> Orn_client.cavity_result option -> float
+
+val dedup_rows : Reconstruct.rel_row list -> Reconstruct.rel_row list
+
+val resolve_answer :
+  ep:Orn_client.endpoint ->
+  keys_only:bool ->
+  question:string ->
+  r0:Reconstruct.rel_row ->
+  p0:float ->
+  p1_win:float ->
+  cert_walk:float ->
+  hop1_trace:'a ->
+  hops_all:'a list ->
+  best_rows:Reconstruct.rel_row list ->
+  (string * float * float * Reconstruct.rel_row list * 'a list * float, string) result
 
 val hybrid_candidates :
   ?exclude:(string * string) ->

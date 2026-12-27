@@ -58,8 +58,11 @@ let start_mock_orn () =
                     let sl = String.length sub and bl = String.length body_s in
                     let rec go i = if i + sl > bl then false else if String.sub body_s i sl = sub then true else go (i + 1) in go 0
                   in
-                  if has_sub "Zurich" || has_sub "Quantum Vault 6" then
+                  if has_sub "Zurich" || has_sub "Quantum Vault 6" || has_sub "True Safety Leaf"
+                     || (has_sub "KMS Vault" && has_sub "EU Residency") then
                     "{\"model\":\"mock-orn\",\"state\":\"SUFFICIENT\",\"p_sufficient\":0.94,\"p_cavity_expand\":0.04,\"p_absent\":0.02,\"elapsed_ms\":0.8}"
+                  else if has_sub "Dead End Billing" then
+                    "{\"model\":\"mock-orn\",\"state\":\"ABSENT\",\"p_sufficient\":0.02,\"p_cavity_expand\":0.08,\"p_absent\":0.90,\"elapsed_ms\":0.8}"
                   else if String.contains body_s '|' then
                     "{\"model\":\"mock-orn\",\"state\":\"CAVITY_EXPAND\",\"p_sufficient\":0.10,\"p_cavity_expand\":0.85,\"p_absent\":0.05,\"elapsed_ms\":0.8}"
                   else if has_sub "Billing" then
@@ -224,7 +227,40 @@ let () =
             let ks = List.map (fun (w : Semantic_ask.witness) -> w.key) r_6.witnesses in
             assert_true "recursive walker traversed all 6 hops and stopped cleanly with SUFFICIENT"
               (List.length r_6.hops = 6 && List.length ks = 6
-               && List.mem "chain-1" ks && List.mem "chain-6" ks && r_6.status = "SUFFICIENT")));
+               && List.mem "chain-1" ks && List.mem "chain-6" ks && r_6.status = "SUFFICIENT"));
+        (* 4d. Verify Best-First Backtracking out of a 2-hop dead-end decoy branch + Diamond Conjunction Convergence *)
+        let mk_ref k ek = { Frame.edge_kind = ek; target_stream = st.stream; target_type = "node"; target_key = k; target_rev = None } in
+        ignore (append store ~req_id:"bt-d2" ~entity_type:"node" ~key:"decoy-leaf" ~valid_from:2300L
+          ~payload:"{\"title\":\"Dead End Billing\",\"text\":\"Dead End Billing archive.\"}" ());
+        ignore (append store ~req_id:"bt-d1" ~entity_type:"node" ~key:"decoy-mid" ~valid_from:2300L
+          ~payload:"{\"title\":\"Decoy Mid\",\"text\":\"Decoy Mid routing.\"}" ~refs:[ mk_ref "decoy-leaf" "forwards_to" ] ());
+        ignore (append store ~req_id:"bt-r2" ~entity_type:"node" ~key:"true-leaf" ~valid_from:2300L
+          ~payload:"{\"title\":\"True Safety Leaf\",\"text\":\"True Safety Leaf verified.\"}" ());
+        ignore (append store ~req_id:"bt-r1" ~entity_type:"node" ~key:"true-mid" ~valid_from:2300L
+          ~payload:"{\"title\":\"True Mid\",\"text\":\"True Mid safety controller.\"}" ~refs:[ mk_ref "true-leaf" "overseen_by" ] ());
+        ignore (append store ~req_id:"bt-root" ~entity_type:"node" ~key:"labyrinth-root" ~valid_from:2300L
+          ~payload:"{\"title\":\"Labyrinth Root\",\"text\":\"Labyrinth Root entry station.\"}"
+          ~refs:[ mk_ref "decoy-mid" "billed_to"; mk_ref "true-mid" "monitored_by" ] ());
+        (match Semantic_ask.ask ~url ~keys_only:true ~max_hops:8 store ~question:"What oversees labyrinth-root?" with
+        | Error e -> failwith e
+        | Ok r_bt ->
+            let ks = List.map (fun (w : Semantic_ask.witness) -> w.key) r_bt.witnesses in
+            assert_true "backtracked out of dead-end decoy to true-leaf cleanly"
+              (r_bt.backtracked && r_bt.status = "SUFFICIENT"
+               && List.mem "labyrinth-root" ks && List.mem "true-leaf" ks && not (List.mem "decoy-leaf" ks)));
+        ignore (append store ~req_id:"dm-b1" ~entity_type:"node" ~key:"diam-kms" ~valid_from:2400L
+          ~payload:"{\"title\":\"KMS Vault\",\"text\":\"KMS Vault enforces AES-256.\"}" ());
+        ignore (append store ~req_id:"dm-b2" ~entity_type:"node" ~key:"diam-eu" ~valid_from:2400L
+          ~payload:"{\"title\":\"EU Residency\",\"text\":\"EU Residency keeps data in Frankfurt.\"}" ());
+        ignore (append store ~req_id:"dm-root" ~entity_type:"node" ~key:"diam-svc" ~valid_from:2400L
+          ~payload:"{\"title\":\"Diamond Service\",\"text\":\"Diamond Service handles regulated payments.\"}"
+          ~refs:[ mk_ref "diam-kms" "encrypted_by"; mk_ref "diam-eu" "hosted_in" ] ());
+        (match Semantic_ask.ask ~url ~keys_only:true ~max_hops:6 store ~question:"Does diam-svc satisfy both encryption and EU residency?" with
+        | Error e -> failwith e
+        | Ok r_dm ->
+            let ks = List.map (fun (w : Semantic_ask.witness) -> w.key) r_dm.witnesses in
+            assert_true "diamond convergence merged BOTH sibling branches to SUFFICIENT"
+              (r_dm.status = "SUFFICIENT" && List.mem "diam-svc" ks && List.mem "diam-kms" ks && List.mem "diam-eu" ks)));
       (* 5. Verify bm25.rcl BLAKE256 integrity cache: round-trip, tamper recovery, and fingerprint invalidation *)
       let cpath = Filename.concat dir "bm25_test.rcl" in
       let rows_arr = Array.init 260 (fun i ->

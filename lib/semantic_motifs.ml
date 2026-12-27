@@ -146,6 +146,21 @@ let format_chain_evidence ~root steps =
           trunc 200 ("Path: " ^ path_s ^ ".") ^ " | "
           ^ trunc 210 (edge_prompt_text ~anchor_key:ak_last ?edge_kind:ek_last r_last v_last))
 
+let format_merged_evidence ~prior_wits ~root steps =
+  let cur = format_chain_evidence ~root steps in
+  match prior_wits with
+  | [] -> cur
+  | _ ->
+      let trunc = Semantic_bm25.utf8_trunc in
+      let prior_s =
+        prior_wits
+        |> List.filter (fun (r : Reconstruct.rel_row) -> r.key <> root.Reconstruct.key)
+        |> List.filteri (fun i _ -> i < 2)
+        |> List.map (fun r -> trunc 100 (row_plain_text r))
+        |> String.concat " | "
+      in
+      if prior_s = "" then cur else trunc 205 prior_s ^ " | " ^ trunc 210 cur
+
 let cal_with_cavity ~dispute base_c cav =
   let v = match cav with
     | Some c when c.Orn_client.p_absent >= 0.60 -> min 0.38 (1.0 -. c.p_absent)
@@ -158,6 +173,33 @@ let cal_with_cavity ~dispute base_c cav =
     | _ -> base_c
   in
   if dispute then min 0.62 (max 0.48 v) else v
+
+let dedup_rows rows =
+  let seen = Hashtbl.create 16 in
+  List.filter (fun (r : Reconstruct.rel_row) ->
+    let id = (r.entity_type, r.key) in if Hashtbl.mem seen id then false else (Hashtbl.add seen id (); true)) rows
+
+let resolve_answer ~ep ~keys_only ~question ~r0 ~p0 ~p1_win ~cert_walk ~hop1_trace ~hops_all ~best_rows =
+  let ( let* ) = Result.bind and trunc = Semantic_bm25.utf8_trunc in
+  if keys_only then Ok ("<KEYS_ONLY>", cert_walk, 0.0, best_rows, hops_all, cert_walk)
+  else
+    let* sp_win, win_rows, hops_used, certainty =
+      match best_rows with
+      | [ ra; rb ] when cert_walk >= 0.75 ->
+          let* sp2 = Orn_client.extract_span ep ~question ~passage:(trunc 300 (row_plain_text ra) ^ " | " ^ trunc 300 (row_plain_text rb)) in Ok (sp2, [ ra; rb ], hops_all, cert_walk)
+      | [ ra; rb ] ->
+          let* sp1 = Orn_client.extract_span ep ~question ~passage:(trunc 500 (row_plain_text r0)) in
+          let* sp2 = Orn_client.extract_span ep ~question ~passage:(trunc 300 (row_plain_text ra) ^ " | " ^ trunc 300 (row_plain_text rb)) in
+          if (sp1.answerable_prob >= 0.78 && sp1.span_conf >= sp2.span_conf *. 1.10 && p1_win >= 0.60) || (sp1.answerable_prob >= 0.80 && cert_walk < 0.65)
+          then Ok (sp1, [ r0 ], [ hop1_trace ], min 0.99 (max p0 (0.5 *. sp1.answerable_prob +. 0.5 *. p0)))
+          else Ok (sp2, [ ra; rb ], hops_all, cert_walk)
+      | _ :: _ :: _ as rs ->
+          let* sp = Orn_client.extract_span ep ~question ~passage:(String.concat " | " (List.map (fun r -> trunc 200 (row_plain_text r)) rs)) in Ok (sp, rs, hops_all, cert_walk)
+      | _ -> let* sp1 = Orn_client.extract_span ep ~question ~passage:(trunc 500 (row_plain_text r0)) in Ok (sp1, [ r0 ], [ hop1_trace ], cert_walk)
+    in
+    let eff_cert = if sp_win.answerable_prob >= 0.85 && certainty >= 0.30 then max certainty 0.45 else if List.length win_rows = 1 && sp_win.answerable_prob >= 0.55 && p0 >= 0.30 then max certainty 0.43 else certainty in
+    let ans = if eff_cert >= 0.42 && sp_win.span <> "" && sp_win.answerable_prob >= 0.35 then clean_span sp_win.span else "<ABSTAIN>" in
+    Ok (ans, sp_win.answerable_prob, sp_win.span_conf, win_rows, hops_used, eff_cert)
 
 let hybrid_candidates ?exclude ?(vec_reserve = 1) ~k ~bm25_hits ~rows ~vecs_opt ~qvec_opt ~vmodel_opt () =
   let tbl : (string * string, float * Reconstruct.rel_row * string) Hashtbl.t = Hashtbl.create 32 in
