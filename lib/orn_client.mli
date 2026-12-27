@@ -10,8 +10,17 @@ type endpoint = {
   url : string;
   model : string;
   dims : int;
+  has_cavity : bool;
   cold_started : bool;
   boot_ms : float;
+}
+
+type cavity_result = {
+  state : string;
+  p_sufficient : float;
+  p_cavity_expand : float;
+  p_absent : float;
+  elapsed_ms : float;
 }
 
 type span_result = {
@@ -52,6 +61,13 @@ val judge_candidates :
   ((float * float) list * float, string) result
 (** Score candidate memory texts in one batched Metal call. Returns
     [(logit, probability)] aligned 1:1 with the input candidates plus elapsed ms. *)
+
+val check_cavity :
+  endpoint ->
+  question:string ->
+  evidence:string ->
+  (cavity_result, string) result
+(** Run the learned 3-class cavity / stopping policy (SUFFICIENT / CAVITY_EXPAND / ABSENT). *)
 
 val extract_span :
   endpoint ->

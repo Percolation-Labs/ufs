@@ -2,21 +2,9 @@
 
 open Http_json
 
-type endpoint = {
-  url : string;
-  model : string;
-  dims : int;
-  cold_started : bool;
-  boot_ms : float;
-}
-
-type span_result = {
-  has_answer : bool;
-  answerable_prob : float;
-  span : string;
-  span_conf : float;
-  elapsed_ms : float;
-}
+type endpoint = { url : string; model : string; dims : int; has_cavity : bool; cold_started : bool; boot_ms : float }
+type cavity_result = { state : string; p_sufficient : float; p_cavity_expand : float; p_absent : float; elapsed_ms : float }
+type span_result = { has_answer : bool; answerable_prob : float; span : string; span_conf : float; elapsed_ms : float }
 
 let ( let* ) = Result.bind
 
@@ -146,7 +134,8 @@ let probe_health ~cold_started ~boot_ms base_url =
   | Ok j when jstr "status" j = Some "ok" ->
       let model = Option.value (jstr "model" j) ~default:"orn-v2-108m-ufs" in
       let dims = Option.value (jint "dims" j) ~default:576 in
-      Some { url = u; model; dims; cold_started; boot_ms }
+      let has_cavity = Option.value (jbool "has_cavity" j) ~default:false in
+      Some { url = u; model; dims; has_cavity; cold_started; boot_ms }
   | _ -> None
 
 let candidate_urls ?url () =
@@ -265,6 +254,18 @@ let judge_candidates ep ~question ?known_fact candidates =
           Error (Printf.sprintf "ORN /v1/judge returned %d scores for %d candidates" (List.length scores) (List.length candidates))
         else Ok (scores, ms)
     | _ -> Error "missing 'results' in /v1/judge response"
+
+let check_cavity ep ~question ~evidence =
+  let body = json_to_string (JObject [ ("question", JString question); ("evidence", JString evidence) ]) in
+  let* raw = Semantic_http.post_json ~url:(ep.url ^ "/v1/cavity") ~timeout_s:15.0 ~auth_header:None body in
+  let* j = Json_parser.parse raw in
+  Ok {
+    state = Option.value (jstr "state" j) ~default:"CAVITY_EXPAND";
+    p_sufficient = Option.value (jfloat "p_sufficient" j) ~default:0.0;
+    p_cavity_expand = Option.value (jfloat "p_cavity_expand" j) ~default:0.5;
+    p_absent = Option.value (jfloat "p_absent" j) ~default:0.0;
+    elapsed_ms = Option.value (jfloat "elapsed_ms" j) ~default:0.0;
+  }
 
 let extract_span ep ~question ~passage =
   let body = json_to_string (JObject [ ("question", JString question); ("passage", JString passage) ]) in

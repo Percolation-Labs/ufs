@@ -51,7 +51,19 @@ let start_mock_orn () =
               let first = match String.index_opt raw '\r' with Some i -> String.sub raw 0 i | None -> raw in
               let body =
                 if String.starts_with ~prefix:"GET /health" first then
-                  "{\"status\":\"ok\",\"model\":\"mock-orn\",\"dims\":8}"
+                  "{\"status\":\"ok\",\"model\":\"mock-orn\",\"dims\":8,\"has_cavity\":true}"
+                else if String.starts_with ~prefix:"POST /v1/cavity" first then
+                  let body_s = match String.index_opt raw '{' with Some i -> String.sub raw i (String.length raw - i) | None -> "{}" in
+                  let has_sub sub =
+                    let sl = String.length sub and bl = String.length body_s in
+                    let rec go i = if i + sl > bl then false else if String.sub body_s i sl = sub then true else go (i + 1) in go 0
+                  in
+                  if String.contains body_s '|' then
+                    "{\"model\":\"mock-orn\",\"state\":\"CAVITY_EXPAND\",\"p_sufficient\":0.10,\"p_cavity_expand\":0.85,\"p_absent\":0.05,\"elapsed_ms\":0.8}"
+                  else if has_sub "Billing" then
+                    "{\"model\":\"mock-orn\",\"state\":\"SUFFICIENT\",\"p_sufficient\":0.92,\"p_cavity_expand\":0.05,\"p_absent\":0.03,\"elapsed_ms\":0.8}"
+                  else
+                    "{\"model\":\"mock-orn\",\"state\":\"CAVITY_EXPAND\",\"p_sufficient\":0.15,\"p_cavity_expand\":0.80,\"p_absent\":0.05,\"elapsed_ms\":0.8}"
                 else if String.starts_with ~prefix:"POST /v1/judge" first then
                   let body_s = match String.index_opt raw '{' with Some i -> String.sub raw i (String.length raw - i) | None -> "{}" in
                   let n_cands =
@@ -84,8 +96,16 @@ let () =
     let store = match Disk_store.open_store ~dir () with Ok s -> s | Error e -> failwith e in
     Fun.protect ~finally:(fun () -> Disk_store.close store) (fun () ->
       let st = Disk_store.stats store in
+      let r0 = append store ~req_id:"r0" ~entity_type:"person" ~key:"maya-lin" ~valid_from:1000L
+        ~payload:"{\"title\":\"Maya Lin\",\"text\":\"Maya Lin is based in Zurich.\"}" () in
+      let _ = r0 in
+      let lead_edge : Frame.ref_edge = {
+        edge_kind = "led_by"; target_stream = st.stream;
+        target_type = "person"; target_key = "maya-lin"; target_rev = None;
+      } in
       let r1 = append store ~req_id:"r1" ~entity_type:"team" ~key:"team-polaris" ~valid_from:1000L
-        ~payload:"{\"title\":\"Team Polaris\",\"text\":\"Team Polaris is led by Maya Lin.\"}" () in
+        ~payload:"{\"title\":\"Team Polaris\",\"text\":\"Team Polaris is led by Maya Lin.\"}"
+        ~refs:[ lead_edge ] () in
       let edge : Frame.ref_edge = {
         edge_kind = "owned_by"; target_stream = st.stream;
         target_type = "team"; target_key = "team-polaris"; target_rev = None;
@@ -129,7 +149,7 @@ let () =
       (* 2. Verify full Semantic_ask (BM25 + RaBitQ Vector_index + stored refs + ORN client) *)
       let url, stop_mock = start_mock_orn () in
       Fun.protect ~finally:stop_mock (fun () ->
-        match Semantic_ask.ask ~url ~vectors:vecs ~query_vector:[| 0.9; 0.1; 0.0; 0.0; 0.0; 0.0; 0.0; 0.0 |]
+        (match Semantic_ask.ask ~url ~vectors:vecs ~query_vector:[| 0.9; 0.1; 0.0; 0.0; 0.0; 0.0; 0.0; 0.0 |]
                 ~vector_model_id:"mock-orn" store ~question:"Who leads the team owning Checkout API?" with
         | Error e -> failwith e
         | Ok res ->
@@ -140,5 +160,15 @@ let () =
               (List.exists (fun (h : Semantic_ask.hop_trace) ->
                 h.hop = 2 && List.exists (fun (c : Semantic_ask.candidate_trace) -> c.via = "stored_edge") h.candidates) res.hops);
             let j = Http_json.json_to_string (Semantic_ask.to_json res) in
-            assert_true "json contains Maya Lin" (String.length j > 50))));
-  Printf.printf "PASS: test_semantic_ask (vector-aware semantic_expand + hybrid semantic_ask + stored refs)\n%!"
+            assert_true "json contains Maya Lin" (String.length j > 50));
+        (* 3. Verify Exp 2 learned cavity early-stop (1-hop) & adaptive 3-hop expansion *)
+        (match Semantic_ask.ask ~url ~keys_only:true ~max_hops:2 store ~question:"What does Billing DB store?" with
+        | Error e -> failwith e
+        | Ok r_early ->
+            assert_true "cavity early-stopped at 1 hop" (List.length r_early.hops = 1);
+            assert_true "early-stop status SUFFICIENT" (r_early.status = "SUFFICIENT"));
+        (match Semantic_ask.ask ~url ~keys_only:true ~max_hops:3 store ~question:"Who leads the team owning Checkout API?" with
+        | Error e -> failwith e
+        | Ok r_h3 ->
+            assert_true "adaptive 3-hop expanded when cavity remained open" (List.length r_h3.hops = 3 && List.length r_h3.witnesses = 3)))));
+  Printf.printf "PASS: test_semantic_ask (vector-aware semantic_expand + hybrid semantic_ask + cavity 1-3 hop)\n%!"
