@@ -58,7 +58,9 @@ let start_mock_orn () =
                     let sl = String.length sub and bl = String.length body_s in
                     let rec go i = if i + sl > bl then false else if String.sub body_s i sl = sub then true else go (i + 1) in go 0
                   in
-                  if String.contains body_s '|' then
+                  if has_sub "Zurich" then
+                    "{\"model\":\"mock-orn\",\"state\":\"SUFFICIENT\",\"p_sufficient\":0.94,\"p_cavity_expand\":0.04,\"p_absent\":0.02,\"elapsed_ms\":0.8}"
+                  else if String.contains body_s '|' then
                     "{\"model\":\"mock-orn\",\"state\":\"CAVITY_EXPAND\",\"p_sufficient\":0.10,\"p_cavity_expand\":0.85,\"p_absent\":0.05,\"elapsed_ms\":0.8}"
                   else if has_sub "Billing" then
                     "{\"model\":\"mock-orn\",\"state\":\"SUFFICIENT\",\"p_sufficient\":0.92,\"p_cavity_expand\":0.05,\"p_absent\":0.03,\"elapsed_ms\":0.8}"
@@ -170,7 +172,8 @@ let () =
         (match Semantic_ask.ask ~url ~keys_only:true ~max_hops:3 store ~question:"Who leads the team owning Checkout API?" with
         | Error e -> failwith e
         | Ok r_h3 ->
-            assert_true "adaptive 3-hop expanded when cavity remained open" (List.length r_h3.hops = 3 && List.length r_h3.witnesses = 3));
+            assert_true "adaptive 3-hop expanded and closed cavity as SUFFICIENT"
+              (List.length r_h3.hops = 3 && List.length r_h3.witnesses = 3 && r_h3.status = "SUFFICIENT"));
         (* 4. Verify Structural Motif Obligation: `unless` edge blocks premature Hop-1 early-stop & surfaces waiver *)
         ignore (append store ~req_id:"m-ex" ~entity_type:"exception" ~key:"waiver-7" ~valid_from:2000L
           ~payload:"{\"title\":\"Loopback Waiver\",\"text\":\"Internal sidecar mesh uses mTLS client certs.\"}" ());

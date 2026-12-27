@@ -102,9 +102,10 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
       if r0_has_oblig && max_hops >= 2 then None
       else if r0_has_graph && max_hops >= 3 then None
       else
-        let suff_thresh = if r0_has_graph then 0.88 else 0.72 in
+        let suff_thresh = if r0_has_graph then 0.85 else 0.60 in
         match cav1 with
-        | Some c when c.p_sufficient >= suff_thresh && z0 >= 0.0 -> Some (min 0.99 (max hop1_cert (0.5 *. hop1_cert +. 0.5 *. c.p_sufficient)))
+        | Some c when c.state = "SUFFICIENT" && c.p_sufficient >= suff_thresh && z0 >= 0.0 ->
+            Some (min 0.99 (max hop1_cert (max 0.68 (0.30 *. hop1_cert +. 0.70 *. min 0.99 (c.p_sufficient +. 0.15)))))
         | Some c when (not r0_has_graph) && c.p_absent >= 0.80 && z0 < -0.5 -> Some (min 0.35 (1.0 -. c.p_absent))
         | _ -> None
     in
@@ -160,13 +161,13 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
                   && stored_neighbors ~widx:sess.widx ~limit:2 r |> List.exists (fun ((n3 : Reconstruct.rel_row), _, _) -> n3.key <> rb.key)) dedup2
               else None
             in
-            let bi, rb, sigb, pb, rc, eko_c, zc, sigc, pc, forced_motif =
+            let bi, rb, sigb, pb, rc, via_c, eko_c, zc, sigc, pc, forced_motif =
               match (oblig_opt, bridge_opt) with
-              | Some (obi, orb, _, osigb, opb, orc, _, oek, ozc, osigc, opc, _), _ when not (is_motif_via via_c) || zc < -0.35 ->
-                  (obi, orb, osigb, opb, orc, oek, max ozc 0.0, osigc, opc, true)
-              | None, Some (obi, orb, _, osigb, opb, orc, _, oek, ozc, osigc, opc, _) ->
-                  (obi, orb, osigb, opb, orc, oek, ozc, osigc, opc, true)
-              | _ -> (bi, rb, sigb, pb, rc, eko_c, zc, sigc, pc, is_motif_via via_c)
+              | Some (obi, orb, _, osigb, opb, orc, ov, oek, ozc, osigc, opc, _), _ when not (is_motif_via via_c) || zc < -0.35 ->
+                  (obi, orb, osigb, opb, orc, ov, oek, max ozc 0.0, osigc, opc, true)
+              | None, Some (obi, orb, _, osigb, opb, orc, ov, oek, ozc, osigc, opc, _) ->
+                  (obi, orb, osigb, opb, orc, ov, oek, ozc, osigc, opc, true)
+              | _ -> (bi, rb, sigb, pb, rc, via_c, eko_c, zc, sigc, pc, is_motif_via via_c)
             in
             let cert2 = min 0.99 (max 0.01 (sqrt (pb *. pc) *. 0.65 +. 0.5 *. (sigb +. sigc) *. 0.35)) in
             let h2 = {
@@ -188,27 +189,39 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
             let top5_2 = merge_unique ~limit:5 (List.map (fun r -> (r, "")) base_wits) (List.map (fun (_, _, _, _, _, r, _, _, _, _, _, _) -> (r, "")) dedup2) |> List.map fst in
             let accept_h2 = forced_motif || zc >= -0.35 || (via_c = "stored_edge" && pc >= 0.45 && zc >= -2.2) in
             if not accept_h2 then
-              let c_adj = match cav1 with Some c when c.p_absent >= 0.65 -> min 0.38 hop1_cert | _ -> hop1_cert in
+              let c_adj = match cav1 with
+                | Some c when c.p_absent >= 0.60 -> min 0.38 (1.0 -. c.p_absent)
+                | Some c when c.state = "SUFFICIENT" && c.p_sufficient >= 0.44 && z0 >= 0.0 ->
+                    min 0.99 (max hop1_cert (max 0.66 (0.30 *. hop1_cert +. 0.70 *. min 0.95 (c.p_sufficient +. 0.20))))
+                | Some c when c.p_sufficient < 0.25 -> min hop1_cert 0.40
+                | _ -> hop1_cert
+              in
               Ok ([ r0 ], false, p0, c_adj, [ h2 ], merge_unique ~limit:5 [ (r0, "") ] (List.map (fun (r, _, _, _, _) -> (r, "")) scored1) |> List.map fst)
             else
-              let rel12 = match eko_c with Some ek -> Printf.sprintf " (%s) " (Semantic_motifs.human_edge ek) | None -> " | " in
-              let ev12 = trunc 200 (row_plain_text rb) ^ rel12 ^ trunc 200 (row_plain_text rc) in
-              let cav2 = maybe_cavity ep ~question ~evidence:ev12 in
-              let cert2_cal =
-                let base_c = match cav2 with
-                  | Some c when (not forced_motif) && c.p_absent >= 0.65 -> min 0.38 (1.0 -. c.p_absent)
-                  | Some c when c.p_sufficient >= 0.70 -> min 0.99 (max cert2 (0.5 *. cert2 +. 0.5 *. c.p_sufficient))
-                  | _ -> cert2
+              let cal_with_cavity ~dispute base_c cav =
+                let v = match cav with
+                  | Some c when c.Orn_client.p_absent >= 0.60 -> min 0.38 (1.0 -. c.p_absent)
+                  | Some c when c.p_absent >= 0.35 && c.p_sufficient < 0.65 -> min base_c 0.58
+                  | Some c when c.state = "SUFFICIENT" && c.p_sufficient >= 0.55 && c.p_absent <= 0.25 ->
+                      min 0.99 (max base_c (max 0.68 (0.20 *. base_c +. 0.80 *. min 0.99 (c.p_sufficient +. 0.15))))
+                  | Some c when c.state = "SUFFICIENT" && c.p_sufficient >= 0.44 && c.p_cavity_expand <= 0.35 && c.p_absent <= 0.25 ->
+                      min 0.99 (max base_c (0.30 *. base_c +. 0.70 *. min 0.95 (c.p_sufficient +. 0.22)))
+                  | Some c when c.p_cavity_expand >= 0.75 && c.p_sufficient < 0.10 -> min base_c 0.58
+                  | _ -> base_c
                 in
-                if has_dispute then min 0.62 (max 0.48 base_c) else base_c
+                if dispute then min 0.62 (max 0.48 v) else v
               in
+              let ev12 = trunc 170 (row_plain_text rb) ^ " | " ^ trunc 195 (edge_prompt_text ~anchor_key:rb.key ?edge_kind:eko_c rc via_c) in
+              let cav2 = maybe_cavity ep ~question ~evidence:ev12 in
+              let cert2_cal = cal_with_cavity ~dispute:has_dispute cert2 cav2 in
               let excl2 = List.map (fun (r : Reconstruct.rel_row) -> (r.entity_type, r.key)) base_wits in
               let edges3_t = stored_neighbors ~widx:sess.widx ~limit:6 rc |> List.filter (fun ((r : Reconstruct.rel_row), _, _) -> not (List.mem (r.entity_type, r.key) excl2)) in
               let ek3_map = Hashtbl.create 8 in
               List.iter (fun ((nr : Reconstruct.rel_row), _, eko) -> Option.iter (fun ek -> Hashtbl.replace ek3_map (nr.entity_type, nr.key) ek) eko) edges3_t;
               let edges3 = List.map (fun (nr, via, _) -> (nr, via)) edges3_t in
               let rc_has_oblig = List.exists (fun (_, v) -> is_motif_via v) edges3 in
-              let want_h3 = max_hops >= 3 && (rc_has_oblig || edges3 <> [] || match cav2 with Some c -> c.p_cavity_expand >= 0.50 | None -> true) in
+              let cav2_suff = match cav2 with Some c -> c.p_sufficient >= 0.78 | None -> false in
+              let want_h3 = max_hops >= 3 && (rc_has_oblig || ((not cav2_suff) && (edges3 <> [] || match cav2 with Some c -> c.p_cavity_expand >= 0.50 | None -> true))) in
               if not want_h3 then Ok (base_wits, bi > 0, pb, cert2_cal, [ h2 ], top5_2)
               else
                 let raw_c = row_plain_text rc in
@@ -223,7 +236,14 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
                       let h3 = { hop = 3; from_key = Some rc.key; elapsed_ms = ms3; selected_key = rd.key; selected_prob = pd;
                         candidates = List.map (fun ((r : Reconstruct.rel_row), via, z, _, p) -> { entity_type = r.entity_type; key = r.key; rev = r.rev; lsn = r.lsn; via; score = z; prob = p; preview = trunc 96 (row_plain_text r) }) scored3 } in
                       let top5_3 = merge_unique ~limit:5 (List.map (fun r -> (r, "")) (base_wits @ [ rd ])) (List.map (fun (r, _, _, _, _) -> (r, "")) scored3) |> List.map fst in
-                      let cert3 = min 0.99 (max cert2_cal (0.5 *. cert2_cal +. 0.5 *. max sigd pd)) in
+                      let ev123 =
+                        trunc 110 (row_plain_text rb) ^ " | "
+                        ^ trunc 125 (edge_prompt_text ~anchor_key:rb.key ?edge_kind:eko_c rc via_c) ^ " | "
+                        ^ trunc 145 (edge_prompt_text ~anchor_key:rc.key ?edge_kind:(Hashtbl.find_opt ek3_map (rd.entity_type, rd.key)) rd via3)
+                      in
+                      let cav3 = maybe_cavity ep ~question ~evidence:ev123 in
+                      let cert3_raw = min 0.99 (max cert2_cal (0.5 *. cert2_cal +. 0.5 *. max sigd pd)) in
+                      let cert3 = cal_with_cavity ~dispute:has_dispute cert3_raw cav3 in
                       Ok (base_wits @ [ rd ], bi > 0, pb, cert3, [ h2; h3 ], top5_3)
                   | _ -> Ok (base_wits, bi > 0, pb, cert2_cal, [ h2 ], top5_2)
     in
