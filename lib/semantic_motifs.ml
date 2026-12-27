@@ -10,6 +10,22 @@ let is_obligation_edge k =
 
 let is_motif_via via = String.starts_with ~prefix:"motif:" via
 
+let key_in_question ~question key =
+  let kl = String.length key in
+  if kl < 4 || String.starts_with ~prefix:"ufs:" key then false
+  else
+    let ql = String.lowercase_ascii question and ks = String.lowercase_ascii key in
+    let n = String.length ql in
+    let is_sep c = not ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c = '-' || c = '_') in
+    let rec go i =
+      if i + kl > n then false
+      else if String.sub ql i kl = ks
+              && (i = 0 || is_sep ql.[i - 1])
+              && (i + kl = n || is_sep ql.[i + kl]) then true
+      else go (i + 1)
+    in
+    go 0
+
 let rec collect_json buf = function
   | JString s -> Buffer.add_char buf ' '; Buffer.add_string buf s
   | JInt n -> Buffer.add_char buf ' '; Buffer.add_string buf (Int64.to_string n)
@@ -98,6 +114,50 @@ let edge_prompt_text ~anchor_key ?edge_kind (rc : Reconstruct.rel_row) via =
         Printf.sprintf "Relation: %s %s %s. %s" anchor_key (human_edge ek) rc.key body
       else if via = "stored_edge" then Printf.sprintf "Related to %s: %s" anchor_key body
       else body
+
+let format_chain_evidence ~root steps =
+  let trunc = Semantic_bm25.utf8_trunc in
+  match steps with
+  | [] -> trunc 440 (row_plain_text root)
+  | [ (ak1, ek1, r2, v2) ] ->
+      trunc 170 (row_plain_text root) ^ " | "
+      ^ trunc 195 (edge_prompt_text ~anchor_key:ak1 ?edge_kind:ek1 r2 v2)
+  | [ (ak1, ek1, r2, v2); (ak2, ek2, r3, v3) ] ->
+      trunc 105 (row_plain_text root) ^ " | "
+      ^ trunc 120 (edge_prompt_text ~anchor_key:ak1 ?edge_kind:ek1 r2 v2) ^ " | "
+      ^ trunc 145 (edge_prompt_text ~anchor_key:ak2 ?edge_kind:ek2 r3 v3)
+  | _ -> (
+      match List.rev steps with
+      | [] -> trunc 440 (row_plain_text root)
+      | (ak_last, ek_last, r_last, v_last) :: rev_prefix ->
+          let prefix = List.rev rev_prefix in
+          let edge_lbl eko via =
+            match eko with
+            | Some ek when ek <> "" && ek <> "next_section" -> human_edge ek
+            | _ ->
+                if is_motif_via via then human_edge (String.sub via 6 (String.length via - 6))
+                else "linked to"
+          in
+          let path_s =
+            String.concat "; "
+              (List.map (fun (sk, eko, (dr : Reconstruct.rel_row), via) ->
+                Printf.sprintf "%s %s %s" sk (edge_lbl eko via) dr.key) prefix)
+          in
+          trunc 200 ("Path: " ^ path_s ^ ".") ^ " | "
+          ^ trunc 210 (edge_prompt_text ~anchor_key:ak_last ?edge_kind:ek_last r_last v_last))
+
+let cal_with_cavity ~dispute base_c cav =
+  let v = match cav with
+    | Some c when c.Orn_client.p_absent >= 0.60 -> min 0.38 (1.0 -. c.p_absent)
+    | Some c when c.p_absent >= 0.35 && c.p_sufficient < 0.65 -> min base_c 0.58
+    | Some c when c.state = "SUFFICIENT" && c.p_sufficient >= 0.55 && c.p_absent <= 0.25 ->
+        min 0.99 (max base_c (max 0.68 (0.20 *. base_c +. 0.80 *. min 0.99 (c.p_sufficient +. 0.15))))
+    | Some c when c.state = "SUFFICIENT" && c.p_sufficient >= 0.44 && c.p_cavity_expand <= 0.35 && c.p_absent <= 0.25 ->
+        min 0.99 (max base_c (0.30 *. base_c +. 0.70 *. min 0.95 (c.p_sufficient +. 0.22)))
+    | Some c when c.p_cavity_expand >= 0.75 && c.p_sufficient < 0.10 -> min base_c 0.58
+    | _ -> base_c
+  in
+  if dispute then min 0.62 (max 0.48 v) else v
 
 let hybrid_candidates ?exclude ?(vec_reserve = 1) ~k ~bm25_hits ~rows ~vecs_opt ~qvec_opt ~vmodel_opt () =
   let tbl : (string * string, float * Reconstruct.rel_row * string) Hashtbl.t = Hashtbl.create 32 in

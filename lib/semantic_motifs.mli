@@ -8,6 +8,7 @@
 
 val is_obligation_edge : string -> bool
 val is_motif_via : string -> bool
+val key_in_question : question:string -> string -> bool
 val human_edge : string -> string
 val row_plain_text : Reconstruct.rel_row -> string
 val clean_span : string -> string
@@ -31,6 +32,13 @@ val edge_prompt_text :
   Reconstruct.rel_row ->
   string ->
   string
+
+val format_chain_evidence :
+  root:Reconstruct.rel_row ->
+  (string * string option * Reconstruct.rel_row * string) list ->
+  string
+
+val cal_with_cavity : dispute:bool -> float -> Orn_client.cavity_result option -> float
 
 val hybrid_candidates :
   ?exclude:(string * string) ->

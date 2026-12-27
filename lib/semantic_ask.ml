@@ -1,5 +1,5 @@
 (* UFS Data-Tier Semantic Ask: bitemporal snapshot + RaBitQ vectors + motif-aware
-   stored refs + stemmed/fuzzy BM25 + learned 3-class cavity policy (adaptive 1-3 hops). *)
+   stored refs + stemmed/fuzzy BM25 + recursive cavity-guided graph traversal. *)
 
 open Semantic_motifs
 
@@ -30,8 +30,7 @@ let to_json = Semantic_ask_json.to_json
 let of_json = Semantic_ask_json.of_json
 
 let maybe_cavity ep ~question ~evidence =
-  if not ep.Orn_client.has_cavity then None
-  else match Orn_client.check_cavity ep ~question ~evidence with Ok c -> Some c | Error _ -> None
+  if not ep.Orn_client.has_cavity then None else Result.to_option (Orn_client.check_cavity ep ~question ~evidence)
 
 let create_session ?cache ?(use_vectors = true) ?known_at ?valid_at ?entity_type ?vectors store =
   let st = Disk_store.stats store in
@@ -60,8 +59,9 @@ let create_session ?cache ?(use_vectors = true) ?known_at ?valid_at ?entity_type
   in
   { widx; live_rows; bm25; idx_ms; vecs_opt; known_at; valid_at }
 
-let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?vector_model_id sess ~question =
+let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 6) ?query_vector ?vector_model_id sess ~question =
   let t_all = Unix.gettimeofday () in
+  let max_hops = max 1 max_hops in
   if sess.live_rows = [] then
     Ok {
       question; status = "ABSENT_IN_SCOPE"; answer = "<ABSENT>"; answerable_prob = 0.0;
@@ -83,8 +83,14 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
     let c1 = hybrid_candidates ~k:8 ~bm25_hits:bm1 ~rows:sess.live_rows ~vecs_opt:sess.vecs_opt ~qvec_opt:qvec_eff ~vmodel_opt () in
     let* s1_raw, ms1 = Orn_client.judge_candidates ep ~question (List.map (fun (r, _) -> trunc 380 (row_plain_text r)) c1) in
     let scored1 =
-      List.map2 (fun ((r, via), (z, sig_p)) sp -> (r, via, z, sig_p, sp)) (List.combine c1 s1_raw) (softmax_list (List.map fst s1_raw))
-      |> List.sort (fun (_, _, z1, _, _) (_, _, z2, _, _) -> Float.compare z2 z1)
+      List.map2 (fun ((r : Reconstruct.rel_row), via) (z, sig_p) ->
+        let rank_z = if key_in_question ~question r.key then z +. 2.5 else z in
+        (r, via, z, sig_p, rank_z)) c1 s1_raw
+      |> fun xs ->
+        let ps = softmax_list (List.map (fun (_, _, _, _, rz) -> rz) xs) in
+        List.map2 (fun (r, via, z, sig_p, rz) sp -> (r, via, z, sig_p, sp, rz)) xs ps
+      |> List.sort (fun (_, _, _, _, _, a) (_, _, _, _, _, b) -> Float.compare b a)
+      |> List.map (fun (r, via, z, sig_p, sp, _) -> (r, via, z, sig_p, sp))
     in
     let* r0, _, z0, sig0, p0 = match scored1 with x :: _ -> Ok x | [] -> Error "no candidates available" in
     let hop1_cert = if List.length scored1 <= 1 then min 0.99 sig0 else min 0.99 (0.65 *. p0 +. 0.35 *. sig0) in
@@ -93,14 +99,13 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
       candidates = List.map (fun ((r : Reconstruct.rel_row), via, z, _, sp) ->
         { entity_type = r.entity_type; key = r.key; rev = r.rev; lsn = r.lsn; via; score = z; prob = sp; preview = trunc 96 (row_plain_text r) }) scored1;
     } in
-    (* Learned 3-class Cavity / Stopping Gate + Structural Motif & Frontier-Before-Absence Laws *)
+    let top5_h1 = List.filteri (fun i _ -> i < 5) (List.map (fun (r, _, _, _, _) -> r) scored1) in
     let r0_edges = stored_neighbors ~widx:sess.widx ~limit:6 r0 in
     let r0_has_oblig = List.exists (fun (_, via, _) -> is_motif_via via) r0_edges in
     let r0_has_graph = List.exists (fun (_, via, _) -> via <> "next_section") r0_edges in
     let cav1 = maybe_cavity ep ~question ~evidence:(trunc 440 (row_plain_text r0)) in
     let early_stop_h1 =
       if r0_has_oblig && max_hops >= 2 then None
-      else if r0_has_graph && max_hops >= 3 then None
       else
         let suff_thresh = if r0_has_graph then 0.85 else 0.60 in
         match cav1 with
@@ -109,56 +114,58 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
         | Some c when (not r0_has_graph) && c.p_absent >= 0.80 && z0 < -0.5 -> Some (min 0.35 (1.0 -. c.p_absent))
         | _ -> None
     in
-    let use_beam2 = max_hops >= 2 && Option.is_none early_stop_h1 && List.length scored1 >= 2 && p0 < 0.30 in
-    let branches =
-      if max_hops < 2 || Option.is_some early_stop_h1 then []
-      else if use_beam2 then let r1, _, z1, sig1, p1 = List.nth scored1 1 in [ (0, r0, z0, sig0, p0, 6); (1, r1, z1, sig1, p1, 6) ]
-      else [ (0, r0, z0, sig0, p0, 8) ]
-    in
-    let hop2_work =
-      List.concat_map (fun (bi, rb, zb, sigb, pb, k2) ->
-        let raw_b = row_plain_text rb in
-        let ev_prompt = trunc 340 raw_b and ev_full = trunc 900 raw_b in
-        let edges_t = stored_neighbors ~widx:sess.widx ~limit:4 rb in
-        let ek_map = Hashtbl.create 8 in
-        List.iter (fun ((nr : Reconstruct.rel_row), _, eko) -> Option.iter (fun ek -> Hashtbl.replace ek_map (nr.entity_type, nr.key) ek) eko) edges_t;
-        let edges = List.map (fun (nr, via, _) -> (nr, via)) edges_t in
-        let bm2 = Semantic_bm25.topk_bridge ~exclude:(rb.entity_type, rb.key) ~k:(k2 * 2) sess.bm25 ~question ~bridge_text:ev_full in
-        let qv2 = match (sess.vecs_opt, vmodel_opt) with Some _, Some mid when mid = ep.Orn_client.model -> (match Orn_client.embed_batch ep [ trunc 280 (question ^ " " ^ ev_prompt) ] with Ok ([ v ], _) -> Some v | _ -> qvec_eff) | _ -> qvec_eff in
-        let hyb = hybrid_candidates ~exclude:(rb.entity_type, rb.key) ~vec_reserve:0 ~k:k2 ~bm25_hits:bm2 ~rows:sess.live_rows ~vecs_opt:sess.vecs_opt ~qvec_opt:qv2 ~vmodel_opt () in
-        List.map (fun ((rc : Reconstruct.rel_row), via) -> (bi, rb, zb, sigb, pb, ev_prompt, rc, via, Hashtbl.find_opt ek_map (rc.entity_type, rc.key))) (merge_unique ~limit:k2 edges hyb)) branches
-    in
-    let* best_rows, backtracked, p1_win, cert_walk, extra_hops, top5_rows =
-      match early_stop_h1 with
-      | Some c1_cert -> Ok ([ r0 ], false, p0, c1_cert, [], List.filteri (fun i _ -> i < 5) (List.map (fun (r, _, _, _, _) -> r) scored1))
-      | None when hop2_work = [] -> Ok ([ r0 ], false, p0, hop1_cert, [], List.filteri (fun i _ -> i < 5) (List.map (fun (r, _, _, _, _) -> r) scored1))
-      | None ->
+    let rec walk_hop ~hop ~branches ~root_opt ~steps_rev ~wits_rev ~visited ~has_dispute ~backtracked ~p1_win ~cur_cert ~hops_rev ~top5 =
+      let work =
+        List.concat_map (fun (bi, (rb : Reconstruct.rel_row), zb, sigb, pb, k_hop) ->
+          let raw_b = row_plain_text rb in
+          let edges_t = stored_neighbors ~widx:sess.widx ~limit:6 rb
+            |> List.filter (fun ((nr : Reconstruct.rel_row), _, _) -> not (List.mem (nr.entity_type, nr.key) visited)) in
+          let ek_map = Hashtbl.create 8 in
+          List.iter (fun ((nr : Reconstruct.rel_row), _, eko) -> Option.iter (fun ek -> Hashtbl.replace ek_map (nr.entity_type, nr.key) ek) eko) edges_t;
+          let edges = List.map (fun (nr, via, _) -> (nr, via)) edges_t in
+          let bm = Semantic_bm25.topk_bridge ~exclude:(rb.entity_type, rb.key) ~k:(k_hop * 2) sess.bm25 ~question ~bridge_text:(trunc 900 raw_b)
+            |> List.filter (fun ((r : Reconstruct.rel_row), _) -> not (List.mem (r.entity_type, r.key) visited)) in
+          let cands =
+            if hop = 2 then
+              let qv2 = match (sess.vecs_opt, vmodel_opt) with Some _, Some mid when mid = ep.Orn_client.model -> (match Orn_client.embed_batch ep [ trunc 280 (question ^ " " ^ trunc 340 raw_b) ] with Ok ([ v ], _) -> Some v | _ -> qvec_eff) | _ -> qvec_eff in
+              let hyb = hybrid_candidates ~exclude:(rb.entity_type, rb.key) ~vec_reserve:0 ~k:k_hop ~bm25_hits:bm ~rows:sess.live_rows ~vecs_opt:sess.vecs_opt ~qvec_opt:qv2 ~vmodel_opt () in
+              merge_unique ~limit:k_hop edges hyb
+            else merge_unique ~limit:k_hop edges (List.map (fun (r, _) -> (r, "bm25")) bm)
+          in
+          List.map (fun ((rc : Reconstruct.rel_row), via) -> (bi, rb, zb, sigb, pb, rc, via, Hashtbl.find_opt ek_map (rc.entity_type, rc.key))) cands) branches
+      in
+      if work = [] then Ok (List.rev wits_rev, backtracked, p1_win, cur_cert, List.rev hops_rev, top5)
+      else
         let rec eval_br acc ms_tot = function
           | [] -> Ok (List.rev acc, ms_tot)
           | (bi, rb, zb, sigb, pb, _) :: rest ->
-              let items = List.filter (fun (b, _, _, _, _, _, _, _, _) -> b = bi) hop2_work in
+              let items = List.filter (fun (b, _, _, _, _, _, _, _) -> b = bi) work in
               if items = [] then eval_br acc ms_tot rest
               else
-                let ev = trunc 340 (row_plain_text rb) in
-                let* res, ms = Orn_client.judge_candidates ep ~question ~known_fact:ev (List.map (fun (_, _, _, _, _, _, rc, via, edge_kind) -> trunc 360 (edge_prompt_text ~anchor_key:rb.key ?edge_kind rc via)) items) in
+                let known_fact = match root_opt with Some rt -> format_chain_evidence ~root:rt (List.rev steps_rev) | None -> trunc 340 (row_plain_text rb) in
+                let* res, ms = Orn_client.judge_candidates ep ~question ~known_fact (List.map (fun (_, _, _, _, _, rc, via, edge_kind) -> trunc 360 (edge_prompt_text ~anchor_key:rb.key ?edge_kind rc via)) items) in
                 let ps = softmax_list (List.map fst res) in
-                let joined = List.map2 (fun (_, _, _, _, _, _, rc, via, eko) ((z2, sig2), p2) -> (bi, rb, zb, sigb, pb, rc, via, eko, z2, sig2, p2, 0.65 *. zb +. 0.35 *. z2)) items (List.combine res ps) in
+                let joined = List.map2 (fun (_, _, _, _, _, rc, via, eko) ((z2, sig2), p2) ->
+                  let rank_sc = if hop = 2 then 0.65 *. zb +. 0.35 *. z2 else z2 in
+                  (bi, rb, zb, sigb, pb, rc, via, eko, z2, sig2, p2, rank_sc)) items (List.combine res ps) in
                 eval_br (List.rev_append joined acc) (ms_tot +. ms) rest
         in
-        let* scored2, ms2 = eval_br [] 0.0 branches in
-        let sorted2 = List.sort (fun (_, _, _, _, _, _, _, _, _, _, _, a) (_, _, _, _, _, _, _, _, _, _, _, b) -> Float.compare b a) scored2 in
-        let seen2 = Hashtbl.create 16 in
-        let dedup2 = List.filter (fun (_, _, _, _, _, (r : Reconstruct.rel_row), _, _, _, _, _, _) ->
-          let id = (r.entity_type, r.key) in if Hashtbl.mem seen2 id then false else (Hashtbl.add seen2 id (); true)) sorted2 in
-        match dedup2 with
-        | [] -> Ok ([ r0 ], false, p0, hop1_cert, [], List.filteri (fun i _ -> i < 5) (List.map (fun (r, _, _, _, _) -> r) scored1))
+        let* scored, ms_h = eval_br [] 0.0 branches in
+        let sorted = List.sort (fun (_, _, _, _, _, _, _, _, _, _, _, a) (_, _, _, _, _, _, _, _, _, _, _, b) -> Float.compare b a) scored in
+        let seen = Hashtbl.create 16 in
+        let dedup = List.filter (fun (_, _, _, _, _, (r : Reconstruct.rel_row), _, _, _, _, _, _) ->
+          let id = (r.entity_type, r.key) in if Hashtbl.mem seen id then false else (Hashtbl.add seen id (); true)) sorted in
+        match dedup with
+        | [] -> Ok (List.rev wits_rev, backtracked, p1_win, cur_cert, List.rev hops_rev, top5)
         | (bi, rb, _, sigb, pb, rc, via_c, eko_c, zc, sigc, pc, _) :: _ ->
-            let oblig_opt = List.find_opt (fun (_, b, _, _, _, _, v, _, _, _, _, _) -> b.Reconstruct.key = rb.key && is_motif_via v) dedup2 in
+            let oblig_opt = List.find_opt (fun (_, b, _, _, _, _, v, _, _, _, _, _) -> b.Reconstruct.key = rb.key && is_motif_via v) dedup in
             let bridge_opt =
-              if max_hops >= 3 && zc < -0.35 then
+              let is_unlinked = via_c <> "stored_edge" && not (is_motif_via via_c) in
+              if hop < max_hops && (zc < -0.35 || is_unlinked) then
                 List.find_opt (fun (_, b, _, _, _, (r : Reconstruct.rel_row), v, _, _, _, _, _) ->
                   b.Reconstruct.key = rb.key && v = "stored_edge"
-                  && stored_neighbors ~widx:sess.widx ~limit:2 r |> List.exists (fun ((n3 : Reconstruct.rel_row), _, _) -> n3.key <> rb.key)) dedup2
+                  && stored_neighbors ~widx:sess.widx ~limit:3 r
+                     |> List.exists (fun ((nr : Reconstruct.rel_row), _, _) -> nr.key <> rb.key && not (List.mem (nr.entity_type, nr.key) visited))) dedup
               else None
             in
             let bi, rb, sigb, pb, rc, via_c, eko_c, zc, sigc, pc, forced_motif =
@@ -169,83 +176,76 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
                   (obi, orb, osigb, opb, orc, ov, oek, ozc, osigc, opc, true)
               | _ -> (bi, rb, sigb, pb, rc, via_c, eko_c, zc, sigc, pc, is_motif_via via_c)
             in
-            let cert2 = min 0.99 (max 0.01 (sqrt (pb *. pc) *. 0.65 +. 0.5 *. (sigb +. sigc) *. 0.35)) in
-            let h2 = {
-              hop = 2; from_key = Some rb.key; elapsed_ms = ms2; selected_key = rc.key; selected_prob = pc;
-              candidates = List.filteri (fun i _ -> i < 8) dedup2 |> List.map (fun (_, _, _, _, _, (r : Reconstruct.rel_row), via, _, z, _, p, _) ->
+            let h_trace = {
+              hop; from_key = Some rb.key; elapsed_ms = ms_h; selected_key = rc.key; selected_prob = pc;
+              candidates = List.filteri (fun i _ -> i < 8) dedup |> List.map (fun (_, _, _, _, _, (r : Reconstruct.rel_row), via, _, z, _, p, _) ->
                 { entity_type = r.entity_type; key = r.key; rev = r.rev; lsn = r.lsn; via; score = z; prob = p; preview = trunc 96 (row_plain_text r) });
             } in
             let extra_obligs =
               List.filter_map (fun (_, b, _, _, _, (r : Reconstruct.rel_row), v, _, _, _, _, _) ->
-                if b.Reconstruct.key = rb.key && r.key <> rc.key && is_motif_via v then Some (r, v) else None) dedup2
+                if b.Reconstruct.key = rb.key && r.key <> rc.key && is_motif_via v then Some (r, v) else None) dedup
               |> List.filteri (fun i _ -> i < 2)
             in
-            let has_dispute =
+            let dispute_now =
+              has_dispute ||
               let all_vs = via_c :: List.map snd extra_obligs in
               List.exists (fun v -> v = "motif:verifies") all_vs
               && List.exists (fun v -> v = "motif:refutes" || v = "motif:contradicts") all_vs
             in
-            let base_wits = rb :: rc :: List.map fst extra_obligs in
-            let top5_2 = merge_unique ~limit:5 (List.map (fun r -> (r, "")) base_wits) (List.map (fun (_, _, _, _, _, r, _, _, _, _, _, _) -> (r, "")) dedup2) |> List.map fst in
-            let accept_h2 = forced_motif || zc >= -0.35 || (via_c = "stored_edge" && pc >= 0.45 && zc >= -2.2) in
-            if not accept_h2 then
-              let c_adj = match cav1 with
-                | Some c when c.p_absent >= 0.60 -> min 0.38 (1.0 -. c.p_absent)
-                | Some c when c.state = "SUFFICIENT" && c.p_sufficient >= 0.44 && z0 >= 0.0 ->
-                    min 0.99 (max hop1_cert (max 0.66 (0.30 *. hop1_cert +. 0.70 *. min 0.95 (c.p_sufficient +. 0.20))))
-                | Some c when c.p_sufficient < 0.25 -> min hop1_cert 0.40
-                | _ -> hop1_cert
-              in
-              Ok ([ r0 ], false, p0, c_adj, [ h2 ], merge_unique ~limit:5 [ (r0, "") ] (List.map (fun (r, _, _, _, _) -> (r, "")) scored1) |> List.map fst)
-            else
-              let cal_with_cavity ~dispute base_c cav =
-                let v = match cav with
-                  | Some c when c.Orn_client.p_absent >= 0.60 -> min 0.38 (1.0 -. c.p_absent)
-                  | Some c when c.p_absent >= 0.35 && c.p_sufficient < 0.65 -> min base_c 0.58
-                  | Some c when c.state = "SUFFICIENT" && c.p_sufficient >= 0.55 && c.p_absent <= 0.25 ->
-                      min 0.99 (max base_c (max 0.68 (0.20 *. base_c +. 0.80 *. min 0.99 (c.p_sufficient +. 0.15))))
-                  | Some c when c.state = "SUFFICIENT" && c.p_sufficient >= 0.44 && c.p_cavity_expand <= 0.35 && c.p_absent <= 0.25 ->
-                      min 0.99 (max base_c (0.30 *. base_c +. 0.70 *. min 0.95 (c.p_sufficient +. 0.22)))
-                  | Some c when c.p_cavity_expand >= 0.75 && c.p_sufficient < 0.10 -> min base_c 0.58
-                  | _ -> base_c
+            let accept = forced_motif || zc >= -0.35 || (via_c = "stored_edge" && pc >= 0.35 && zc >= -3.8) in
+            if not accept then
+              if hop = 2 then
+                let c_adj = match cav1 with
+                  | Some c when c.p_absent >= 0.60 -> min 0.38 (1.0 -. c.p_absent)
+                  | Some c when c.state = "SUFFICIENT" && c.p_sufficient >= 0.44 && z0 >= 0.0 ->
+                      min 0.99 (max hop1_cert (max 0.66 (0.30 *. hop1_cert +. 0.70 *. min 0.95 (c.p_sufficient +. 0.20))))
+                  | Some c when c.p_sufficient < 0.25 -> min hop1_cert 0.40
+                  | _ -> hop1_cert
                 in
-                if dispute then min 0.62 (max 0.48 v) else v
+                Ok ([ r0 ], false, p0, c_adj, [ h_trace ], merge_unique ~limit:5 [ (r0, "") ] (List.map (fun r -> (r, "")) top5_h1) |> List.map fst)
+              else Ok (List.rev wits_rev, backtracked, p1_win, cur_cert, List.rev hops_rev, top5)
+            else
+              let root = match root_opt with Some rt -> rt | None -> rb in
+              let steps_rev' = (rb.key, eko_c, rc, via_c) :: steps_rev in
+              let added_wits = rc :: List.map fst extra_obligs in
+              let wits_rev' = List.rev_append added_wits (if hop = 2 then [ rb ] else wits_rev) in
+              let added_ids = List.map (fun (r : Reconstruct.rel_row) -> (r.entity_type, r.key)) (if hop = 2 then rb :: added_wits else added_wits) in
+              let visited' = added_ids @ visited in
+              let top5' = merge_unique ~limit:5 (List.map (fun r -> (r, "")) (List.rev wits_rev')) (List.map (fun (_, _, _, _, _, r, _, _, _, _, _, _) -> (r, "")) dedup) |> List.map fst in
+              let ev_chain = format_chain_evidence ~root (List.rev steps_rev') in
+              let cav = maybe_cavity ep ~question ~evidence:ev_chain in
+              let cert_raw =
+                if hop = 2 then min 0.99 (max 0.01 (sqrt (pb *. pc) *. 0.65 +. 0.5 *. (sigb +. sigc) *. 0.35))
+                else min 0.99 (max cur_cert (0.5 *. cur_cert +. 0.5 *. max sigc pc))
               in
-              let ev12 = trunc 170 (row_plain_text rb) ^ " | " ^ trunc 195 (edge_prompt_text ~anchor_key:rb.key ?edge_kind:eko_c rc via_c) in
-              let cav2 = maybe_cavity ep ~question ~evidence:ev12 in
-              let cert2_cal = cal_with_cavity ~dispute:has_dispute cert2 cav2 in
-              let excl2 = List.map (fun (r : Reconstruct.rel_row) -> (r.entity_type, r.key)) base_wits in
-              let edges3_t = stored_neighbors ~widx:sess.widx ~limit:6 rc |> List.filter (fun ((r : Reconstruct.rel_row), _, _) -> not (List.mem (r.entity_type, r.key) excl2)) in
-              let ek3_map = Hashtbl.create 8 in
-              List.iter (fun ((nr : Reconstruct.rel_row), _, eko) -> Option.iter (fun ek -> Hashtbl.replace ek3_map (nr.entity_type, nr.key) ek) eko) edges3_t;
-              let edges3 = List.map (fun (nr, via, _) -> (nr, via)) edges3_t in
-              let rc_has_oblig = List.exists (fun (_, v) -> is_motif_via v) edges3 in
-              let cav2_suff = match cav2 with Some c -> c.p_sufficient >= 0.78 | None -> false in
-              let want_h3 = max_hops >= 3 && (rc_has_oblig || ((not cav2_suff) && (edges3 <> [] || match cav2 with Some c -> c.p_cavity_expand >= 0.50 | None -> true))) in
-              if not want_h3 then Ok (base_wits, bi > 0, pb, cert2_cal, [ h2 ], top5_2)
+              let cert_cal = cal_with_cavity ~dispute:dispute_now cert_raw cav in
+              let next_edges = stored_neighbors ~widx:sess.widx ~limit:6 rc
+                |> List.filter (fun ((r : Reconstruct.rel_row), _, _) -> not (List.mem (r.entity_type, r.key) visited')) in
+              let rc_has_oblig = List.exists (fun (_, v, _) -> is_motif_via v) next_edges in
+              let cav_suff = match cav with Some c -> c.state = "SUFFICIENT" && c.p_sufficient >= 0.72 && c.p_absent <= 0.25 | None -> false in
+              let cav_abs = match cav with Some c -> c.p_absent >= 0.65 | None -> false in
+              let bt' = backtracked || (hop = 2 && bi > 0) in
+              let p1w' = if hop = 2 then pb else p1_win in
+              let hops_rev' = h_trace :: hops_rev in
+              let want_next = hop < max_hops && (rc_has_oblig || ((not cav_suff) && (next_edges <> [] || ((not cav_abs) && match cav with Some c -> c.p_cavity_expand >= 0.50 | None -> hop < 3)))) in
+              if not want_next then Ok (List.rev wits_rev', bt', p1w', cert_cal, List.rev hops_rev', top5')
               else
-                let raw_c = row_plain_text rc in
-                let bm3 = Semantic_bm25.topk_bridge ~exclude:(rc.entity_type, rc.key) ~k:12 sess.bm25 ~question ~bridge_text:(trunc 900 raw_c) |> List.filter (fun ((r : Reconstruct.rel_row), _) -> not (List.mem (r.entity_type, r.key) excl2)) |> List.map (fun (r, _) -> (r, "bm25")) in
-                let c3 = merge_unique ~limit:6 edges3 bm3 in
-                if c3 = [] then Ok (base_wits, bi > 0, pb, cert2_cal, [ h2 ], top5_2)
-                else
-                  let* s3_raw, ms3 = Orn_client.judge_candidates ep ~question ~known_fact:ev12 (List.map (fun ((r : Reconstruct.rel_row), via) -> trunc 340 (edge_prompt_text ~anchor_key:rc.key ?edge_kind:(Hashtbl.find_opt ek3_map (r.entity_type, r.key)) r via)) c3) in
-                  let scored3 = List.map2 (fun ((r, via), (z, sp)) p -> (r, via, z, sp, p)) (List.combine c3 s3_raw) (softmax_list (List.map fst s3_raw)) |> List.sort (fun (_, _, a, _, _) (_, _, b, _, _) -> Float.compare b a) in
-                  match scored3 with
-                  | (rd, via3, zd, sigd, pd) :: _ when zd >= -0.25 || is_motif_via via3 || (via3 = "stored_edge" && pd >= 0.35 && zd >= -3.8) ->
-                      let h3 = { hop = 3; from_key = Some rc.key; elapsed_ms = ms3; selected_key = rd.key; selected_prob = pd;
-                        candidates = List.map (fun ((r : Reconstruct.rel_row), via, z, _, p) -> { entity_type = r.entity_type; key = r.key; rev = r.rev; lsn = r.lsn; via; score = z; prob = p; preview = trunc 96 (row_plain_text r) }) scored3 } in
-                      let top5_3 = merge_unique ~limit:5 (List.map (fun r -> (r, "")) (base_wits @ [ rd ])) (List.map (fun (r, _, _, _, _) -> (r, "")) scored3) |> List.map fst in
-                      let ev123 =
-                        trunc 110 (row_plain_text rb) ^ " | "
-                        ^ trunc 125 (edge_prompt_text ~anchor_key:rb.key ?edge_kind:eko_c rc via_c) ^ " | "
-                        ^ trunc 145 (edge_prompt_text ~anchor_key:rc.key ?edge_kind:(Hashtbl.find_opt ek3_map (rd.entity_type, rd.key)) rd via3)
-                      in
-                      let cav3 = maybe_cavity ep ~question ~evidence:ev123 in
-                      let cert3_raw = min 0.99 (max cert2_cal (0.5 *. cert2_cal +. 0.5 *. max sigd pd)) in
-                      let cert3 = cal_with_cavity ~dispute:has_dispute cert3_raw cav3 in
-                      Ok (base_wits @ [ rd ], bi > 0, pb, cert3, [ h2; h3 ], top5_3)
-                  | _ -> Ok (base_wits, bi > 0, pb, cert2_cal, [ h2 ], top5_2)
+                walk_hop ~hop:(hop + 1) ~branches:[ (0, rc, zc, sigc, pc, 6) ] ~root_opt:(Some root)
+                  ~steps_rev:steps_rev' ~wits_rev:wits_rev' ~visited:visited' ~has_dispute:dispute_now
+                  ~backtracked:bt' ~p1_win:p1w' ~cur_cert:cert_cal ~hops_rev:hops_rev' ~top5:top5'
+    in
+    let* best_rows, backtracked, p1_win, cert_walk, extra_hops, top5_rows =
+      match early_stop_h1 with
+      | Some c1_cert -> Ok ([ r0 ], false, p0, c1_cert, [], top5_h1)
+      | None when max_hops < 2 -> Ok ([ r0 ], false, p0, hop1_cert, [], top5_h1)
+      | None ->
+          let branches2 =
+            if List.length scored1 >= 2 && p0 < 0.30 then
+              let r1, _, z1, sig1, p1 = List.nth scored1 1 in [ (0, r0, z0, sig0, p0, 6); (1, r1, z1, sig1, p1, 6) ]
+            else [ (0, r0, z0, sig0, p0, 8) ]
+          in
+          walk_hop ~hop:2 ~branches:branches2 ~root_opt:None ~steps_rev:[] ~wits_rev:[ r0 ]
+            ~visited:[] ~has_dispute:false ~backtracked:false ~p1_win:p0 ~cur_cert:hop1_cert ~hops_rev:[] ~top5:top5_h1
     in
     let hops_all = hop1_trace :: extra_hops in
     let* answer, answerable_prob, span_conf, win_rows, hops_used, certainty =
@@ -259,22 +259,15 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
           | [ ra; rb ] ->
               let* sp1 = Orn_client.extract_span ep ~question ~passage:(trunc 500 (row_plain_text r0)) in
               let* sp2 = Orn_client.extract_span ep ~question ~passage:(trunc 300 (row_plain_text ra) ^ " | " ^ trunc 300 (row_plain_text rb)) in
-              if (sp1.answerable_prob >= 0.78 && sp1.span_conf >= sp2.span_conf *. 1.10 && p1_win >= 0.60)
-                 || (sp1.answerable_prob >= 0.80 && cert_walk < 0.65)
+              if (sp1.answerable_prob >= 0.78 && sp1.span_conf >= sp2.span_conf *. 1.10 && p1_win >= 0.60) || (sp1.answerable_prob >= 0.80 && cert_walk < 0.65)
               then Ok (sp1, [ r0 ], [ hop1_trace ], min 0.99 (max p0 (0.5 *. sp1.answerable_prob +. 0.5 *. p0)))
               else Ok (sp2, [ ra; rb ], hops_all, cert_walk)
           | _ :: _ :: _ as rs ->
-              let pass = String.concat " | " (List.map (fun r -> trunc 220 (row_plain_text r)) rs) in
-              let* sp = Orn_client.extract_span ep ~question ~passage:pass in
+              let* sp = Orn_client.extract_span ep ~question ~passage:(String.concat " | " (List.map (fun r -> trunc 200 (row_plain_text r)) rs)) in
               Ok (sp, rs, hops_all, cert_walk)
-          | _ ->
-              let* sp1 = Orn_client.extract_span ep ~question ~passage:(trunc 500 (row_plain_text r0)) in
-              Ok (sp1, [ r0 ], [ hop1_trace ], cert_walk)
+          | _ -> let* sp1 = Orn_client.extract_span ep ~question ~passage:(trunc 500 (row_plain_text r0)) in Ok (sp1, [ r0 ], [ hop1_trace ], cert_walk)
         in
-        let eff_cert =
-          if sp_win.answerable_prob >= 0.85 && certainty >= 0.30 then max certainty 0.45
-          else if List.length win_rows = 1 && sp_win.answerable_prob >= 0.55 && p0 >= 0.30 then max certainty 0.43
-          else certainty in
+        let eff_cert = if sp_win.answerable_prob >= 0.85 && certainty >= 0.30 then max certainty 0.45 else if List.length win_rows = 1 && sp_win.answerable_prob >= 0.55 && p0 >= 0.30 then max certainty 0.43 else certainty in
         let ans = if eff_cert >= 0.42 && sp_win.span <> "" && sp_win.answerable_prob >= 0.35 then clean_span sp_win.span else "<ABSTAIN>" in
         Ok (ans, sp_win.answerable_prob, sp_win.span_conf, win_rows, hops_used, eff_cert)
     in
@@ -283,9 +276,8 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
     let deferred = List.filter_map (fun (r, _, _, _, _) -> let id = (r.Reconstruct.entity_type, r.key) in if List.mem id top5_ids then None else Some id) scored1 |> List.filteri (fun i _ -> i < 3) in
     let witnesses = List.map (fun (r : Reconstruct.rel_row) -> { entity_type = r.entity_type; key = r.key; rev = r.rev; lsn = r.lsn; text = trunc 280 (row_plain_text r) }) win_rows in
     Ok {
-      question; status; answer; answerable_prob; span_conf; certainty; backtracked;
-      model = ep.model; cold_started = ep.cold_started; model_boot_ms = ep.boot_ms;
-      vectors_synced = vec_entries; vector_sync_ms = sess.idx_ms;
+      question; status; answer; answerable_prob; span_conf; certainty; backtracked; model = ep.model;
+      cold_started = ep.cold_started; model_boot_ms = ep.boot_ms; vectors_synced = vec_entries; vector_sync_ms = sess.idx_ms;
       known_at = sess.known_at; valid_at = sess.valid_at; elapsed_ms = (Unix.gettimeofday () -. t_all) *. 1000.0;
       witnesses; top5 = top5_ids; deferred_frontier = deferred; hops = hops_used;
     }

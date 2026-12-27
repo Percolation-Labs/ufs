@@ -202,7 +202,7 @@ let test_semantic_ask_regressions () =
         (* HTTP /v1/ask handler validation & 503 *)
         let call body = Http_ask.handle_ask vecs store { meth = "POST"; path = "/v1/ask"; query = []; headers = []; body } in
         assert_true "POST /v1/ask hops=0 -> 400" ((call "{\"question\":\"hi\",\"hops\":0}").status = 400);
-        assert_true "POST /v1/ask hops=4 -> 400" ((call "{\"question\":\"hi\",\"hops\":4}").status = 400);
+        assert_true "POST /v1/ask hops=17 -> 400" ((call "{\"question\":\"hi\",\"hops\":17}").status = 400);
         assert_true "POST /v1/ask dead orn_url -> 503" ((call "{\"question\":\"hi\",\"orn_url\":\"http://127.0.0.1:1\"}").status = 503);
         assert_true "of_json rejects error object"
           (Result.is_error (Semantic_ask.of_json (Http_json.JObject [ ("error", Http_json.JString "down") ])))));

@@ -60,7 +60,7 @@ let handle_ask ?cache vectors store (req : request) =
     let* max_hops = jint_opt "hops" body in
     let* () =
       match max_hops with
-      | Some h when h < 1 || h > 3 -> Error "'hops' must be between 1 and 3"
+      | Some h when h < 1 || h > 16 -> Error "'hops' must be between 1 and 16"
       | _ -> Ok ()
     in
     let* query_vector = parse_float_array "query_vector" body in

@@ -58,7 +58,7 @@ let start_mock_orn () =
                     let sl = String.length sub and bl = String.length body_s in
                     let rec go i = if i + sl > bl then false else if String.sub body_s i sl = sub then true else go (i + 1) in go 0
                   in
-                  if has_sub "Zurich" then
+                  if has_sub "Zurich" || has_sub "Quantum Vault 6" then
                     "{\"model\":\"mock-orn\",\"state\":\"SUFFICIENT\",\"p_sufficient\":0.94,\"p_cavity_expand\":0.04,\"p_absent\":0.02,\"elapsed_ms\":0.8}"
                   else if String.contains body_s '|' then
                     "{\"model\":\"mock-orn\",\"state\":\"CAVITY_EXPAND\",\"p_sufficient\":0.10,\"p_cavity_expand\":0.85,\"p_absent\":0.05,\"elapsed_ms\":0.8}"
@@ -203,7 +203,28 @@ let () =
         | Ok r_d ->
             let ks = List.map (fun (w : Semantic_ask.witness) -> w.key) r_d.witnesses in
             assert_true "disputed warrant surfaces BOTH verifies & refutes and caps SUFFICIENT"
-              (List.mem "rdma-claim" ks && List.mem "lab-ok" ks && List.mem "prod-drop" ks && r_d.status = "EXPAND_FRONTIER")));
+              (List.mem "rdma-claim" ks && List.mem "lab-ok" ks && List.mem "prod-drop" ks && r_d.status = "EXPAND_FRONTIER"));
+        (* 4c. Verify arbitrary-depth recursive traversal (zero-overlap 6-hop chain with compressed Path history) *)
+        let mk_chain_ref k = { Frame.edge_kind = "links_to"; target_stream = st.stream; target_type = "node"; target_key = k; target_rev = None } in
+        ignore (append store ~req_id:"ch-6" ~entity_type:"node" ~key:"chain-6" ~valid_from:2200L
+          ~payload:"{\"title\":\"Quantum Vault 6\",\"text\":\"Quantum Vault 6 holds the hardware root key.\"}" ());
+        ignore (append store ~req_id:"ch-5" ~entity_type:"node" ~key:"chain-5" ~valid_from:2200L
+          ~payload:"{\"title\":\"Relay Five\",\"text\":\"Relay Five forwards to the terminal bunker.\"}" ~refs:[ mk_chain_ref "chain-6" ] ());
+        ignore (append store ~req_id:"ch-4" ~entity_type:"node" ~key:"chain-4" ~valid_from:2200L
+          ~payload:"{\"title\":\"Cluster Four\",\"text\":\"Cluster Four delegates to Relay Five.\"}" ~refs:[ mk_chain_ref "chain-5" ] ());
+        ignore (append store ~req_id:"ch-3" ~entity_type:"node" ~key:"chain-3" ~valid_from:2200L
+          ~payload:"{\"title\":\"Region Three\",\"text\":\"Region Three routes through Cluster Four.\"}" ~refs:[ mk_chain_ref "chain-4" ] ());
+        ignore (append store ~req_id:"ch-2" ~entity_type:"node" ~key:"chain-2" ~valid_from:2200L
+          ~payload:"{\"title\":\"Squad Two\",\"text\":\"Squad Two operates Region Three.\"}" ~refs:[ mk_chain_ref "chain-3" ] ());
+        ignore (append store ~req_id:"ch-1" ~entity_type:"node" ~key:"chain-1" ~valid_from:2200L
+          ~payload:"{\"title\":\"Gateway One\",\"text\":\"Gateway One ingress service owned by Squad Two.\"}" ~refs:[ mk_chain_ref "chain-2" ] ());
+        (match Semantic_ask.ask ~url ~keys_only:true ~max_hops:8 store ~question:"Where is the final custody location for Gateway One?" with
+        | Error e -> failwith e
+        | Ok r_6 ->
+            let ks = List.map (fun (w : Semantic_ask.witness) -> w.key) r_6.witnesses in
+            assert_true "recursive walker traversed all 6 hops and stopped cleanly with SUFFICIENT"
+              (List.length r_6.hops = 6 && List.length ks = 6
+               && List.mem "chain-1" ks && List.mem "chain-6" ks && r_6.status = "SUFFICIENT")));
       (* 5. Verify bm25.rcl BLAKE256 integrity cache: round-trip, tamper recovery, and fingerprint invalidation *)
       let cpath = Filename.concat dir "bm25_test.rcl" in
       let rows_arr = Array.init 260 (fun i ->

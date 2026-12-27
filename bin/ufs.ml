@@ -14,7 +14,7 @@ let default_dir () =
 
 let parse_int flag s = match int_of_string_opt s with Some n -> n | None -> fail (Printf.sprintf "invalid %s integer: %s" flag s)
 let parse_int64 flag s = match Int64.of_string_opt s with Some n -> n | None -> fail (Printf.sprintf "invalid %s integer: %s" flag s)
-let parse_hops s = let h = parse_int "--hops" s in if h < 1 || h > 3 then fail "--hops must be between 1 and 3" else h
+let parse_hops s = let h = parse_int "--hops" s in if h < 1 || h > 16 then fail "--hops must be between 1 and 16" else h
 
 let parse_as_of raw =
   match Int64.of_string_opt raw with
@@ -126,7 +126,7 @@ let ask_remote ~base_url ~question ~keys_only ~max_hops ~use_vectors ~known_at ~
 
 let cmd_ask args =
   let dir = ref (default_dir ()) and trace = ref false and json = ref false and keys_only = ref false in
-  let use_vectors = ref true and max_hops = ref 2 and valid_at = ref None and known_at = ref None in
+  let use_vectors = ref true and max_hops = ref 6 and valid_at = ref None and known_at = ref None in
   let entity_type = ref None and orn_url = ref None and remote_url = ref None and q_parts = ref [] in
   let rec parse = function
     | [] -> ()
@@ -162,7 +162,7 @@ let cmd_ask args =
   match res with Error msg -> fail msg | Ok r -> Ufs_ui.print_result ~trace:!trace ~json:!json r
 
 let cmd_repl args =
-  let dir = ref (default_dir ()) and trace = ref false and keys_only = ref false and max_hops = ref 2 and entity_type = ref None in
+  let dir = ref (default_dir ()) and trace = ref false and keys_only = ref false and max_hops = ref 6 and entity_type = ref None in
   let rec parse = function
     | [] -> () | "--dir" :: d :: rest -> dir := d; parse rest | "--trace" :: rest -> trace := true; parse rest
     | "--color" :: rest -> Ufs_ui.color_enabled := true; parse rest
