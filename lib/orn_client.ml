@@ -132,7 +132,12 @@ let http_get_json ~url ~timeout_s =
               in
               match find_sep 0 with
               | None -> Error "malformed HTTP response"
-              | Some pos -> Json_parser.parse (String.sub raw (pos + 4) (n - pos - 4)))
+              | Some pos ->
+                  let head = String.sub raw 0 pos in
+                  let sline = match String.index_opt head '\r' with Some i -> String.sub head 0 i | None -> head in
+                  let code = match String.split_on_char ' ' sline with _ :: c :: _ -> Option.value (int_of_string_opt c) ~default:0 | _ -> 0 in
+                  if code < 200 || code >= 300 then Error (Printf.sprintf "HTTP %d from %s" code url)
+                  else Json_parser.parse (String.sub raw (pos + 4) (n - pos - 4)))
       with exn -> Error (Printexc.to_string exn))
 
 let probe_health ~cold_started ~boot_ms base_url =
@@ -145,10 +150,12 @@ let probe_health ~cold_started ~boot_ms base_url =
   | _ -> None
 
 let candidate_urls ?url () =
-  let from_arg = match url with Some u when String.trim u <> "" -> [ String.trim u ] | _ -> [] in
-  let from_env = match Sys.getenv_opt "UFS_ORN_URL" with Some u when String.trim u <> "" -> [ String.trim u ] | _ -> [] in
-  let from_file = match read_trimmed_file (default_endpoint_file ()) with Some u -> [ u ] | None -> [] in
-  from_arg @ from_env @ from_file
+  match url with
+  | Some u when String.trim u <> "" -> [ String.trim u ]
+  | _ ->
+      let from_env = match Sys.getenv_opt "UFS_ORN_URL" with Some u when String.trim u <> "" -> [ String.trim u ] | _ -> [] in
+      let from_file = match read_trimmed_file (default_endpoint_file ()) with Some u -> [ u ] | None -> [] in
+      from_env @ from_file
 
 let is_warm ?url () =
   let rec loop = function
@@ -184,6 +191,9 @@ let ensure_ready ?url ?bin ?(idle_sec = 600) () =
   match is_warm ?url () with
   | Some ep -> Ok ep
   | None -> (
+      match url with
+      | Some u when String.trim u <> "" -> Error ("ORN endpoint unreachable: " ^ String.trim u)
+      | _ ->
       let daemon_res =
         match find_daemon_bin ?bin () with
         | Some b -> Ok b
@@ -214,7 +224,11 @@ let embed_batch ep texts =
     match jfield "vectors" j with
     | Some (JArray vs) ->
         let rec parse_all acc = function
-          | [] -> Ok (List.rev acc, ms)
+          | [] ->
+              let out = List.rev acc in
+              if List.length out <> List.length texts then
+                Error (Printf.sprintf "ORN /v1/embed returned %d vectors for %d texts" (List.length out) (List.length texts))
+              else Ok (out, ms)
           | JArray nums :: rest ->
               let arr =
                 Array.of_list
@@ -247,7 +261,9 @@ let judge_candidates ep ~question ?known_fact candidates =
               (z, p))
             xs
         in
-        Ok (scores, ms)
+        if List.length scores <> List.length candidates then
+          Error (Printf.sprintf "ORN /v1/judge returned %d scores for %d candidates" (List.length scores) (List.length candidates))
+        else Ok (scores, ms)
     | _ -> Error "missing 'results' in /v1/judge response"
 
 let extract_span ep ~question ~passage =

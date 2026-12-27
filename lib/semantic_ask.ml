@@ -156,7 +156,8 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
       List.map2 (fun ((r, via), (z, sig_p)) sp -> (r, via, z, sig_p, sp)) (List.combine c1 s1_raw) (softmax_list (List.map fst s1_raw))
       |> List.sort (fun (_, _, z1, _, _) (_, _, z2, _, _) -> Float.compare z2 z1)
     in
-    let r0, _, z0, sig0, p0 = List.hd scored1 in
+    let* r0, _, z0, sig0, p0 = match scored1 with x :: _ -> Ok x | [] -> Error "no candidates available" in
+    let hop1_cert = if List.length scored1 <= 1 then min 0.99 sig0 else min 0.99 (0.65 *. p0 +. 0.35 *. sig0) in
     let hop1_trace = {
       hop = 1; from_key = None; elapsed_ms = ms1; selected_key = r0.key; selected_prob = p0;
       candidates = List.map (fun ((r : Reconstruct.rel_row), via, z, _, sp) ->
@@ -182,7 +183,7 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
     in
     let* best_pair, backtracked, p1_win, cert_walk, hop2_opt, top5_rows =
       if hop2_work = [] then
-        Ok ([ r0 ], false, p0, min 0.99 (0.65 *. p0 +. 0.35 *. sig0), None, List.map (fun (r, _, _, _, _) -> r) scored1)
+        Ok ([ r0 ], false, p0, hop1_cert, None, List.map (fun (r, _, _, _, _) -> r) scored1)
       else
         let rec eval_br acc ms_tot = function
           | [] -> Ok (List.rev acc, ms_tot)
@@ -205,7 +206,9 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
         let dedup2 = List.filter (fun (_, _, _, _, _, (r : Reconstruct.rel_row), _, _, _, _, _) ->
           let id = (r.entity_type, r.key) in
           if Hashtbl.mem seen2 id then false else (Hashtbl.add seen2 id (); true)) sorted2 in
-        let bi, rb, _, sigb, pb, rc, _, zc, sigc, pc, _ = List.hd dedup2 in
+        match dedup2 with
+        | [] -> Ok ([ r0 ], false, p0, hop1_cert, None, List.map (fun (r, _, _, _, _) -> r) scored1)
+        | (bi, rb, _, sigb, pb, rc, _, zc, sigc, pc, _) :: _ ->
         let cert = min 0.99 (max 0.01 (sqrt (pb *. pc) *. 0.65 +. 0.5 *. (sigb +. sigc) *. 0.35)) in
         let h2 = {
           hop = 2; from_key = Some rb.key; elapsed_ms = ms2; selected_key = rc.key; selected_prob = pc;
@@ -215,7 +218,7 @@ let ask_session ?url ?bin ?(keys_only = false) ?(max_hops = 2) ?query_vector ?ve
         let top5 = merge_unique ~limit:5 [ (rb, ""); (rc, "") ] (List.map (fun (_, _, _, _, _, r, _, _, _, _, _) -> (r, "")) dedup2) |> List.map fst in
         if zc < -0.35 then
           (* Hop-2 found no genuinely relevant bridge -> stay cleanly on Hop-1 winner *)
-          Ok ([ r0 ], false, p0, min 0.99 (0.65 *. p0 +. 0.35 *. sig0), Some h2, merge_unique ~limit:5 [ (r0, "") ] (List.map (fun (r, _, _, _, _) -> (r, "")) scored1) |> List.map fst)
+          Ok ([ r0 ], false, p0, hop1_cert, Some h2, merge_unique ~limit:5 [ (r0, "") ] (List.map (fun (r, _, _, _, _) -> (r, "")) scored1) |> List.map fst)
         else
           Ok ([ rb; rc ], bi > 0, pb, cert, Some h2, top5)
     in
@@ -285,11 +288,13 @@ let to_json (r : ask_result) =
 let of_json = function
   | JObject fs ->
       let jf k = List.assoc_opt k fs in
+      (match jf "error" with Some (JString e) -> Error e | _ ->
+      if Option.is_none (jf "status") then Error "missing 'status' in ask_result JSON" else
       let js k d = match jf k with Some (JString s) -> s | _ -> d and jfl k d = match jf k with Some (JFloat f) -> f | Some (JInt n) -> Int64.to_float n | _ -> d in
       let ji k d = match jf k with Some (JInt n) -> Int64.to_int n | _ -> d and ji64 k d = match jf k with Some (JInt n) -> n | _ -> d and jb k d = match jf k with Some (JBool b) -> b | _ -> d in
       let pairs k = match jf k with Some (JArray xs) -> List.filter_map (function JObject pf -> (match (List.assoc_opt "entity_type" pf, List.assoc_opt "key" pf) with Some (JString t), Some (JString k) -> Some (t, k) | _ -> None) | _ -> None) xs | _ -> [] in
       let wit = function JObject wf -> let g k = List.assoc_opt k wf in Some { entity_type = (match g "entity_type" with Some (JString s) -> s | _ -> ""); key = (match g "key" with Some (JString s) -> s | _ -> ""); rev = (match g "rev" with Some (JInt n) -> n | _ -> 0L); lsn = (match g "lsn" with Some (JInt n) -> n | _ -> 0L); text = (match g "text" with Some (JString s) -> s | _ -> "") } | _ -> None in
       let cand = function JObject cf -> let g k = List.assoc_opt k cf in Some { entity_type = (match g "entity_type" with Some (JString s) -> s | _ -> ""); key = (match g "key" with Some (JString s) -> s | _ -> ""); rev = (match g "rev" with Some (JInt n) -> n | _ -> 0L); lsn = (match g "lsn" with Some (JInt n) -> n | _ -> 0L); via = (match g "via" with Some (JString s) -> s | _ -> ""); score = (match g "logit" with Some (JFloat f) -> f | _ -> 0.0); prob = (match g "prob" with Some (JFloat f) -> f | _ -> 0.0); preview = (match g "preview" with Some (JString s) -> s | _ -> "") } | _ -> None in
       let hop = function JObject hf -> let g k = List.assoc_opt k hf in Some { hop = (match g "hop" with Some (JInt n) -> Int64.to_int n | _ -> 1); from_key = (match g "from_key" with Some (JString s) -> Some s | _ -> None); elapsed_ms = (match g "elapsed_ms" with Some (JFloat f) -> f | _ -> 0.0); selected_key = (match g "selected_key" with Some (JString s) -> s | _ -> ""); selected_prob = (match g "selected_prob" with Some (JFloat f) -> f | _ -> 0.0); candidates = (match g "candidates" with Some (JArray xs) -> List.filter_map cand xs | _ -> []) } | _ -> None in
-      Ok { question = js "question" ""; status = js "status" "INCOMPLETE"; answer = js "answer" "<ABSTAIN>"; answerable_prob = jfl "answerable_prob" 0.0; span_conf = jfl "span_conf" 0.0; certainty = jfl "certainty" 0.0; backtracked = jb "backtracked" false; model = js "model" ""; cold_started = jb "cold_started" false; model_boot_ms = jfl "model_boot_ms" 0.0; vectors_synced = ji "vectors_synced" 0; vector_sync_ms = jfl "vector_sync_ms" 0.0; known_at = ji64 "known_at" 0L; valid_at = ji64 "valid_at" Int64.max_int; elapsed_ms = jfl "elapsed_ms" 0.0; witnesses = (match jf "witnesses" with Some (JArray xs) -> List.filter_map wit xs | _ -> []); top5 = pairs "top5"; deferred_frontier = pairs "deferred_frontier"; hops = (match jf "hops" with Some (JArray xs) -> List.filter_map hop xs | _ -> []) }
+      Ok { question = js "question" ""; status = js "status" "INCOMPLETE"; answer = js "answer" "<ABSTAIN>"; answerable_prob = jfl "answerable_prob" 0.0; span_conf = jfl "span_conf" 0.0; certainty = jfl "certainty" 0.0; backtracked = jb "backtracked" false; model = js "model" ""; cold_started = jb "cold_started" false; model_boot_ms = jfl "model_boot_ms" 0.0; vectors_synced = ji "vectors_synced" 0; vector_sync_ms = jfl "vector_sync_ms" 0.0; known_at = ji64 "known_at" 0L; valid_at = ji64 "valid_at" Int64.max_int; elapsed_ms = jfl "elapsed_ms" 0.0; witnesses = (match jf "witnesses" with Some (JArray xs) -> List.filter_map wit xs | _ -> []); top5 = pairs "top5"; deferred_frontier = pairs "deferred_frontier"; hops = (match jf "hops" with Some (JArray xs) -> List.filter_map hop xs | _ -> []) })
   | _ -> Error "expected JSON object"

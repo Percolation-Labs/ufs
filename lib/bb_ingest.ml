@@ -68,20 +68,24 @@ let ingest_repo ?(branch = "botboard") store ~repo =
   let stream = (Disk_store.stats store).stream in
   let seq = ref 0 in
   let now_base = Int64.of_float (Unix.gettimeofday () *. 1000.0) in
-  let append ~entity_type ~key ~title ~text ~author ~refs =
-    incr seq;
-    let payload = json_to_string (JObject [ ("title", JString title); ("text", JString text) ]) in
-    let ts = Int64.add now_base (Int64.of_int !seq) in
-    let inp : Disk_store.append_input = {
-      request_id = Printf.sprintf "bb-ingest-%Ld-%d" now_base !seq;
-      commit_ts_ms = ts; valid_from_ms = ts; valid_to_ms = None;
-      entity_type; key; kind = Frame.Live; schema = "bb@1"; author;
-      basis = []; refs; payload; expected_rev = None; expected_lsn = None;
-    } in
-    match Disk_store.append store inp with
-    | Disk_store.Committed _ -> Ok ()
-    | Disk_store.Rejected msg -> Error ("bb_ingest rejected: " ^ msg)
-    | Disk_store.Unresolved { reason; _ } -> Error ("bb_ingest unresolved: " ^ reason)
+  let append ~ctr ~entity_type ~key ~title ~text ~author ~refs =
+    let payload = json_to_string (JObject [ ("title", JString (Semantic_bm25.sanitize_utf8 title));
+                                            ("text", JString (Semantic_bm25.sanitize_utf8 text)) ]) in
+    match Disk_store.get_key store ~entity_type ~key with
+    | Some f when f.Frame.kind = Frame.Live && f.payload = payload && f.refs = refs -> Ok ()
+    | _ ->
+        incr seq;
+        let ts = Int64.add now_base (Int64.of_int !seq) in
+        let inp : Disk_store.append_input = {
+          request_id = Printf.sprintf "bb-ingest-%Ld-%d" now_base !seq;
+          commit_ts_ms = ts; valid_from_ms = ts; valid_to_ms = None;
+          entity_type; key; kind = Frame.Live; schema = "bb@1"; author;
+          basis = []; refs; payload; expected_rev = None; expected_lsn = None;
+        } in
+        match Disk_store.append store inp with
+        | Disk_store.Committed _ -> incr ctr; Ok ()
+        | Disk_store.Rejected msg -> Error ("bb_ingest rejected: " ^ msg)
+        | Disk_store.Unresolved { reason; _ } -> Error ("bb_ingest unresolved: " ^ reason)
   in
   let n_mod = ref 0 and n_ag = ref 0 and n_card = ref 0 and n_ev = ref 0 and n_msg = ref 0 in
   let known_cards : (string * string) list ref = ref [] in
@@ -102,8 +106,7 @@ let ingest_repo ?(branch = "botboard") store ~repo =
           let sample_fs = List.filteri (fun i _ -> i < 12) files in
           let title = Printf.sprintf "Module %s (%s)" mname pid in
           let text = Printf.sprintf "Owns %d files%s: %s." (List.length files) topic (String.concat ", " sample_fs) in
-          incr n_mod;
-          append ~entity_type:"bb_module" ~key ~title ~text ~author:"botboard" ~refs:[]
+          append ~ctr:n_mod ~entity_type:"bb_module" ~key ~title ~text ~author:"botboard" ~refs:[]
         ) mfs
     | _ -> Ok ()
   ) (jlist "projects" root) in
@@ -117,8 +120,7 @@ let ingest_repo ?(branch = "botboard") store ~repo =
       let title = Printf.sprintf "Agent %s (%s/%s)" (if name = "" then aid else name) pid aid in
       let m_part = if model = "" then "" else Printf.sprintf " using model %s" model in
       let text = Printf.sprintf "BotBoard participant %s (id %s)%s on project %s." (if name = "" then aid else name) aid m_part pid in
-      incr n_ag;
-      append ~entity_type:"bb_agent" ~key ~title ~text ~author:aid ~refs:[])
+      append ~ctr:n_ag ~entity_type:"bb_agent" ~key ~title ~text ~author:aid ~refs:[])
   ) (jlist "agents" root) in
 
   (* 3. Cards (bb_card) with stored edges -> bb_module & bb_agent *)
@@ -140,8 +142,7 @@ let ingest_repo ?(branch = "botboard") store ~repo =
         @ (if reason <> "" then [ "Outcome: " ^ reason ^ "." ] else [])
         @ (if mods <> [] then [ "Modules: " ^ String.concat ", " mods ^ "." ] else [])
       in
-      incr n_card;
-      append ~entity_type:"bb_card" ~key ~title:(Printf.sprintf "Card %s (%s, %s)" cid pid status)
+      append ~ctr:n_card ~entity_type:"bb_card" ~key ~title:(Printf.sprintf "Card %s (%s, %s)" cid pid status)
         ~text:(String.concat " " parts) ~author:(if holding = "" then "botboard" else holding) ~refs)
   ) (jlist "cards" root) in
 
@@ -155,8 +156,7 @@ let ingest_repo ?(branch = "botboard") store ~repo =
       let refs = [ mk_ref ~stream ~kind:"verifies" ~target_type:"bb_card" ~target_key:(pid ^ ":" ^ card) ] in
       let title = Printf.sprintf "Check %s (%s) on card %s" chk outcome card in
       let text = Printf.sprintf "Project %s verified at commit %s." pid (short_id commit) in
-      incr n_ev;
-      append ~entity_type:"bb_evidence" ~key ~title ~text ~author:"botboard" ~refs)
+      append ~ctr:n_ev ~entity_type:"bb_evidence" ~key ~title ~text ~author:"botboard" ~refs)
   ) (jlist "evidence" root) in
 
   (* 5. Board Messages (bb_message) with stored edges -> bb_agent & mentioned bb_card *)
@@ -165,7 +165,8 @@ let ingest_repo ?(branch = "botboard") store ~repo =
     and target = jstr "target" mj and body = jstr "text" mj in
     if String.length body < 12 then Ok ()
     else (
-      let key = pid ^ ":" ^ short_id mid in
+      let msg_id = if mid <> "" then short_id mid else short_id (Digest.BLAKE256.to_hex (Digest.BLAKE256.string body)) in
+      let key = pid ^ ":" ^ msg_id in
       let card_refs =
         List.filter_map (fun (cpid, cid) ->
           if cpid = pid && String.length cid >= 4 && contains_sub ~sub:cid body then
@@ -175,8 +176,7 @@ let ingest_repo ?(branch = "botboard") store ~repo =
       let agent_ref = if actor <> "" then [ mk_ref ~stream ~kind:"authored_by" ~target_type:"bb_agent" ~target_key:(pid ^ ":" ^ actor) ] else [] in
       let refs = agent_ref @ card_refs in
       let title = Printf.sprintf "Board message (%s) %s -> %s" pid actor target in
-      incr n_msg;
-      append ~entity_type:"bb_message" ~key ~title ~text:body ~author:(if actor = "" then "botboard" else actor) ~refs)
+      append ~ctr:n_msg ~entity_type:"bb_message" ~key ~title ~text:body ~author:(if actor = "" then "botboard" else actor) ~refs)
   ) (jlist "messages" root) in
 
   Ok { modules = !n_mod; agents = !n_ag; cards = !n_card; evidence = !n_ev; messages = !n_msg;

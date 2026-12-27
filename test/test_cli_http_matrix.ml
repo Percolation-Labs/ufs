@@ -165,7 +165,7 @@ let test_http_matrix () =
           let post_routes = [
             ("/v1/append", true); ("/v1/append-batch", true); ("/v1/vectors", true);
             ("/v1/index/search", false); ("/v1/graph/expand", true);
-            ("/v1/semantic/join", true); ("/v1/semantic/expand", true);
+            ("/v1/semantic/join", true); ("/v1/semantic/expand", true); ("/v1/ask", true);
           ] in
           let bad_bodies = [ ""; "{broken"; "123"; "null" ] in
           let post_checks = ref 0 in

@@ -12,27 +12,33 @@ let default_dir () =
       if Sys.file_exists ".ufs" && Sys.is_directory ".ufs" then ".ufs"
       else Filename.concat (Option.value (Sys.getenv_opt "HOME") ~default:"/tmp") ".ufs"
 
+let parse_int flag s = match int_of_string_opt s with Some n -> n | None -> fail (Printf.sprintf "invalid %s integer: %s" flag s)
+let parse_int64 flag s = match Int64.of_string_opt s with Some n -> n | None -> fail (Printf.sprintf "invalid %s integer: %s" flag s)
+let parse_hops s = let h = parse_int "--hops" s in if h < 1 || h > 3 then fail "--hops must be between 1 and 3" else h
+
 let parse_as_of raw =
   match Int64.of_string_opt raw with
   | Some ms -> ms
   | None -> (
       match String.split_on_char '-' raw with
-      | [ y; m; d ] -> (
-          try
-            let tm = {
-              Unix.tm_sec = 59; tm_min = 59; tm_hour = 23;
-              tm_mday = int_of_string d; tm_mon = int_of_string m - 1;
-              tm_year = int_of_string y - 1900; tm_wday = 0; tm_yday = 0; tm_isdst = false;
-            } in
-            Int64.of_float (fst (Unix.mktime tm) *. 1000.0)
-          with _ -> fail ("invalid --as-of date: " ^ raw))
+      | [ ys; ms; ds ] -> (
+          match (int_of_string_opt ys, int_of_string_opt ms, int_of_string_opt ds) with
+          | Some y, Some m, Some d when y >= 1970 && m >= 1 && m <= 12 && d >= 1 && d <= 31 ->
+              let tm = { Unix.tm_sec = 59; tm_min = 59; tm_hour = 23; tm_mday = d; tm_mon = m - 1;
+                         tm_year = y - 1900; tm_wday = 0; tm_yday = 0; tm_isdst = false } in
+              let t, norm = Unix.mktime tm in
+              if norm.tm_year + 1900 <> y || norm.tm_mon + 1 <> m || norm.tm_mday <> d then fail ("invalid --as-of calendar date: " ^ raw)
+              else Int64.of_float (t *. 1000.0)
+          | _ -> fail ("invalid --as-of date: " ^ raw))
       | _ -> fail ("invalid --as-of value (expected YYYY-MM-DD or epoch ms): " ^ raw))
 
 let now_ms () = Int64.of_float (Unix.gettimeofday () *. 1000.0)
 let req_seq = ref 0
 
 let append_record store ~entity_type ~key ~title ~text ?(refs = []) () =
-  let payload = Http_json.json_to_string (Http_json.JObject [ ("title", Http_json.JString title); ("text", Http_json.JString text) ]) in
+  let payload = Http_json.json_to_string (Http_json.JObject [
+    ("title", Http_json.JString (Semantic_bm25.sanitize_utf8 title));
+    ("text", Http_json.JString (Semantic_bm25.sanitize_utf8 text)) ]) in
   let now = now_ms () in
   incr req_seq;
   let inp : Disk_store.append_input = {
@@ -45,11 +51,13 @@ let append_record store ~entity_type ~key ~title ~text ?(refs = []) () =
   | Disk_store.Unresolved { reason; _ } -> fail ("append unresolved: " ^ reason)
 
 let ingest_tsv store ~entity_type ~max_records path =
-  let ic = open_in path and n = ref 0 in
+  let ic = open_in_bin path and n = ref 0 in
   Fun.protect ~finally:(fun () -> close_in ic) (fun () ->
     try while !n < max_records do
       match String.split_on_char '\t' (input_line ic) with
-      | id :: title :: text :: _ -> append_record store ~entity_type ~key:(String.trim id) ~title:(String.trim title) ~text:(String.trim text) (); incr n
+      | id :: title :: (_ :: _ as rest) ->
+          let k = String.trim id and body = String.trim (String.concat " " rest) in
+          if k <> "" && body <> "" then (append_record store ~entity_type ~key:k ~title:(String.trim title) ~text:body (); incr n)
       | _ -> ()
     done with End_of_file -> ());
   !n
@@ -68,7 +76,14 @@ let rec collect_text_files acc path =
     let ext = String.lowercase_ascii (Filename.extension path) in
     if ext = ".md" || ext = ".txt" || ext = ".rst" then path :: acc else acc
 
+let strip_trailing_slashes p =
+  let i = ref (String.length p) in
+  while !i > 1 && p.[!i - 1] = '/' do decr i done;
+  String.sub p 0 !i
+
 let ingest_path store ~entity_type ~max_records path =
+  if not (Sys.file_exists path) then fail ("path not found: " ^ path);
+  let path = strip_trailing_slashes path in
   if Filename.check_suffix path ".tsv" then ingest_tsv store ~entity_type ~max_records path
   else
     let files = List.rev (collect_text_files [] path) and n = ref 0 in
@@ -122,10 +137,10 @@ let cmd_ask args =
     | "--color" :: rest -> Ufs_ui.color_enabled := true; parse rest
     | "--no-color" :: rest -> Ufs_ui.color_enabled := false; parse rest
     | "--keys-only" :: rest -> keys_only := true; parse rest
-    | "--hops" :: h :: rest -> max_hops := int_of_string h; parse rest
+    | "--hops" :: h :: rest -> max_hops := parse_hops h; parse rest
     | "--no-vectors" :: rest -> use_vectors := false; parse rest
     | "--as-of" :: v :: rest -> valid_at := Some (parse_as_of v); parse rest
-    | "--known-at" :: v :: rest -> known_at := Some (Int64.of_string v); parse rest
+    | "--known-at" :: v :: rest -> known_at := Some (parse_int64 "--known-at" v); parse rest
     | "--type" :: t :: rest -> entity_type := Some t; parse rest
     | "--orn-url" :: u :: rest -> orn_url := Some u; parse rest
     | x :: _ when String.starts_with ~prefix:"-" x -> fail ("unknown flag: " ^ x)
@@ -152,7 +167,7 @@ let cmd_repl args =
     | [] -> () | "--dir" :: d :: rest -> dir := d; parse rest | "--trace" :: rest -> trace := true; parse rest
     | "--color" :: rest -> Ufs_ui.color_enabled := true; parse rest
     | "--no-color" :: rest -> Ufs_ui.color_enabled := false; parse rest
-    | "--keys-only" :: rest -> keys_only := true; parse rest | "--hops" :: h :: rest -> max_hops := int_of_string h; parse rest
+    | "--keys-only" :: rest -> keys_only := true; parse rest | "--hops" :: h :: rest -> max_hops := parse_hops h; parse rest
     | "--type" :: t :: rest -> entity_type := Some t; parse rest | x :: _ -> fail ("unknown flag: " ^ x)
   in
   parse args;
@@ -181,7 +196,7 @@ let cmd_ingest args =
   let bb_mode = ref false and bb_branch = ref "botboard" and paths = ref [] in
   let rec parse = function
     | [] -> () | "--dir" :: d :: rest -> dir := d; parse rest | "--type" :: t :: rest -> entity_type := t; parse rest
-    | "--max-records" :: n :: rest -> max_records := int_of_string n; parse rest
+    | "--max-records" :: n :: rest -> let v = parse_int "--max-records" n in if v <= 0 then fail "--max-records must be positive" else (max_records := v; parse rest)
     | "--bb" :: rest -> bb_mode := true; parse rest
     | "--branch" :: b :: rest -> bb_branch := b; parse rest
     | x :: _ when String.starts_with ~prefix:"-" x -> fail ("unknown flag: " ^ x) | x :: rest -> paths := x :: !paths; parse rest
@@ -208,8 +223,7 @@ let cmd_status args =
   let rec parse = function
     | [] -> () | "--dir" :: d :: rest -> dir := d; parse rest
     | "--color" :: rest -> Ufs_ui.color_enabled := true; parse rest
-    | "--no-color" :: rest -> Ufs_ui.color_enabled := false; parse rest
-    | _ :: rest -> parse rest
+    | "--no-color" :: rest -> Ufs_ui.color_enabled := false; parse rest | _ :: rest -> parse rest
   in
   parse args;
   with_store !dir (fun store ->
@@ -220,63 +234,45 @@ let cmd_status args =
 let cmd_index_vectors args =
   let dir = ref (default_dir ()) and orn_url = ref None in
   let rec parse = function
-    | [] -> () | "--dir" :: d :: rest -> dir := d; parse rest | "--orn-url" :: u :: rest -> orn_url := Some u; parse rest
-    | x :: _ -> fail ("unknown flag: " ^ x)
+    | [] -> () | "--dir" :: d :: rest -> dir := d; parse rest | "--orn-url" :: u :: rest -> orn_url := Some u; parse rest | x :: _ -> fail ("unknown flag: " ^ x)
   in
   parse args;
   let ep = match Orn_client.ensure_ready ?url:!orn_url () with Ok e -> e | Error m -> fail m in
   with_store !dir (fun store ->
     let st = Disk_store.stats store in
     let vecs = Vector_index.create ~path:(Filename.concat (Filename.dirname st.segment_path) "vectors.rcl") () in
-    let widx = (Snapshot_cache.get_walk (Snapshot_cache.create ~max_entries:1 ()) store
-      ~known_at:st.committed_lsn ~valid_at:Int64.max_int ~retraction_policy:Reconstruct.Reappear_earlier).walk in
-    let rows = (Walk_index.snapshot widx).rows in
-    let indexed_lsn =
-      match List.find_opt (fun (s : Vector_index.space_stats) -> s.model_id = ep.model) (Vector_index.spaces vecs) with
-      | Some s -> s.indexed_up_to_lsn | None -> 0L
-    in
+    let rows = (Walk_index.snapshot (Snapshot_cache.get_walk (Snapshot_cache.create ~max_entries:1 ()) store
+      ~known_at:st.committed_lsn ~valid_at:Int64.max_int ~retraction_policy:Reconstruct.Reappear_earlier).walk).rows in
+    let indexed_lsn = match List.find_opt (fun (s : Vector_index.space_stats) -> s.model_id = ep.model) (Vector_index.spaces vecs) with Some s -> s.indexed_up_to_lsn | None -> 0L in
     let pending = List.filter (fun (r : Reconstruct.rel_row) -> r.lsn > indexed_lsn) rows in
-    let t0 = Unix.gettimeofday () and done_n = ref 0 in
+    let t0 = Unix.gettimeofday () and done_n = ref 0 and total_p = List.length pending and batch_i = ref 0 in
     let rec chunks acc cur n = function
       | [] -> List.rev (if cur = [] then acc else List.rev cur :: acc)
-      | x :: xs when n >= 32 -> chunks (List.rev cur :: acc) [ x ] 1 xs
-      | x :: xs -> chunks acc (x :: cur) (n + 1) xs
+      | x :: xs when n >= 32 -> chunks (List.rev cur :: acc) [ x ] 1 xs | x :: xs -> chunks acc (x :: cur) (n + 1) xs
     in
-    let total_p = List.length pending and batch_i = ref 0 in
     List.iter (fun batch ->
       incr batch_i;
       let txts = List.map (fun r -> Semantic_bm25.utf8_trunc 280 (Semantic_ask.row_plain_text r)) batch in
       let vs = match Orn_client.embed_batch ep txts with Ok (v, _) -> v | Error m -> fail m in
       let entries = List.map2 (fun (r : Reconstruct.rel_row) vector ->
-        { Vector_index.stream = st.stream; entity_type = r.entity_type; key = r.key;
-          rev = r.rev; lsn = r.lsn; field = "text"; vector }) batch vs in
+        { Vector_index.stream = st.stream; entity_type = r.entity_type; key = r.key; rev = r.rev; lsn = r.lsn; field = "text"; vector }) batch vs in
       let max_lsn = List.fold_left (fun m (r : Reconstruct.rel_row) -> max m r.lsn) indexed_lsn batch in
-      (match Vector_index.upsert_batch vecs ~model_id:ep.model ~dims:ep.dims ~indexed_up_to_lsn:max_lsn entries with
+      match Vector_index.upsert_batch vecs ~model_id:ep.model ~dims:ep.dims ~indexed_up_to_lsn:max_lsn entries with
+      | Error m -> fail m
       | Ok _ ->
           done_n := !done_n + List.length entries;
           if !batch_i mod 10 = 0 || !done_n = total_p then
-            let dt = max 0.01 (Unix.gettimeofday () -. t0) in
-            Printf.eprintf "\r[index-vectors] %d / %d (%d%%) · %.0f rec/s%!" !done_n total_p (100 * !done_n / max 1 total_p) (float_of_int !done_n /. dt)
-      | Error m -> fail m)) (chunks [] [] 0 pending);
+            Printf.eprintf "\r[index-vectors] %d / %d (%d%%) · %.0f rec/s%!" !done_n total_p (100 * !done_n / max 1 total_p) (float_of_int !done_n /. max 0.01 (Unix.gettimeofday () -. t0))) (chunks [] [] 0 pending);
     if total_p > 0 then Printf.eprintf "\n%!";
-    Printf.printf "Indexed %d new RaBitQ vectors (%s, %dd) in %.2fs -> %s/vectors.rcl\n%!"
-      !done_n ep.model ep.dims (Unix.gettimeofday () -. t0) !dir)
+    Printf.printf "Indexed %d new RaBitQ vectors (%s, %dd) in %.2fs -> %s/vectors.rcl\n%!" !done_n ep.model ep.dims (Unix.gettimeofday () -. t0) !dir)
 
-let cmd_model args =
-  let url = ref None in
-  let rec parse = function
-    | [] -> () | "--url" :: u :: rest -> url := Some u; parse rest | x :: _ -> fail ("unknown flag: " ^ x)
-  in
-  match args with
+let cmd_model = function
   | "pull" :: rest ->
+      let url = ref None in
+      let rec parse = function [] -> () | "--url" :: u :: r -> url := Some u; parse r | x :: _ -> fail ("unknown flag: " ^ x) in
       parse rest;
-      (match Orn_client.pull_model ?url:!url () with
-      | Ok bin -> Printf.printf "Installed ORN-108M semantic engine -> %s\n%!" bin
-      | Error m -> fail m)
+      (match Orn_client.pull_model ?url:!url () with Ok bin -> Printf.printf "Installed ORN-108M semantic engine -> %s\n%!" bin | Error m -> fail m)
   | _ -> fail "usage: ufs model pull [--url <tar.gz>]"
-
-let usage () =
-  Printf.printf "Usage:\n  ufs ask \"<question>\" [--trace] [--json] [--keys-only] [--hops 1|2] [--dir <store> | --url <http://...>] [--as-of YYYY-MM-DD] [--known-at <lsn>] [--type <t>]\n  ufs repl [--dir <store>] [--trace] [--keys-only] [--hops 1|2] [--type <t>]\n  ufs ingest <dir|file|nodes.tsv> [--bb [--branch botboard]] [--dir <store>] [--type <t>] [--max-records N]\n  ufs index-vectors [--dir <store>]\n  ufs model pull [--url <tar.gz>]\n  ufs status [--dir <store>]\n%!"
 
 let () =
   match Array.to_list Sys.argv with
@@ -286,5 +282,5 @@ let () =
   | _ :: "index-vectors" :: rest -> cmd_index_vectors rest
   | _ :: "model" :: rest -> cmd_model rest
   | _ :: "status" :: rest -> cmd_status rest
-  | _ :: ("--help" | "-h" | "help") :: _ | [ _ ] | [] -> usage ()
+  | _ :: ("--help" | "-h" | "help") :: _ | [ _ ] | [] -> Ufs_ui.print_usage ()
   | _ :: sub :: _ -> fail ("unknown command: " ^ sub)

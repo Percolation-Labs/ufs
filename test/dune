@@ -121,6 +121,12 @@
  (libraries recollect unix threads))
 
 (test
+ (name test_ufs_regressions)
+ (modules test_ufs_regressions)
+ (libraries recollect unix threads)
+ (deps ../bin/ufs.exe))
+
+(test
  (name test_vector_index)
  (modules test_vector_index)
  (libraries recollect unix))
