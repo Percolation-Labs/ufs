@@ -260,35 +260,16 @@ agents start from [AGENTS.md](AGENTS.md) and the [engineering culture](docs/cult
 
 ## Design and work
 
-- [How to test distributed Recollect](docs/testing-distributed-recollect.md):
-  testing ideas, OpenTelemetry observability (`/ready`, `/v1/otel/*`, OTLP push),
-  soak benchmarks, and copy-paste `recollect_raft` CLI guides for local and `kind`
-  5-node clusters.
-- [Kafka-throughput & playable temporal graph benchmark](applications/graph_bench/readme.md):
-  batched supply-chain firehose ingest, forward `/v1/replay` graph construction,
-  and bitemporal blast-radius + `Changed`/`Retracted` provenance playback.
-- [Zero-projection iterated agent graph walking & vector predicates](applications/iter_walk/readme.md):
-  orient (`/v1/catalog`), enter via keyword or off-Raft quantized vector
-  similarity (`POST /v1/index/search`, with Google Gemini / OpenAI / offline
-  `/v1/replay` embeddings and hub-routing `POST /v1/graph/expand`), and walk
-  bidirectional `/v1/graph` neighborhoods directly over HTTP, LLM policy, or
-  stdio MCP (see [accepted v0 spec](proposals/vector-similarity-index.md)).
-- [KuzuDB temporal graph projector](applications/kuzu/readme.md):
-  export any `(known_at, valid_at)` snapshot to KuzuDB node/rel/observation CSVs
-  and executable `load.cypher` for multi-hop Cypher queries over historical time slices.
-- [Grants-based security design](docs/raft-security-grants-design.md):
-  UF grants model mapped onto Recollect HTTP endpoints (`--auth-mode dev-hs256`,
-  `--admin-port`, `recollect_raft token` shipped on `main`) and Raft peer mTLS.
-- [Cost and capacity planning](docs/cost-and-capacity-planning.md):
-  measured `Vector_index` RAM/disk/latency baselines, write vs. read embedding
-  and LLM token costs, and deployment comparison across `ufs` v0, segment-aligned
-  S3 IVF sidecars, serverless vector stores, and RAM-resident HNSW.
-- [Architecture monograph (Download HTML)](docs/recollect-architecture.html): scope, boundaries,
-  illustrative temporal trace and delivery gates.
-- [System elements and contracts](docs/system-elements.md): responsibility boundaries,
-  interface contracts and failure semantics.
-- [Engineering culture](docs/culture.md): small interfaces, reuse and evidence.
-- [Exploratory proposals](proposals/readme.md): ideas to consider before committing to work.
+- [Architecture monograph (HTML)](docs/recollect-architecture.html): core scope, bitemporal boundaries, and delivery gates.
+- [System elements and contracts](docs/system-elements.md): responsibility boundaries, interface contracts, and failure semantics.
+- [Iterated graph walking & vector predicates](applications/iter_walk/readme.md): RaBitQ vector entry, bidirectional `/v1/graph` walking, and HTTP/MCP agent guides ([v0 spec](proposals/vector-similarity-index.md)).
+- [Testing distributed Recollect](docs/testing-distributed-recollect.md): 5-node local/`kind` Raft CLI guides, OTel observability, and soak benchmarks.
+- [Grants-based security design](docs/raft-security-grants-design.md): UF JWT/OIDC grants auth, `--admin-port` separation, and Raft peer mTLS.
+- [Cost and capacity planning](docs/cost-and-capacity-planning.md): measured `Vector_index` RAM/disk/latency baselines and deployment tradeoffs.
+- [Temporal graph benchmark](applications/graph_bench/readme.md): firehose ingest and bitemporal `Changed`/`Retracted` blast-radius playback.
+- [KuzuDB temporal graph projector](applications/kuzu/readme.md): export `(known_at, valid_at)` snapshots to CSV and executable `load.cypher`.
+- [Engineering culture](docs/culture.md): small interfaces, reuse, and measured evidence.
+- [Exploratory proposals](proposals/readme.md): early design ideas before committing to work.
 
 ```sh
 bb board status
